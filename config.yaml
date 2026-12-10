@@ -11,10 +11,12 @@
     "minimum_resume_fit": 8,
     "minimum_work_alignment": 6,
     "maximum_required_experience_years": 5,
+    "minimum_annual_base_usd": 80000,
     "max_daily_picks": 3
   },
   "location": {
-    "radius_miles": 50
+    "radius_miles": 50,
+    "markets": ["nyc", "central_nj", "south_jersey", "seattle", "boston", "chicago", "nova", "dc", "austin", "dallas", "houston", "raleigh", "atlanta", "los_angeles", "orange_county", "san_diego", "twin_cities", "denver", "boulder", "colorado_springs", "fort_collins", "sf_bay"]
   },
   "hiringcafe": {
     "enabled": true,

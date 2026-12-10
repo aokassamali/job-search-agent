@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from jobagent.db import StoredJob, read_stored_jobs
 from jobagent.pipeline.descriptions import exceeds_experience_limit, matches_duties, normalized_duties
 from jobagent.pipeline.locations import LocationStatus, classify_location
+from jobagent.pipeline.markets import SEARCH_LOCATIONS
+from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.titles import TitleMatcher, compile_query, contains_denied_term, words
 
 
@@ -42,6 +44,8 @@ class FilterPolicy:
     radius_miles: float = 50
     timezone: ZoneInfo = ZoneInfo("America/Los_Angeles")
     maximum_required_years: float = DEFAULT_EXPERIENCE_CEILING
+    markets: tuple[str, ...] = ()
+    minimum_annual_base_usd: float = 0
 
     def pick_date(self, now: datetime) -> str:
         return now.astimezone(self.timezone).date().isoformat()
@@ -56,6 +60,7 @@ class EligibilityDecision:
     tracks: tuple[str, ...] = ()
     location_status: LocationStatus | None = None
     match_source: Literal["title", "description"] | None = None
+    pay_label: str | None = None
 
     @property
     def eligible(self) -> bool:
@@ -100,7 +105,14 @@ def load_filter_policy(path: Path) -> FilterPolicy:
         if not isinstance(terms, list) or any(not isinstance(term, str) or not words(term) for term in terms):
             raise ValueError(f"Track {name} description_terms must be a list of nonempty strings")
         rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms)), rubric, tuple(dict.fromkeys(map(words, terms)))))
-    return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config))
+    markets = location.get("markets", [])
+    if not isinstance(markets, list) or any(not isinstance(m, str) or m not in SEARCH_LOCATIONS for m in markets):
+        raise ValueError("location.markets contains an unknown metro.")
+    floor = config["selection"].get("minimum_annual_base_usd", 0)
+    if type(floor) not in (int, float) or not isfinite(floor) or floor < 0:
+        raise ValueError("selection.minimum_annual_base_usd must be a nonnegative dollar amount.")
+    return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config),
+                        tuple(dict.fromkeys(markets)), floor)
 
 
 def experience_ceiling(config: dict) -> float:
@@ -132,7 +144,7 @@ def filter_database(
     ]
 
 
-def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> EligibilityDecision:
+def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scored_years: float | None = None) -> EligibilityDecision:
     posting = job.posting
     ats, effort = application_effort(posting.url, posting.ats or posting.source)
     if job.already_seen:
@@ -157,16 +169,20 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
         return EligibilityDecision(job, ats, effort, "title_denied")
     match_source = "title" if title_matches.intersection(tracks) else "description"
 
-    location_status = classify_location(posting.location, posting.raw_text, policy.radius_miles)
+    location_status = classify_location(posting.location, posting.raw_text, policy.radius_miles, policy.markets)
     reason = {
         "outside": "outside_location",
         "uncertain": "uncertain_location",
         "within_radius": "eligible",
+        "target_market": "eligible",
         "us_remote": "eligible",
     }[location_status]
-    if reason == "eligible" and exceeds_experience_limit(posting.raw_text, policy.maximum_required_years):
+    if reason == "eligible" and exceeds_experience_limit(posting.raw_text, policy.maximum_required_years, scored_years):
         reason = "required_experience_above_limit"
-    return EligibilityDecision(job, ats, effort, reason, tracks, location_status, match_source)
+    pay_label = None
+    if reason == "eligible" and policy.minimum_annual_base_usd:
+        reason, pay_label = assess_salary(posting.salary_bands, posting.raw_text, policy.minimum_annual_base_usd, policy.markets, posting.location or "")
+    return EligibilityDecision(job, ats, effort, reason, tracks, location_status, match_source, pay_label)
 
 
 def application_effort(url: str, known_ats: str | None = None) -> tuple[str, Effort]:

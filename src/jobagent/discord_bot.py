@@ -253,6 +253,7 @@ def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
         description="\n".join([
             f"**#{pick.rank} · {_TRACK_NAMES[pick.track]}**",
             scores,
+            *([_display(pick.pay_label, 220)] if pick.pay_label else []),
             f"{_display(pick.location or 'Location unavailable', 250)}{mode}",
             f"{_display(pick.ats.title(), 40)} · {pick.effort.title()} effort",
             "",

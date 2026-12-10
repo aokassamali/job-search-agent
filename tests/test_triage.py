@@ -367,7 +367,7 @@ def test_invalid_assessment_is_never_saved(invalid, database, postings, sample_d
 
 
 def test_location_filter_precedes_any_model_call(database, postings, sample_data, monkeypatch):
-    posting = replace(Job(**postings[0]), location="New York, NY (Onsite)")
+    posting = replace(Job(**postings[0]), location="Albany, NY (Onsite)")
     save_jobs(database, [posting])
     requests = _mock_local_model(monkeypatch)
 

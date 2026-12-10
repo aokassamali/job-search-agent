@@ -99,6 +99,7 @@ def test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy(samp
     path = tmp_path / "config.yaml"
     config["selection"]["posting_max_age_days"] = 21
     config["selection"]["maximum_required_experience_years"] = 4
+    config["location"].pop("markets", None)  # A legacy config still supports the Fremont radius.
     config["location"]["radius_miles"] = 45
     config["hiringcafe"]["results_per_search"] = 25
     path.write_text(json.dumps(config))

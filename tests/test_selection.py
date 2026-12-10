@@ -23,7 +23,7 @@ def add_score(database, postings):
         posted="2026-12-06T00:00:00Z", scored=NOW, location="San Francisco, CA",
     ):
         job = replace(
-            posting, title=name, url=f"https://example.com/jobs/{name.replace(' ', '-')}",
+            posting, title=name, raw_text="Responsibilities\nAnalyze activation funnels and product metrics.", url=f"https://example.com/jobs/{name.replace(' ', '-')}",
             dedupe_key=name, ats=ats, company=company, posted_at=posted, location=location,
         )
         assert save_jobs(database, [job]) == 1
@@ -91,7 +91,7 @@ def test_underfilled_shortlist_counts_each_eligible_miss_once(database, sample_d
     add_score("Mostly reporting", fit=9, alignment=5)
     add_score("Weak on both", fit=6, alignment=4)
     add_score("Different track", track="other", fit=2, alignment=3)
-    add_score("Outside commuting range", fit=6, alignment=4, location="New York, NY")
+    add_score("Outside commuting range", fit=6, alignment=4, location="Albany, NY")
     add_score("Expired score", fit=3, alignment=2, scored=NOW - timedelta(days=20))
     acted = add_score("Skipped earlier", fit=3, alignment=2)
     with connect_db(database) as connection:
@@ -137,7 +137,7 @@ def test_select_excludes_skipped_out_of_area_and_expired_scores(database, sample
     skipped = add_score("Data Analyst Skipped", fit=9)
     add_score("Data Analyst Expired", fit=9, scored=NOW - timedelta(days=14, seconds=1))
     add_score("Data Analyst Recently Scored Old Posting", fit=10, alignment=10, posted="2026-10-01")
-    add_score("Data Scientist New York", fit=9, track="ds", location="New York, NY")
+    add_score("Data Scientist Albany", fit=9, track="ds", location="Albany, NY")
     retained = add_score(
         "Data Analyst Retained", posted="2026-11-11T00:00:00Z", scored=NOW - timedelta(days=14),
     )

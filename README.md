@@ -4,7 +4,7 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-Nightly discovery reads the configured employer boards, pages through US-remote searches on Himalayas, and rotates small HiringCafe searches in both geographies. SQLite holds the IDs, full postings, scores, and delivery receipts. The agent reviews the newest eligible jobs until three qualify for Discord. [Default employer boards](sample_data/public_boards.yaml)
+Nightly discovery reads eight employer boards by default, pages through US-remote openings on Himalayas, and rotates title and location searches on HiringCafe. SQLite holds the IDs, postings, scores, and delivery receipts. The agent reviews the newest eligible jobs until three qualify for Discord. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
@@ -44,7 +44,8 @@ uv run --locked jobagent filter
 
 - The 30-day window uses the publication date when available and the first-seen time otherwise. A date-only posting qualifies through the entire cutoff day in the configured timezone. Triage skips jobs with a current score or feedback, along with picks from earlier days.
 - Title queries, deny lists, and job duties determine which tracks reach triage. Two configured duty signals can identify a track under an adjacent or generic title. Overlapping matches remain one posting with multiple possible tracks.
-- The location check accepts US-remote options or a listed place within 50 straight-line miles of the Fremont 94539 reference point. A posting needs a qualifying location before it reaches the model.
+- The location check accepts US remote or an office in a configured metro, including its suburbs. The defaults cover NYC and North Jersey, central NJ and the NJ side of the Philadelphia metro, Seattle, Boston, Chicago, Northern Virginia and DC, Austin, Dallas–Fort Worth, Houston, Raleigh–Durham, Atlanta, Los Angeles, Orange County, San Diego, Minneapolis–St. Paul, Denver, Boulder, Colorado Springs, Fort Collins–Loveland, and the San Francisco Bay Area. A state-only label needs a specific worksite in the posting.
+- The annual base-pay floor is $80,000 USD. A $70,000–$95,000 range qualifies and is labeled as crossing the floor. A $65,000–$75,000 range is excluded. Undisclosed or unverified base pay stays eligible with a label. When the employer publishes different ranges by location, a qualifying office or remote option must have suitable or undisclosed pay. Hourly rates use the published weekly hours or a full-time equivalent of 2,080 hours per year. Part-time postings with unspecified hours get an unverified label.
 - The default experience limit is five required years. A six-year minimum is excluded before model scoring. A range of five to seven years, a preferred seven years, or an unstated minimum can proceed to resume review.
 - Greenhouse, Lever, and Ashby are low effort. Workday is high effort. Other application systems receive an unknown label.
 
@@ -110,9 +111,11 @@ The agent keeps its inventory and review history in `data/agent.db`. Newest elig
 
 | Source | What a successful fetch covers | Nightly behavior |
 | --- | --- | --- |
-| Employer boards | The public postings on each configured board | Fetch Greenhouse and Ashby job lists and follow Lever pages to the end. |
-| Himalayas | US-remote keyword searches with full descriptions and numbered pages | Refresh page one and resume at the next older page for Data Analyst and one rotating phrase. Allow four HTTP requests per local calendar day, including failed attempts. |
-| HiringCafe | Up to 25 results per search in US remote or the Fremont radius | Rotate one title per track, search both locations and download up to ten full descriptions. Allow 20 HTTP requests per local calendar day, including setup and retries. |
+| Direct employer boards | Greenhouse hosts Anthropic, StackAdapt, Chime, Affirm and Faire. Ashby hosts Modal and Vanta. Lever hosts Wealthfront. | Fetch each configured board’s public listings and follow Lever pages to the end. |
+| Himalayas | Remote job board that gathers employer openings and also accepts direct posts. The agent searches its US-remote feed. | Refresh page one and resume older numbered pages for Data Analyst and one rotating phrase. Allow four HTTP requests per local calendar day, including failed attempts. |
+| HiringCafe | Cross-employer search returning up to 25 results per query. | Rotate titles through US-remote, nationwide hybrid/onsite, and metro-centered searches. Allow up to eight searches and ten full descriptions within 20 total HTTP requests per local calendar day, including setup and retries. |
+
+Run `uv run --locked jobagent sources` to see the boards and aggregators enabled on your machine. Every full posting faces the same local title or duties, age, location, pay and required-experience checks before scoring. The query radius helps HiringCafe discover jobs around a metro center. The local office screen checks metro membership from the full posting.
 
 **Himalayas.** Set the first item in `himalayas.phrases` to the search to run nightly. The remaining phrases rotate. Each page's stable IDs and full descriptions are saved in the same transaction as its page number. Successful pages survive restarts. An empty page ends the walk and the next visit begins a fresh pass. A short page or a repeated ID can occur before the end. Provider estimates and page contents change as employers add and close jobs. Only the US-remote search uses this source. [Himalayas public API](https://himalayas.app/api)
 

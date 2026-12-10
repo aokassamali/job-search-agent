@@ -125,7 +125,7 @@ def test_duties_can_add_business_track_with_or_without_a_title_match(stored_job,
             "title_denied", (),
         ),
         (
-            "Applied AI Architect", "New York, NY",
+            "Applied AI Architect", "Albany, NY",
             "Build model serving systems.\nDesign model evaluation pipelines.",
             "outside_location", ("mle",),
         ),

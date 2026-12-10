@@ -13,6 +13,8 @@ import httpx
 
 from jobagent.db import connect_db
 from jobagent.pipeline.filters import load_filter_policy
+from jobagent.pipeline.pay import encode_bands, text_bands
+from jobagent.pipeline.markets import SEARCH_LOCATIONS
 from jobagent.pipeline.titles import title_alternatives
 from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT, retry_after_timestamp
 
@@ -37,16 +39,21 @@ class Search:
     limit: int
     maximum_required_years: float | None = None
     timezone: ZoneInfo = ZoneInfo("America/Los_Angeles")
+    physical_search: str | None = None
 
     @property
     def name(self) -> str:
-        scope = "US remote" if self.remote else f"Fremont {self.radius:g} mi"
+        scope = "US remote" if self.remote else self.physical_search or f"Fremont {self.radius:g} mi"
         experience = "" if self.maximum_required_years is None else f" · up to {self.maximum_required_years:g} years"
         return f"HiringCafe {self.track.upper()} · {self.phrase} · {scope}{experience}"
 
     def arguments(self) -> dict:
         scope = ({"location": "United States", "workplace_types": ["Remote"]} if self.remote
                  else {"location": "Fremont, CA", "radius_miles": self.radius})
+        if not self.remote and self.physical_search:
+            scope = {"location": self.physical_search, "workplace_types": ["Hybrid", "Onsite"]}
+            if self.physical_search != "United States":
+                scope["radius_miles"] = self.radius
         args = {"search": self.phrase, **scope, "posted_within_days": self.age, "limit": self.limit}
         if self.maximum_required_years is not None:
             args["max_years_experience"] = self.maximum_required_years
@@ -95,10 +102,16 @@ def searches_for(path: Path, day: date | None = None) -> list[Search]:
         seen.add(phrase)
         # Each location periodically gets a broader search for employers with missing metadata.
         broad_turn = (visit + track_index) % 4
+        physical = None
+        if policy.markets:
+            # Give one physical slot to the whole US and advance the other tracks through metro centers.
+            cycle, turn = divmod(day.toordinal() + track_index, len(policy.tracks))
+            index = cycle * (len(policy.tracks) - 1) + turn - 1 + track_index * (len(policy.markets) // len(policy.tracks))
+            physical = SEARCH_LOCATIONS[policy.markets[index % len(policy.markets)]] if turn else "United States"
         for remote in (True, False):
             omit_years = broad_turn == (0 if remote else 2)
             planned.append(Search(day, track.name, phrase, remote, policy.max_age_days, policy.radius_miles,
-                                  limit, None if omit_years else policy.maximum_required_years, policy.timezone))
+                                  limit, None if omit_years else policy.maximum_required_years, policy.timezone, None if remote else physical))
     return planned
 
 
@@ -213,7 +226,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.11"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.12"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")
@@ -353,4 +366,12 @@ def detail_posting(result: dict, external_id: str) -> tuple[str, RawPosting]:
     locations = [loc.strip() for loc in re.split(r"\s+or\s+|\s*;\s*", location) if loc.strip()]
     if fields.get("Workplace", "").strip().casefold() == "remote":
         locations = [f"Remote, {loc}" if not re.search(r"\bremote\b", loc, re.I) else loc for loc in locations] or ["Remote"]
-    return title[3], RawPosting(title[1], url, sections[1].strip(), tuple(locations), fields.get("Posted", "").strip())
+    pay_fields = {k.casefold(): v for k, v in fields.items()}
+    pay = next((pay_fields[k] for k in ("base salary", "salary", "salary range", "pay", "pay range") if pay_fields.get(k)), "")
+    employment_type = pay_fields.get("employment type", "")
+    description = sections[1].strip()
+    bands = ()
+    if pay and not re.search(r"\b(?:estimated?|ote|on[- ]target earnings|total compensation)\b", pay, re.I):
+        bands = text_bands(f"Base salary: {pay}", employment_type + "\n" + description)
+    return title[3], RawPosting(title[1], url, description, tuple(locations), fields.get("Posted", "").strip(),
+                                encode_bands(bands), employment_type)

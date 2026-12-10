@@ -1,6 +1,6 @@
 # Run the agent automatically in WSL2
 
-At 02:00 Pacific the Ubuntu service checks the company boards, resumes Himalayas US-remote pages, rotates HiringCafe searches across both geographies, then reviews eligible postings newest first until three clear both cutoffs or the available queue is exhausted. At 07:00 it delivers the result to Discord and continues listening for feedback. A complete run with no qualifying roles sends one empty-day summary. The schedule follows the local clock in `config.yaml`.
+At 02:00 Pacific the Ubuntu service checks the company boards, resumes Himalayas US-remote pages, and rotates HiringCafe searches across US remote, nationwide hybrid/onsite and selected metros. It reviews eligible postings newest first until three clear both cutoffs or the available queue is exhausted. At 07:00 it delivers the result to Discord and continues listening for feedback. A complete run with no qualifying roles sends one empty-day summary. The schedule follows the local clock in `config.yaml`.
 
 ## Install once
 

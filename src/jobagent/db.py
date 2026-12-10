@@ -10,7 +10,7 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -176,11 +176,14 @@ def initialize_db(path: Path) -> None:
             # Older runs counted only total HTTP requests. Allow for the handshake and each successful search.
             connection.execute("""UPDATE hiringcafe_runs SET details=MAX(0, requests - 2 -
                                   (SELECT COUNT(*) FROM json_each(hiringcafe_runs.searches)))""")
-        elif version not in (5, 7):
+        elif version not in (5, 7, 8):
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         for statement in _DISCOVERY_SCHEMA:
             connection.execute(statement)
-        if "expires_at" not in {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}:
+        job_columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        if "salary_bands" not in job_columns:
+            connection.execute("ALTER TABLE jobs ADD COLUMN salary_bands TEXT CHECK (salary_bands IS NULL OR json_valid(salary_bands))")
+        if "expires_at" not in job_columns:
             connection.execute("ALTER TABLE jobs ADD COLUMN expires_at INTEGER")
         if version == 6:
             # Recover IDs from old successful searches whose detail download never completed.
@@ -277,6 +280,15 @@ def store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
             if len(matches) == 1:
                 row = (matches[0],)
     if row:
+        # Prefer the canonical posting. A second source may fill missing pay evidence.
+        if job.salary_bands is not None:
+            connection.execute("""UPDATE jobs SET salary_bands=? WHERE id=?
+                AND ((url=? AND source=?) OR (? != '[]' AND COALESCE(salary_bands,'[]')='[]'))""",
+                (job.salary_bands, row[0], job.url, job.source, job.salary_bands))
+        if job.location:
+            connection.execute("""UPDATE jobs SET location=?, dedupe_key=? WHERE id=? AND url=? AND source=?
+                AND location IS NOT ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key=? AND id!=?)""",
+                (job.location, job.dedupe_key, row[0], job.url, job.source, job.location, job.dedupe_key, row[0]))
         connection.execute("""
             UPDATE jobs SET posted_at=COALESCE(posted_at, ?), ats=COALESCE(ats, ?)
             WHERE id=? AND (posted_at IS NULL OR ats IS NULL)
@@ -284,8 +296,8 @@ def store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
         """, (job.posted_at, job.ats, row[0], job.url, job.source, job.source))
         return row[0], False
     cursor = connection.execute("""
-        INSERT INTO jobs (source, company, title, location, url, ats, posted_at, raw_text, dedupe_key, expires_at)
-        VALUES (:source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key, :expires_at)
+        INSERT INTO jobs (source, company, title, location, url, ats, posted_at, raw_text, dedupe_key, expires_at, salary_bands)
+        VALUES (:source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key, :expires_at, :salary_bands)
     """, asdict(job))
     return cursor.lastrowid, True
 

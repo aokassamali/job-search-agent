@@ -1,0 +1,4327 @@
+place,state,markets,unique_us
+aberdeen,IN,chicago,0
+aberdeen,NJ,nyc,0
+abington,MA,boston,0
+acalanes ridge,CA,sf_bay,1
+accokeek,MD,dc,1
+acres green,CO,denver,1
+acton,CA,los_angeles,0
+acton,MA,boston,0
+acworth,GA,atlanta,0
+adairsville,GA,atlanta,1
+adams county,CO,denver,0
+adamstown,MD,dc,0
+addison,IL,chicago,0
+addison,TX,dallas,0
+adelphi,MD,dc,0
+aetna estates,CO,denver,1
+afton,IL,chicago,0
+afton,MN,twin_cities,0
+agoura hills,CA,los_angeles,1
+agua dulce,CA,los_angeles,0
+air force academy,CO,colorado_springs,1
+airmont,NY,nyc,1
+alameda,CA,sf_bay,1
+alameda county,CA,sf_bay,1
+alamo,CA,sf_bay,0
+albany,CA,sf_bay,0
+albertson,NY,nyc,0
+albertville,MN,twin_cities,0
+albion,MN,twin_cities,0
+albright,NC,raleigh,0
+alden,IL,chicago,0
+alder,WA,seattle,0
+alderton,WA,seattle,1
+alderwood manor,WA,seattle,1
+aldie,VA,dc nova,1
+aldine,TX,houston,1
+aledo,TX,dallas,0
+alexandria,NJ,nyc,0
+alexandria,VA,dc nova,0
+algona,WA,seattle,0
+algonquin,IL,chicago,0
+alhambra,CA,los_angeles,0
+alhambra valley,CA,sf_bay,1
+aliso viejo,CA,orange_county,1
+allen,TX,dallas,0
+allendale,CA,sf_bay,0
+allendale,NJ,nyc,0
+allenhurst,NJ,nyc,0
+allenspark,CO,boulder,1
+allensville,NC,raleigh,0
+allentown,NJ,nyc,0
+allenwood,NJ,nyc,0
+alloway,NJ,south_jersey,1
+alma,CO,denver,0
+alma,TX,dallas,0
+alondra park,CA,los_angeles,1
+alpharetta,GA,atlanta,1
+alpine,CA,san_diego,0
+alpine,NJ,nyc,0
+alsip,IL,chicago,1
+altadena,CA,los_angeles,1
+alto,CA,sf_bay,0
+altona,CO,boulder,0
+alum rock,CA,sf_bay,1
+alvarado,TX,dallas,0
+alvin,TX,houston,0
+alvord,TX,dallas,0
+amador,MN,twin_cities,1
+amagansett,NY,nyc,1
+american canyon,CA,sf_bay,1
+ames,TX,houston,0
+ames lake,WA,seattle,1
+amesbury town,MA,boston,1
+amityville,NY,nyc,1
+ampere north,NJ,nyc,1
+anaheim,CA,orange_county,1
+anahuac,TX,houston,1
+anderson island,WA,seattle,1
+andover,MA,boston,0
+andover,MN,twin_cities,0
+andover,NJ,nyc,0
+andres,IL,chicago,1
+andrews afb,MD,dc,1
+angier,NC,raleigh,1
+angleton,TX,houston,1
+angwin,CA,sf_bay,1
+anna,TX,dallas,0
+annandale,MN,twin_cities,0
+annandale,NJ,nyc,0
+annandale,VA,dc nova,0
+annetta,TX,dallas,1
+annetta north,TX,dallas,1
+annetta south,TX,dallas,1
+anoka,MN,twin_cities,0
+anoka county,MN,twin_cities,1
+antioch,CA,sf_bay,0
+antioch,IL,chicago,0
+apex,NC,raleigh,1
+apple mountain lake,VA,dc,1
+apple valley,MN,twin_cities,0
+applewood,CO,denver,1
+aquasco,MD,dc,1
+aquebogue,NY,nyc,1
+aquia harbour,VA,dc,1
+arapahoe county,CO,denver,1
+arbury hills,IL,chicago,1
+arcadia,CA,los_angeles,0
+archer lodge,NC,raleigh,1
+arcola,TX,houston,0
+arcola,VA,dc nova,0
+arden hills,MN,twin_cities,1
+ardsley,NY,nyc,1
+argyle,TX,dallas,0
+arlington,MA,boston,0
+arlington,TX,dallas,0
+arlington,VA,dc nova,0
+arlington,WA,seattle,0
+arlington county,VA,dc nova,1
+arlington heights,IL,chicago,0
+arlington heights,WA,seattle,0
+armonk,NY,nyc,1
+artesia,CA,los_angeles,0
+artondale,WA,seattle,1
+arvada,CO,denver,0
+asbury park,NJ,nyc,1
+asharoken,NY,nyc,1
+ashburn,VA,dc nova,0
+ashby,MA,boston,0
+ashford,WA,seattle,0
+ashland,CA,sf_bay,0
+ashland,MA,boston,0
+ashland,NJ,south_jersey,0
+ashton sandy spring,MD,dc,1
+aspen hill,MD,dc,1
+aspen park,CO,denver,1
+atascocita,TX,houston,1
+atco,NJ,south_jersey,1
+athens,MN,twin_cities,0
+atherton,CA,sf_bay,0
+atkinson,NH,boston,0
+atlanta,GA,atlanta,0
+atlantic beach,NY,nyc,0
+atlantic highlands,NJ,nyc,1
+aubrey,TX,dallas,0
+auburn,GA,atlanta,0
+auburn,NH,boston,0
+auburn,NJ,south_jersey,0
+auburn,WA,seattle,0
+audubon,NJ,south_jersey,0
+audubon park,NJ,south_jersey,0
+aurora,CO,denver,0
+aurora,IL,chicago,0
+aurora,TX,dallas,0
+austell,GA,atlanta,1
+austin,TX,austin,0
+austin county,TX,houston,1
+aux sable,IL,chicago,1
+avalon,CA,los_angeles,0
+avenel,NJ,central_nj nyc,1
+avocado heights,CA,los_angeles,1
+avon,IL,chicago,0
+avon,MA,boston,0
+avon by the sea,NJ,nyc,1
+avondale estates,GA,atlanta,1
+ayer,MA,boston,1
+azle,TX,dallas,1
+azusa,CA,los_angeles,1
+babylon,NY,nyc,1
+bacliff,TX,houston,1
+baden,MD,dc,0
+bailey s crossroads,VA,dc nova,1
+bailey s prairie,TX,houston,1
+baiting hollow,NY,nyc,1
+balch springs,TX,dallas,1
+baldwin,MN,twin_cities,0
+baldwin,NC,raleigh,0
+baldwin,NY,nyc,0
+baldwin,WI,twin_cities,0
+baldwin park,CA,los_angeles,0
+ball ground,GA,atlanta,1
+ballenger creek,MD,dc,1
+banner,NC,raleigh,0
+bannockburn,IL,chicago,1
+barclay,NJ,south_jersey,0
+bardonia,NY,nyc,1
+bardwell,TX,dallas,0
+baring,WA,seattle,0
+bark ranch,CO,boulder,1
+barkley,IN,chicago,1
+barnegat,NJ,nyc,1
+barnegat light,NJ,nyc,1
+barnesville,MD,dc,0
+barnum island,NY,nyc,1
+barrett,TX,houston,0
+barrington,IL,chicago,0
+barrington,NH,boston,0
+barrington,NJ,south_jersey,0
+barrington hills,IL,chicago,1
+barrow county,GA,atlanta,1
+bartlett,IL,chicago,0
+bartlett,TX,austin,0
+barton creek,TX,austin,1
+bartons creek,NC,raleigh,1
+bartonsville,MD,dc,1
+bartonville,TX,dallas,0
+bartow county,GA,atlanta,1
+basking ridge,NJ,central_nj nyc,1
+bass river,NJ,south_jersey,1
+bastrop,TX,austin,0
+bastrop county,TX,austin,1
+batavia,IL,chicago,0
+baxter estates,NY,nyc,1
+bay city,WI,twin_cities,0
+bay head,NJ,nyc,1
+bay park,NY,nyc,1
+bay point,CA,sf_bay,1
+bay shore,NY,nyc,0
+bayonne,NJ,nyc,1
+bayou vista,TX,houston,0
+bayport,MN,twin_cities,0
+bayport,NY,nyc,0
+baytown,MN,twin_cities,0
+baytown,TX,houston,0
+bayview,CA,sf_bay,0
+bayville,NY,nyc,1
+baywood,NY,nyc,0
+baywood park,CA,sf_bay,1
+beach city,TX,houston,0
+beach haven,NJ,nyc,1
+beach haven west,NJ,nyc,1
+beach park,IL,chicago,1
+beachwood,NJ,nyc,0
+bealeton,VA,dc,1
+bear creek,NC,raleigh,0
+bear creek,TX,austin,0
+bear creek ranch,TX,dallas,1
+beasley,TX,houston,1
+beaux arts village,WA,seattle,1
+beaver,IN,chicago,0
+becker,MN,twin_cities,0
+beckett,NJ,south_jersey,1
+bedford,MA,boston,0
+bedford,NY,nyc,0
+bedford,TX,dallas,0
+bedford hills,NY,nyc,1
+bedford park,IL,chicago,1
+bedminster,NJ,central_nj nyc,0
+bee cave,TX,austin,1
+beecher,IL,chicago,0
+belford,NJ,nyc,0
+bell,CA,los_angeles,0
+bell gardens,CA,los_angeles,1
+bellaire,TX,houston,0
+belle haven,VA,dc nova,1
+belle mead,NJ,central_nj nyc,1
+belle plaine,MN,twin_cities,0
+belle terre,NY,nyc,1
+bellerose,NY,nyc,1
+bellerose terrace,NY,nyc,1
+belleville,NJ,nyc,0
+bellevue,WA,seattle,0
+bellflower,CA,los_angeles,0
+bellingham,MA,boston,0
+bellmawr,NJ,south_jersey,1
+bellmore,NY,nyc,1
+bellport,NY,nyc,1
+bellville,TX,houston,0
+bellwood,IL,chicago,0
+belmar,NJ,nyc,0
+belmont,CA,sf_bay,0
+belmont,MA,boston,0
+belmont,VA,dc nova,0
+belterra,TX,austin,1
+beltsville,MD,dc,1
+belvedere,CA,sf_bay,0
+belvedere park,GA,atlanta,1
+benbrook,TX,dallas,1
+benedict,MD,dc,0
+benicia,CA,sf_bay,1
+bennett,CO,denver,0
+bennett,NC,raleigh,0
+bensenville,IL,chicago,1
+benson,NC,raleigh,0
+bensville,MD,dc,1
+benton,IL,chicago,0
+benton,MN,twin_cities,0
+bentonville,NC,raleigh,0
+bergen county,NJ,nyc,1
+bergenfield,NJ,nyc,1
+berkeley,CA,sf_bay,0
+berkeley,IL,chicago,0
+berkeley,NJ,nyc,0
+berkeley heights,NJ,nyc,1
+berkeley lake,GA,atlanta,1
+berkley,CO,denver,0
+berlin,NJ,south_jersey,0
+bernards,NJ,central_nj nyc,1
+bernardsville,NJ,central_nj nyc,1
+berryville,VA,dc,0
+berthoud,CO,fort_collins,1
+berwyn,IL,chicago,0
+berwyn heights,MD,dc,1
+bethel,MN,twin_cities,0
+bethel island,CA,sf_bay,1
+bethesda,MD,dc,0
+bethlehem,GA,atlanta,0
+bethlehem,NJ,nyc,0
+bethpage,NY,nyc,0
+between,GA,atlanta,1
+beulah,NC,raleigh,0
+beverly,MA,boston,0
+beverly,NJ,south_jersey,0
+beverly hills,CA,los_angeles,0
+beverly shores,IN,chicago,1
+big foot prairie,IL,chicago,0
+big grove,IL,chicago,0
+big lake,MN,twin_cities,0
+big rock,IL,chicago,0
+big thicket lake estates,TX,houston,1
+billerica,MA,boston,1
+bingham,NC,raleigh,0
+birchwood village,MN,twin_cities,1
+black diamond,WA,seattle,0
+black forest,CO,colorado_springs,1
+black hawk,CO,denver,0
+black point green point,CA,sf_bay,1
+blackberry,IL,chicago,0
+blackhawk,CA,sf_bay,0
+blackwells mills,NJ,central_nj nyc,1
+blackwood,NJ,south_jersey,1
+bladensburg,MD,dc,0
+blaine,MN,twin_cities,0
+blakeley,MN,twin_cities,1
+blauvelt,NY,nyc,1
+blawenburg,NJ,central_nj nyc,1
+bloom,IL,chicago,0
+bloomfield,CA,sf_bay,0
+bloomfield,NJ,nyc,0
+bloomingdale,IL,chicago,0
+bloomingdale,NJ,nyc,0
+bloomington,MN,twin_cities,0
+bloomsbury,NJ,nyc,1
+blue hill,MN,twin_cities,0
+blue island,IL,chicago,1
+blue mound,TX,dallas,0
+blue point,NY,nyc,1
+blue ridge,TX,dallas,0
+blue valley,CO,denver,0
+bock,MN,twin_cities,1
+bodega,CA,sf_bay,1
+bodega bay,CA,sf_bay,1
+bogota,NJ,nyc,0
+bogus brook,MN,twin_cities,1
+bohemia,NY,nyc,0
+bolinas,CA,sf_bay,1
+bolingbrook,IL,chicago,1
+bolivar,WV,dc,0
+bolivar peninsula,TX,houston,1
+bonanza,GA,atlanta,0
+bonanza mountain estates,CO,boulder,1
+bonita,CA,san_diego,0
+bonney,TX,houston,1
+bonney lake,WA,seattle,1
+bonnie brae,IL,chicago,1
+bonsall,CA,san_diego,1
+boon hill,NC,raleigh,1
+boone,IN,chicago,0
+boonton,NJ,nyc,1
+bordentown,NJ,south_jersey,1
+borgholm,MN,twin_cities,1
+borrego springs,CA,san_diego,1
+boston,MA,boston,0
+bostonia,CA,san_diego,1
+bostwick,GA,atlanta,1
+boswell s corner,VA,dc,1
+bothell,WA,seattle,1
+bothell east,WA,seattle,1
+bothell west,WA,seattle,1
+boulder,CO,boulder,0
+boulder county,CO,boulder,1
+boulder hill,IL,chicago,1
+boulevard,CA,san_diego,1
+boulevard park,WA,seattle,1
+bound brook,NJ,central_nj nyc,1
+bow mar,CO,denver,1
+bowdon,GA,atlanta,0
+bowie,MD,dc,0
+boxborough,MA,boston,1
+boxford,MA,boston,1
+boyce,VA,dc,0
+boyd,TX,dallas,0
+boyes hot springs,CA,sf_bay,1
+braceville,IL,chicago,0
+bradbury,CA,los_angeles,0
+bradbury,MN,twin_cities,0
+braddock,VA,dc nova,0
+braddock heights,MD,dc,1
+bradford,MN,twin_cities,0
+bradley beach,NJ,nyc,1
+bradley gardens,NJ,central_nj nyc,1
+braham,MN,twin_cities,1
+braidwood,IL,chicago,1
+braintree town,MA,boston,1
+brambleton,VA,dc nova,1
+branchburg,NJ,central_nj nyc,1
+branchville,NJ,nyc,0
+brandy station,VA,dc,1
+brandywine,MD,dc,0
+braselton,GA,atlanta,1
+braswell,GA,atlanta,1
+brazoria,TX,houston,1
+brazoria county,TX,houston,1
+brazos country,TX,houston,1
+brea,CA,orange_county,1
+bremen,GA,atlanta,0
+bremen,IL,chicago,0
+brentwood,CA,sf_bay,0
+brentwood,MD,dc,0
+brentwood,NH,boston,0
+brentwood,NY,nyc,0
+brewster,NY,nyc,0
+brewster heights,NY,nyc,1
+brewster hill,NY,nyc,1
+briar,TX,dallas,1
+briar chapel,NC,raleigh,1
+briarcliff,TX,austin,0
+briarcliff manor,NY,nyc,1
+briaroaks,TX,dallas,1
+brick,NJ,nyc,1
+brick center,CO,denver,1
+bridgehampton,NY,nyc,0
+bridgeport,NJ,south_jersey,0
+bridgeport,TX,dallas,0
+bridgeview,IL,chicago,1
+bridgewater,NJ,central_nj nyc,0
+bridgewater center,NJ,central_nj nyc,1
+bridgewater town,MA,boston,1
+brielle,NJ,nyc,1
+brier,WA,seattle,1
+brighton,CO,denver,0
+brightwaters,NY,nyc,1
+brisbane,CA,sf_bay,1
+bristol,IL,chicago,0
+bristol,TX,dallas,0
+broadlands,VA,dc nova,0
+broadmoor,CA,sf_bay,1
+broadview,IL,chicago,0
+brock hall,MD,dc,1
+brockton,MA,boston,0
+bronx county,NY,nyc,1
+bronxville,NY,nyc,1
+brook,IN,chicago,1
+brook forest,CO,denver,1
+brookdale,NJ,nyc,0
+brookeville,MD,dc,1
+brookfield,IL,chicago,0
+brookhaven,GA,atlanta,0
+brookhaven,NY,nyc,0
+brooklawn,NJ,south_jersey,1
+brookline,MA,boston,0
+brooklyn center,MN,twin_cities,1
+brooklyn park,MN,twin_cities,0
+brookmont,MD,dc,1
+brooks,GA,atlanta,0
+brookshire,TX,houston,1
+brookside,NJ,nyc,0
+brookside village,TX,houston,1
+brookville,NY,nyc,0
+broomfield,CO,denver,0
+broomfield county,CO,denver,1
+brown station,MD,dc,1
+browns mills,NJ,south_jersey,1
+browns point,WA,seattle,1
+brownville,NJ,central_nj nyc,0
+brunswick,MD,dc,0
+brushy creek,TX,austin,1
+bryans road,MD,dc,1
+bryant,WA,seattle,0
+bryantown,MD,dc,1
+bryn mawr skyway,WA,seattle,1
+buchanan,GA,atlanta,0
+buchanan,NY,nyc,0
+buckeystown,MD,dc,1
+buckhall,VA,dc nova,1
+buckhead,GA,atlanta,1
+buckhorn,NC,raleigh,0
+buckley,WA,seattle,0
+buda,TX,austin,0
+budd lake,NJ,nyc,1
+buena park,CA,orange_county,1
+buffalo,MN,twin_cities,0
+buffalo grove,IL,chicago,1
+buford,GA,atlanta,0
+bull run,VA,dc nova,1
+bull run mountain estates,VA,dc nova,1
+bull valley,IL,chicago,1
+bunk foss,WA,seattle,1
+bunker hill village,TX,houston,1
+bunn,NC,raleigh,0
+burbank,CA,los_angeles sf_bay,0
+burbank,IL,chicago,0
+burien,WA,seattle,1
+burke,VA,dc nova,0
+burke centre,VA,dc nova,1
+burkittsville,MD,dc,1
+burleson,TX,dallas,1
+burlingame,CA,sf_bay,0
+burlington,IL,chicago,0
+burlington,MA,boston,0
+burlington,NJ,south_jersey,0
+burlington county,NJ,south_jersey,1
+burnham,IL,chicago,0
+burns harbor,IN,chicago,1
+burnsville,MN,twin_cities,0
+burnt mills,MD,dc,1
+burr ridge,IL,chicago,1
+burton,IL,chicago,0
+burtons bridge,IL,chicago,1
+burtonsville,MD,dc,1
+bushy fork,NC,raleigh,1
+butler,NJ,nyc,0
+butts county,GA,atlanta,1
+byers,CO,denver,0
+byram,NJ,nyc,0
+byram center,NJ,nyc,1
+byron,CA,sf_bay,0
+cabin john,MD,dc,1
+caddo mills,TX,dallas,1
+cady,WI,twin_cities,1
+calabasas,CA,los_angeles,1
+caldwell,NJ,nyc,0
+caldwell county,TX,austin,0
+calhan,CO,colorado_springs,1
+califon,NJ,nyc,1
+calistoga,CA,sf_bay,1
+calumet,IL,chicago,0
+calumet,IN,chicago,0
+calumet city,IL,chicago,1
+calumet park,IL,chicago,1
+calverton,MD,dc,0
+calverton,NY,nyc,0
+calverton,VA,dc,0
+cambrian park,CA,sf_bay,1
+cambridge,MA,boston,0
+cambridge,MN,twin_cities,0
+camden,MN,twin_cities,0
+camden,NJ,south_jersey,0
+camden county,NJ,south_jersey,0
+camino tassajara,CA,sf_bay,1
+camp barrett,VA,dc,1
+camp pendleton mainside,CA,san_diego,1
+camp pendleton south,CA,san_diego,1
+camp springs,MD,dc,1
+camp swift,TX,austin,1
+campbell,CA,sf_bay,0
+campbell,TX,dallas,0
+campo,CA,san_diego,0
+campton,IL,chicago,0
+campton hills,IL,chicago,1
+candia,NH,boston,1
+candler mcafee,GA,atlanta,1
+canterwood,WA,seattle,1
+canton,GA,atlanta,0
+canton,MA,boston,0
+canyon creek,WA,seattle,0
+cape fear,NC,raleigh,1
+cape royale,TX,houston,1
+capitol heights,MD,dc,1
+captree,NY,nyc,1
+carbon hill,IL,chicago,0
+carbonado,WA,seattle,1
+carl,GA,atlanta,0
+carle place,NY,nyc,1
+carlisle,MA,boston,0
+carlsbad,CA,san_diego,0
+carlstadt,NJ,nyc,1
+carmel,NY,nyc,0
+carmet,CA,sf_bay,1
+carnation,WA,seattle,1
+carneys point,NJ,south_jersey,1
+carol stream,IL,chicago,1
+carolina meadows,NC,raleigh,1
+carpenter,IN,chicago,0
+carpentersville,IL,chicago,1
+carr,NC,raleigh,0
+carrboro,NC,raleigh,1
+carroll county,GA,atlanta,0
+carrollton,GA,atlanta,0
+carrollton,TX,dallas,0
+carson,CA,los_angeles,0
+carter,TX,dallas,0
+carteret,NJ,central_nj nyc,1
+cartersville,GA,atlanta,1
+carver,MA,boston,0
+carver,MN,twin_cities,0
+carver county,MN,twin_cities,1
+cary,IL,chicago,0
+cary,NC,raleigh,0
+casa de oro mount helix,CA,san_diego,1
+cascade chipita park,CO,colorado_springs,1
+cascades,VA,dc nova,1
+castaic,CA,los_angeles,1
+castle hill,CA,sf_bay,0
+castle pines,CO,denver,1
+castle pines village,CO,denver,1
+castle rock,CO,denver,0
+castle rock,MN,twin_cities,0
+castro valley,CA,sf_bay,1
+cathcart,WA,seattle,1
+catlett,VA,dc,1
+cavalero,WA,seattle,1
+cazadero,CA,sf_bay,1
+cedar creek,IN,chicago,0
+cedar creek,TX,austin,0
+cedar crest,MA,boston,0
+cedar fork,NC,raleigh,1
+cedar glen lakes,NJ,nyc,1
+cedar glen west,NJ,nyc,1
+cedar grove,NC,raleigh,0
+cedar grove,NJ,nyc,0
+cedar heights,MD,dc,1
+cedar hill,TX,dallas,0
+cedar knolls,NJ,nyc,1
+cedar lake,IN,chicago,0
+cedar lake,MN,twin_cities,0
+cedar park,TX,austin,1
+cedar rock,NC,raleigh,1
+cedarhurst,NY,nyc,1
+cedarville,MD,dc,0
+celeste,TX,dallas,1
+celina,TX,dallas,0
+centennial,CO,denver,0
+center,IN,chicago,0
+center,NC,raleigh,0
+center city,MN,twin_cities,1
+center moriches,NY,nyc,1
+centereach,NY,nyc,1
+centerport,NY,nyc,0
+centerville,MN,twin_cities,0
+centerville,NC,raleigh,0
+central city,CO,denver,0
+central islip,NY,nyc,1
+centralhatchee,GA,atlanta,1
+centre island,NY,nyc,1
+centreville,VA,dc nova,0
+cerritos,CA,los_angeles,1
+chain lake,WA,seattle,1
+chambers county,TX,houston,0
+chamblee,GA,atlanta,1
+champlin,MN,twin_cities,1
+chanhassen,MN,twin_cities,1
+channahon,IL,chicago,1
+channel lake,IL,chicago,1
+channelview,TX,houston,1
+chantilly,VA,dc nova,1
+chapel hill,NC,raleigh,0
+chappaqua,NY,nyc,1
+charles county,MD,dc,1
+charles town,WV,dc,1
+charter oak,CA,los_angeles,0
+chaska,MN,twin_cities,1
+chatham,MN,twin_cities,0
+chatham,NJ,nyc,0
+chatham county,NC,raleigh,0
+chattahoochee hills,GA,atlanta,1
+cheeks,NC,raleigh,1
+chelmsford,MA,boston,1
+chelsea,MA,boston,0
+chemung,IL,chicago,0
+cherokee county,GA,atlanta,0
+cherry creek,CO,denver,0
+cherry hill,NJ,south_jersey,0
+cherry hill,VA,dc nova,0
+cherry hill mall,NJ,south_jersey,1
+cherry hills village,CO,denver,1
+cherryland,CA,sf_bay,1
+chesilhurst,NJ,south_jersey,1
+chester,NH,boston,0
+chester,NJ,nyc,0
+chester gap,VA,dc,1
+chesterfield,NJ,south_jersey,0
+chesterton,IN,chicago,1
+chestnut ridge,NY,nyc,1
+cheverly,MD,dc,1
+chevy chase,MD,dc,1
+chevy chase section five,MD,dc,1
+chevy chase section three,MD,dc,1
+chevy chase view,MD,dc,1
+chevy chase village,MD,dc,1
+chicago,IL,chicago,0
+chicago heights,IL,chicago,1
+chicago ridge,IL,chicago,1
+chico,TX,dallas,0
+chillum,MD,dc,1
+chisago city,MN,twin_cities,1
+chisago county,MN,twin_cities,1
+chisago lake,MN,twin_cities,1
+chula vista,CA,san_diego,0
+cicero,IL,chicago,0
+cimarron hills,CO,colorado_springs,1
+cinco ranch,TX,houston,1
+cinnaminson,NJ,south_jersey,1
+circle d kc estates,TX,austin,1
+circle pines,MN,twin_cities,1
+citrus,CA,los_angeles,1
+city of orange,NJ,nyc,1
+claremont,CA,los_angeles,0
+clarendon hills,IL,chicago,1
+clark,NJ,nyc,0
+clarke county,VA,dc,0
+clarksburg,MD,dc,0
+clarkston,GA,atlanta,0
+clarkstown,NY,nyc,1
+clayton,CA,sf_bay,0
+clayton,NC,raleigh,0
+clayton,NJ,south_jersey,0
+clayton county,GA,atlanta,0
+clear creek county,CO,denver,1
+clear lake,MN,twin_cities,0
+clear lake,WA,seattle,0
+clear lake shores,TX,houston,1
+clearbrook,NJ,central_nj nyc,0
+clearview,WA,seattle,0
+clearwater,MN,twin_cities,0
+cleburne,TX,dallas,0
+clementon,NJ,south_jersey,1
+cleveland,MN,twin_cities,0
+cleveland,NC,raleigh,0
+cleveland,TX,houston,0
+cliffside park,NJ,nyc,1
+cliffwood beach,NJ,nyc,1
+clifton,NJ,nyc,0
+clifton,VA,dc nova,0
+clifton,WI,twin_cities,0
+clinton,IL,chicago,0
+clinton,MD,dc,0
+clinton,NJ,nyc,0
+closter,NJ,nyc,1
+clover creek,WA,seattle,1
+cloverdale,CA,sf_bay,0
+cloverleaf,TX,houston,0
+cloverly,MD,dc,1
+clute,TX,houston,1
+clyde,CA,sf_bay,0
+clyde,NJ,central_nj nyc,0
+clyde hill,WA,seattle,1
+coal city,IL,chicago,0
+coal creek,CO,boulder denver,0
+coates,MN,twin_cities,1
+cobb county,GA,atlanta,1
+cobb island,MD,dc,1
+cochituate,MA,boston,1
+cockrell hill,TX,dallas,1
+cohasset,MA,boston,0
+cokato,MN,twin_cities,1
+cold spring,NY,nyc,0
+cold spring harbor,NY,nyc,1
+coldspring,TX,houston,0
+colesville,MD,dc,0
+colfax,IN,chicago,0
+college park,GA,atlanta,0
+college park,MD,dc,0
+collegeville,IN,chicago,0
+colleyville,TX,dallas,1
+collin county,TX,dallas,1
+collingswood,NJ,south_jersey,1
+colma,CA,sf_bay,1
+colmar manor,MD,dc,1
+cologne,MN,twin_cities,0
+colonia,NJ,central_nj nyc,1
+colorado springs,CO,colorado_springs,1
+colts neck,NJ,nyc,1
+columbia heights,MN,twin_cities,1
+columbine,CO,denver,1
+columbine valley,CO,denver,1
+columbus,MN,twin_cities,0
+comanche creek,CO,denver,1
+combine,TX,dallas,1
+commack,NY,nyc,1
+commerce,CA,los_angeles,0
+commerce,TX,dallas,0
+commerce city,CO,denver,1
+compton,CA,los_angeles,0
+concord,CA,sf_bay,0
+concord,GA,atlanta,0
+concord,MA,boston,0
+concordia,NJ,central_nj nyc,0
+congers,NY,nyc,1
+conley,GA,atlanta,0
+connecticut farms,NJ,nyc,1
+conroe,TX,houston,1
+contra costa centre,CA,sf_bay,1
+contra costa county,CA,sf_bay,1
+conyers,GA,atlanta,1
+cook county,IL,chicago,0
+cookstown,NJ,south_jersey,1
+cool,TX,dallas,1
+coon rapids,MN,twin_cities,0
+copiague,NY,nyc,1
+coppell,TX,dallas,1
+copper canyon,TX,dallas,1
+coral,IL,chicago,0
+coral hills,MD,dc,1
+coram,NY,nyc,0
+corcoran,MN,twin_cities,0
+cordova,MN,twin_cities,0
+corinna,MN,twin_cities,0
+corinth,TX,dallas,0
+coronado,CA,san_diego,1
+corte madera,CA,sf_bay,1
+cortland,IL,chicago,0
+cortlandt,NY,nyc,0
+costa mesa,CA,orange_county,1
+cotati,CA,sf_bay,1
+coto de caza,CA,orange_county,1
+cottage city,MD,dc,1
+cottage grove,MN,twin_cities,0
+cottage lake,WA,seattle,1
+cottonwood,TX,dallas,0
+country club hills,IL,chicago,0
+country lake estates,NJ,south_jersey,1
+countryside,IL,chicago,0
+countryside,VA,dc nova,0
+county center,VA,dc nova,1
+coupland,TX,austin,1
+cove,TX,houston,0
+cove neck,NY,nyc,1
+covina,CA,los_angeles,1
+covington,GA,atlanta,0
+covington,WA,seattle,0
+coweta county,GA,atlanta,1
+coyote flats,TX,dallas,1
+cranbury,NJ,central_nj nyc,1
+crandall,TX,dallas,0
+crandon lakes,NJ,nyc,1
+cranford,NJ,nyc,1
+cream ridge,NJ,nyc,0
+credit river,MN,twin_cities,1
+creedmoor,TX,austin,0
+cresskill,NJ,nyc,1
+cresson,TX,dallas,0
+crest,CA,san_diego,1
+crest hill,IL,chicago,1
+crestwood,IL,chicago,0
+crestwood village,NJ,nyc,1
+crete,IL,chicago,0
+cripple creek,CO,colorado_springs,1
+crisman,CO,boulder,1
+crocker,WA,seattle,0
+crockett,CA,sf_bay,0
+crompond,NY,nyc,1
+croom,MD,dc,1
+crosby,TX,houston,0
+cross roads,TX,dallas,0
+cross timber,TX,dallas,1
+crosspointe,VA,dc nova,1
+crosswicks,NJ,south_jersey,1
+croton on hudson,NY,nyc,1
+crowley,TX,dallas,0
+crown college,MN,twin_cities,1
+crown point,IN,chicago,0
+crugers,NY,nyc,1
+crystal,MN,twin_cities,0
+crystal lake,IL,chicago,0
+crystal lawns,IL,chicago,1
+cuba,IL,chicago,0
+cudahy,CA,los_angeles,0
+culpeper,VA,dc,1
+culpeper county,VA,dc,1
+culver city,CA,los_angeles,1
+cumings,TX,houston,1
+cumming,GA,atlanta,0
+cunningham,NC,raleigh,0
+cupertino,CA,sf_bay,1
+custer,IL,chicago,0
+custer park,IL,chicago,1
+cut and shoot,TX,houston,1
+cutchogue,NY,nyc,1
+cylon,WI,twin_cities,1
+cypress,CA,orange_county,0
+cypress creek,NC,raleigh,1
+dacula,GA,atlanta,1
+dahlgren,MN,twin_cities,0
+dahlonega,GA,atlanta,0
+dailey,MN,twin_cities,0
+daisetta,TX,houston,1
+dakota county,MN,twin_cities,0
+dakota ridge,CO,denver,1
+dalbo,MN,twin_cities,1
+dale city,VA,dc nova,1
+dallas,GA,atlanta,0
+dallas,TX,dallas,0
+dallas county,TX,dallas,0
+dalworthington gardens,TX,dallas,1
+daly city,CA,sf_bay,1
+damascus,MD,dc,0
+damon,TX,houston,1
+dana point,CA,orange_county,1
+danbury,TX,houston,0
+danvers,MA,boston,0
+danville,CA,sf_bay,0
+danville,NH,boston,0
+darien,IL,chicago,0
+darnestown,MD,dc,1
+darrington,WA,seattle,1
+dash point,WA,seattle,1
+dawson county,GA,atlanta,0
+dawsonville,GA,atlanta,1
+dayton,MN,twin_cities,0
+dayton,NJ,central_nj nyc,0
+dayton,TX,houston,0
+dayton lakes,TX,houston,1
+de motte,IN,chicago,1
+deal,NJ,nyc,1
+deans,NJ,central_nj nyc,1
+decatur,GA,atlanta,0
+decatur,TX,dallas,0
+dedham,MA,boston,0
+deephaven,MN,twin_cities,1
+deer park,CA,sf_bay,0
+deer park,IL,chicago,0
+deer park,NY,nyc,0
+deer park,TX,houston,0
+deer park,WI,twin_cities,0
+deer trail,CO,denver,1
+deerfield,IL,chicago,0
+deerfield,NH,boston,0
+deerwood,TX,houston,0
+dekalb,IL,chicago,0
+dekalb county,GA,atlanta,0
+dekalb county,IL,chicago,0
+del aire,CA,los_angeles,1
+del dios,CA,san_diego,1
+del mar,CA,san_diego,1
+delanco,NJ,south_jersey,1
+delano,MN,twin_cities,0
+delaware,NJ,nyc,0
+dellwood,MN,twin_cities,0
+delran,NJ,south_jersey,1
+demarest,NJ,nyc,1
+denmark,MN,twin_cities,0
+dennis,TX,dallas,0
+denton,TX,dallas,0
+denton county,TX,dallas,1
+denver,CO,denver,0
+denver county,CO,denver,1
+denville,NJ,nyc,1
+deptford,NJ,south_jersey,1
+derby,CO,denver,0
+dering harbor,NY,nyc,1
+derry,NH,boston,0
+derrynane,MN,twin_cities,1
+derwood,MD,dc,1
+des moines,WA,seattle,0
+des plaines,IL,chicago,1
+descanso,CA,san_diego,1
+desert view highlands,CA,los_angeles,1
+desoto,TX,dallas,1
+devens,MA,boston,1
+devers,TX,houston,1
+diablo,CA,sf_bay,1
+diamond,IL,chicago,0
+diamond bar,CA,los_angeles,1
+diamond bluff,WI,twin_cities,1
+dickinson,TX,houston,0
+difficult run,VA,dc nova,1
+dillon beach,CA,sf_bay,1
+discovery bay,CA,sf_bay,1
+dish,TX,dallas,1
+district heights,MD,dc,1
+district of columbia,DC,dc,1
+divide,CO,colorado_springs,0
+dix hills,NY,nyc,1
+dixmoor,IL,chicago,1
+dixon,CA,sf_bay,0
+dobbs ferry,NY,nyc,1
+dolton,IL,chicago,0
+doraville,GA,atlanta,1
+dorr,IL,chicago,0
+double oak,TX,dallas,1
+douglas,MN,twin_cities,0
+douglas county,CO,denver,0
+douglas county,GA,atlanta,0
+douglasville,GA,atlanta,1
+dove valley,CO,denver,1
+dover,MA,boston,0
+dover,NH,boston,0
+dover,NJ,nyc,0
+dover beaches north,NJ,nyc,1
+dover beaches south,NJ,nyc,1
+downers grove,IL,chicago,1
+downey,CA,los_angeles,0
+downieville lawson dumont,CO,denver,1
+dracut,MA,boston,1
+dranesville,VA,dc nova,1
+draper,TX,dallas,0
+driftwood,TX,austin,0
+dripping springs,TX,austin,0
+druid hills,GA,atlanta,0
+du page,IL,chicago,1
+duarte,CA,los_angeles,1
+dublin,CA,sf_bay,0
+dulles town center,VA,dc nova,1
+duluth,GA,atlanta,0
+dumfries,VA,dc nova,1
+dumont,NJ,nyc,0
+duncanville,TX,dallas,1
+dundee,IL,chicago,0
+dune acres,IN,chicago,1
+dunellen,NJ,central_nj nyc,1
+dunham,IL,chicago,0
+dunn,NC,raleigh,0
+dunn loring,VA,dc nova,1
+dunstable,MA,boston,1
+dunwoody,GA,atlanta,1
+dupage county,IL,chicago,1
+dupont,WA,seattle,0
+durham,NC,raleigh,0
+durham,NH,boston,0
+durham county,NC,raleigh,1
+duvall,WA,seattle,1
+duxbury,MA,boston,0
+dwight,IL,chicago,0
+dyer,IN,chicago,0
+eagan,MN,twin_cities,1
+eagle creek,IN,chicago,0
+eagle harbor,MD,dc,0
+eagle lake,IL,chicago,0
+eagleswood,NJ,nyc,1
+east amwell,NJ,nyc,1
+east atlantic beach,NY,nyc,1
+east bethel,MN,twin_cities,1
+east bridgewater,MA,boston,1
+east brooklyn,IL,chicago,0
+east brunswick,NJ,central_nj nyc,0
+east chicago,IN,chicago,1
+east columbia,TX,houston,1
+east dundee,IL,chicago,1
+east farmingdale,NY,nyc,1
+east foothills,CA,sf_bay,1
+east franklin,NJ,central_nj nyc,0
+east freehold,NJ,nyc,1
+east greenwich,NJ,south_jersey,0
+east griffin,GA,atlanta,1
+east hampton,NY,nyc,0
+east hampton north,NY,nyc,1
+east hanover,NJ,nyc,0
+east hazel crest,IL,chicago,1
+east hills,NY,nyc,1
+east islip,NY,nyc,1
+east kingston,NH,boston,0
+east los angeles,CA,los_angeles,1
+east marion,NY,nyc,1
+east massapequa,NY,nyc,1
+east meadow,NY,nyc,1
+east millstone,NJ,central_nj nyc,1
+east moriches,NY,nyc,1
+east newark,NJ,nyc,1
+east newnan,GA,atlanta,1
+east northport,NY,nyc,1
+east norwich,NY,nyc,1
+east orange,NJ,nyc,0
+east palo alto,CA,sf_bay,1
+east pasadena,CA,los_angeles,1
+east patchogue,NY,nyc,1
+east pepperell,MA,boston,1
+east pleasant view,CO,denver,1
+east point,GA,atlanta,0
+east quogue,NY,nyc,1
+east rancho dominguez,CA,los_angeles,1
+east renton highlands,WA,seattle,1
+east richmond heights,CA,sf_bay,1
+east riverdale,MD,dc,1
+east rockaway,NY,nyc,1
+east rocky hill,NJ,central_nj nyc,1
+east rutherford,NJ,nyc,1
+east san gabriel,CA,los_angeles,1
+east setauket,NY,nyc,1
+east shoreham,NY,nyc,1
+east side,MN,twin_cities,0
+east whittier,CA,los_angeles,1
+east williston,NY,nyc,0
+east windsor,NJ,central_nj,0
+eastampton,NJ,south_jersey,1
+eastchester,NY,nyc,1
+eastmont,WA,seattle,1
+eastport,NY,nyc,0
+eatons neck,NY,nyc,1
+eatontown,NJ,nyc,1
+eatonville,WA,seattle,0
+eau galle,WI,twin_cities,1
+echelon,NJ,south_jersey,1
+echo hills,CO,denver,1
+eden prairie,MN,twin_cities,1
+edgecliff village,TX,dallas,1
+edgewater,CO,denver,0
+edgewater,NJ,nyc,0
+edgewater park,NJ,south_jersey,0
+edgewood,WA,seattle,0
+edina,MN,twin_cities,0
+edison,NJ,central_nj nyc,0
+edmonds,WA,seattle,1
+edmonston,MD,dc,1
+efland,NC,raleigh,1
+el cajon,CA,san_diego,1
+el cerrito,CA,sf_bay,1
+el granada,CA,sf_bay,1
+el lago,TX,houston,1
+el monte,CA,los_angeles,1
+el paso,WI,twin_cities,0
+el paso county,CO,colorado_springs,0
+el segundo,CA,los_angeles,1
+el sobrante,CA,sf_bay,1
+el verano,CA,sf_bay,1
+ela,IL,chicago,1
+elbe,WA,seattle,1
+elbert,CO,denver,0
+elbert county,CO,denver,0
+elburn,IL,chicago,1
+eldora,CO,boulder,0
+eldorado springs,CO,boulder,1
+eldridge,CA,sf_bay,0
+elevation,NC,raleigh,1
+elfin forest,CA,san_diego,1
+elgin,IL,chicago,0
+elgin,TX,austin,0
+elizabeth,CO,denver,0
+elizabeth,NJ,nyc,0
+elizabeth lake,CA,los_angeles,1
+elk,NJ,south_jersey,0
+elk grove,IL,chicago,0
+elk grove village,IL,chicago,1
+elk plain,WA,seattle,1
+elk river,MN,twin_cities,0
+elko new market,MN,twin_cities,1
+ellicott,CO,colorado_springs,0
+ellis county,TX,dallas,0
+ellisburg,NJ,south_jersey,0
+ellsworth,WI,twin_cities,0
+elmer,NJ,south_jersey,0
+elmhurst,IL,chicago,0
+elmira,CA,sf_bay,0
+elmo,TX,dallas,0
+elmont,NY,nyc,1
+elmsford,NY,nyc,1
+elmwood,WI,twin_cities,0
+elmwood park,IL,chicago,0
+elmwood park,NJ,nyc,0
+elsinboro,NJ,south_jersey,1
+elwood,IL,chicago,0
+elwood,NY,nyc,0
+elysian,MN,twin_cities,0
+emerald,WI,twin_cities,0
+emerald lake hills,CA,sf_bay,1
+emerson,GA,atlanta,0
+emerson,NJ,nyc,0
+emeryville,CA,sf_bay,1
+emmitsburg,MD,dc,1
+empire,CO,denver,0
+empire,MN,twin_cities,0
+encinitas,CA,san_diego,1
+encore at monroe,NJ,central_nj nyc,1
+englewood,CO,denver,0
+englewood,NJ,nyc,0
+englewood cliffs,NJ,nyc,1
+englishtown,NJ,nyc,1
+ennis,TX,dallas,0
+eno,NC,raleigh,1
+enumclaw,WA,seattle,1
+ephesus,GA,atlanta,1
+epping,NH,boston,0
+erie,CO,boulder,0
+erienna,IL,chicago,1
+erin prairie,WI,twin_cities,1
+escondido,CA,san_diego,1
+esperance,WA,seattle,0
+essex,MA,boston,0
+essex county,MA,boston,0
+essex county,NJ,nyc,0
+essex fells,NJ,nyc,1
+estes park,CO,fort_collins,1
+eucalyptus hills,CA,san_diego,1
+euharlee,GA,atlanta,1
+euless,TX,dallas,1
+eureka,MN,twin_cities,0
+evanston,IL,chicago,0
+everett,MA,boston,0
+everett,WA,seattle,0
+evergreen,CO,denver,0
+evergreen park,IL,chicago,1
+everman,TX,dallas,1
+evesham,NJ,south_jersey,1
+ewing,NJ,central_nj,0
+excelsior,MN,twin_cities,0
+exeter,NH,boston,0
+experiment,GA,atlanta,1
+fair haven,NJ,nyc,0
+fair lakes,VA,dc nova,1
+fair lawn,NJ,nyc,1
+fair oaks,GA,atlanta,0
+fair oaks,VA,dc nova,0
+fairbanks ranch,CA,san_diego,1
+fairburn,GA,atlanta,0
+fairchilds,TX,houston,1
+fairfax,CA,sf_bay,0
+fairfax,VA,dc nova,0
+fairfax county,VA,dc nova,1
+fairfax station,VA,dc nova,1
+fairfield,CA,sf_bay,0
+fairfield,NJ,nyc,0
+fairfield plantation,GA,atlanta,1
+fairland,MD,dc,0
+fairmont,IL,chicago,0
+fairmount,CO,denver,0
+fairmount heights,MD,dc,1
+fairplay,CO,denver,0
+fairplay,GA,atlanta,0
+fairview,CA,sf_bay,0
+fairview,NJ,nyc,0
+fairview,NY,nyc,0
+fairview,TX,dallas,0
+fairwood,MD,dc,0
+fairwood,WA,seattle,0
+falcon heights,MN,twin_cities,0
+fall city,WA,seattle,1
+fallbrook,CA,san_diego,1
+falls church,VA,dc nova,1
+falmouth,VA,dc,0
+fanwood,NJ,nyc,1
+far hills,NJ,central_nj nyc,1
+farmers branch,TX,dallas,1
+farmersville,TX,dallas,0
+farmingdale,NJ,nyc,0
+farmingdale,NY,nyc,0
+farmington,MN,twin_cities,0
+farmington,NH,boston,0
+farmingville,NY,nyc,1
+fate,TX,dallas,1
+fauquier county,VA,dc,1
+fayette county,GA,atlanta,0
+fayetteville,GA,atlanta,0
+fearrington village,NC,raleigh,1
+federal heights,CO,denver,1
+federal way,WA,seattle,1
+felix,IL,chicago,0
+ferris,TX,dallas,0
+fetters hot springs agua caliente,CA,sf_bay,1
+fieldsboro,NJ,south_jersey,1
+fife,WA,seattle,1
+fife heights,WA,seattle,1
+fifth street,TX,houston,1
+finderne,NJ,central_nj nyc,1
+fircrest,WA,seattle,1
+fire island,NY,nyc,1
+fish lake,MN,twin_cities,0
+fishers island,NY,nyc,1
+flagtown,NJ,central_nj nyc,1
+flanders,NJ,nyc,0
+flanders,NY,nyc,0
+flat river,NC,raleigh,1
+flemington,NJ,nyc,0
+flint hill,VA,dc,0
+floral park,NY,nyc,1
+florence,IL,chicago,0
+florence,NJ,south_jersey,0
+florence,TX,austin,0
+florence graham,CA,los_angeles,1
+florham park,NJ,nyc,1
+floris,VA,dc nova,0
+florissant,CO,colorado_springs,0
+flossmoor,IL,chicago,1
+flovilla,GA,atlanta,1
+flower hill,MD,dc,0
+flower hill,NY,nyc,0
+flower mound,TX,dallas,1
+floyd hill,CO,denver,1
+fobes hill,WA,seattle,1
+ford heights,IL,chicago,1
+fords,NJ,central_nj nyc,1
+forest,WI,twin_cities,0
+forest glen,MD,dc,1
+forest heights,MD,dc,0
+forest hill,TX,dallas,0
+forest lake,IL,chicago,0
+forest lake,MN,twin_cities,0
+forest park,GA,atlanta,0
+forest park,IL,chicago,0
+forest view,IL,chicago,1
+foreston,MN,twin_cities,0
+forestville,CA,sf_bay,0
+forestville,MD,dc,0
+forked river,NJ,nyc,1
+forney,TX,dallas,1
+forsgate,NJ,central_nj nyc,1
+forsyth county,GA,atlanta,0
+fort belvoir,VA,dc nova,1
+fort bend county,TX,houston,1
+fort carson,CO,colorado_springs,1
+fort collins,CO,fort_collins,1
+fort dix,NJ,south_jersey,1
+fort hunt,VA,dc nova,1
+fort lee,NJ,nyc,0
+fort lewis,WA,seattle,1
+fort salonga,NY,nyc,1
+fort washington,MD,dc,0
+fort worth,TX,dallas,1
+foster city,CA,sf_bay,1
+fountain,CO,colorado_springs,0
+fountain valley,CA,orange_county,1
+four corners,MD,dc,0
+four corners,TX,houston,0
+four oaks,NC,raleigh,1
+four square mile,CO,denver,1
+fox,IL,chicago,0
+fox island,WA,seattle,1
+fox lake,IL,chicago,0
+fox lake hills,IL,chicago,1
+fox river grove,IL,chicago,1
+foxborough,MA,boston,1
+foxfield,CO,denver,1
+framingham,MA,boston,1
+franconia,MN,twin_cities,0
+franconia,VA,dc nova,0
+frankford,NJ,nyc,0
+frankfort,IL,chicago,0
+frankfort square,IL,chicago,1
+franklin,GA,atlanta,0
+franklin,IL,chicago,0
+franklin,MN,twin_cities,0
+franklin,NJ,central_nj nyc south_jersey,0
+franklin center,NJ,central_nj nyc,1
+franklin county,NC,raleigh,0
+franklin farm,VA,dc nova,1
+franklin lakes,NJ,nyc,1
+franklin park,IL,chicago,0
+franklin park,NJ,central_nj nyc,0
+franklin square,NY,nyc,1
+franklin town,MA,boston,1
+franklinton,NC,raleigh,0
+franklinville,IL,chicago,0
+franklinville,NJ,south_jersey,0
+franktown,CO,denver,0
+frederick,MD,dc,0
+frederick county,MD,dc,0
+fredericksburg,VA,dc,0
+frederickson,WA,seattle,1
+fredon,NJ,nyc,1
+freehold,NJ,nyc,0
+freeport,NY,nyc,0
+freeport,TX,houston,0
+fremont,CA,sf_bay,0
+fremont,IL,chicago,0
+fremont,NH,boston,0
+french lake,MN,twin_cities,1
+frenchtown,NJ,nyc,0
+fresno,TX,houston,0
+fridley,MN,twin_cities,1
+friendly,MD,dc,0
+friendship heights village,MD,dc,1
+friendswood,TX,houston,1
+frisco,TX,dallas,0
+front royal,VA,dc,1
+fruitdale,CA,sf_bay,0
+fullerton,CA,orange_county,0
+fulshear,TX,houston,1
+fulton,CA,sf_bay,0
+fulton county,GA,atlanta,0
+fuquay varina,NC,raleigh,1
+gages lake,IL,chicago,1
+gainesville,VA,dc nova,0
+gaithersburg,MD,dc,1
+galena park,TX,houston,1
+galveston,TX,houston,0
+galveston county,TX,houston,1
+garden city,NY,nyc,0
+garden city park,NY,nyc,1
+garden city south,NY,nyc,1
+garden grove,CA,orange_county,0
+gardena,CA,los_angeles,0
+gardner,IL,chicago,0
+garfield,IL,chicago,0
+garfield,NJ,nyc,0
+garfield,TX,austin,0
+garland,TX,dallas,0
+garner,NC,raleigh,0
+garner,TX,dallas,0
+garrett,TX,dallas,0
+garrett park,MD,dc,1
+garwood,NJ,nyc,0
+gary,IN,chicago,0
+gay,GA,atlanta,0
+gem lake,MN,twin_cities,1
+genesee,CO,denver,0
+geneva,IL,chicago,0
+genoa,IL,chicago,0
+george mason,VA,dc nova,1
+georgetown,CO,denver,0
+georgetown,MA,boston,0
+georgetown,TX,austin,0
+germantown,MD,dc,0
+geyserville,CA,sf_bay,1
+gibbsboro,NJ,south_jersey,1
+gibbstown,NJ,south_jersey,1
+gig harbor,WA,seattle,1
+gilberts,IL,chicago,1
+gilgo,NY,nyc,1
+gillam,IN,chicago,1
+gillette,NJ,nyc,0
+gilman,WI,twin_cities,0
+gilpin county,CO,denver,1
+gilroy,CA,sf_bay,1
+glassboro,NJ,south_jersey,1
+glassmanor,MD,dc,1
+glen cove,NY,nyc,1
+glen echo,MD,dc,1
+glen ellen,CA,sf_bay,1
+glen ellyn,IL,chicago,1
+glen gardner,NJ,nyc,1
+glen head,NY,nyc,1
+glen ridge,NJ,nyc,0
+glen rock,NJ,nyc,0
+glenarden,MD,dc,1
+glencoe,IL,chicago,0
+glendale,CA,los_angeles,0
+glendale,CO,boulder denver,0
+glendale heights,IL,chicago,1
+glendora,CA,los_angeles,0
+glendora,NJ,south_jersey,0
+gleneagle,CO,colorado_springs,1
+glenmont,MD,dc,0
+glenn,GA,atlanta,1
+glenn dale,MD,dc,1
+glenn heights,TX,dallas,1
+glenview,IL,chicago,0
+glenwood,IL,chicago,0
+glenwood,WI,twin_cities,0
+glenwood city,WI,twin_cities,1
+glenwood landing,NY,nyc,1
+gloucester,MA,boston,0
+gloucester,NJ,south_jersey,0
+gloucester city,NJ,south_jersey,1
+gloucester county,NJ,south_jersey,0
+godfrey,GA,atlanta,0
+godley,IL,chicago,0
+godley,TX,dallas,0
+gold bar,WA,seattle,1
+gold hill,CO,boulder,0
+gold mine,NC,raleigh,1
+golden,CO,denver,0
+golden s bridge,NY,nyc,1
+golden triangle,NJ,south_jersey,1
+golden valley,MN,twin_cities,0
+goldfield,CO,colorado_springs,0
+goldston,NC,raleigh,1
+golf,IL,chicago,0
+good hope,GA,atlanta,0
+goodenow,IL,chicago,1
+goodfarm,IL,chicago,1
+goodland,IN,chicago,0
+goose creek village,VA,dc nova,1
+goose lake,IL,chicago,0
+gordon heights,NY,nyc,1
+gorman,NC,raleigh,0
+governors club,NC,raleigh,1
+governors village,NC,raleigh,1
+graceham,MD,dc,1
+grafton,IL,chicago,0
+graham,WA,seattle,0
+grand prairie,TX,dallas,0
+grand view estates,CO,denver,1
+grand view on hudson,NY,nyc,1
+grandview,TX,dallas,0
+grandwood park,IL,chicago,1
+granger,TX,austin,0
+grangerland,TX,houston,1
+granite falls,WA,seattle,0
+granite hills,CA,san_diego,1
+grant,IL,chicago,0
+grant,IN,chicago,0
+grant,MN,twin_cities,0
+grantville,GA,atlanta,0
+grapevine,TX,dallas,1
+graton,CA,sf_bay,1
+grays prairie,TX,dallas,1
+grayslake,IL,chicago,1
+grayson,GA,atlanta,0
+great falls,VA,dc nova,0
+great falls crossing,VA,dc nova,1
+great neck,NY,nyc,1
+great neck estates,NY,nyc,1
+great neck gardens,NY,nyc,1
+great neck plaza,NY,nyc,1
+great notch,NJ,nyc,1
+great river,NY,nyc,1
+green,NJ,nyc,0
+green brook,NJ,central_nj nyc,1
+green garden,IL,chicago,0
+green harbor,MA,boston,1
+green knoll,NJ,central_nj nyc,1
+green mountain falls,CO,colorado_springs,1
+green oaks,IL,chicago,1
+green valley,CA,los_angeles sf_bay,0
+green valley,MD,dc,0
+green village,NJ,nyc,1
+greenbelt,MD,dc,1
+greenbriar,VA,dc nova,0
+greenburgh,NY,nyc,1
+greenbush,MN,twin_cities,0
+greenfield,IL,chicago,0
+greenfield,MN,twin_cities,0
+greenland,NH,boston,0
+greenlawn,NY,nyc,1
+greenport,NY,nyc,1
+greenport west,NY,nyc,1
+greentree,NJ,south_jersey,1
+greenvale,MN,twin_cities,0
+greenvale,NY,nyc,0
+greenville,GA,atlanta,0
+greenville,NY,nyc,0
+greenville,TX,dallas,0
+greenwater,WA,seattle,1
+greenwich,NJ,south_jersey,0
+greenwood,IL,chicago,0
+greenwood,MN,twin_cities,0
+greenwood village,CO,denver,1
+grenloch,NJ,south_jersey,1
+gresham park,GA,atlanta,1
+grey cloud island,MN,twin_cities,1
+griffin,GA,atlanta,0
+griffith,IN,chicago,1
+griggstown,NJ,central_nj nyc,1
+groton,MA,boston,0
+groveland,MA,boston,0
+groveton,VA,dc nova,0
+groveville,NJ,central_nj,1
+grundy county,IL,chicago,0
+guerneville,CA,sf_bay,1
+guffey,CO,denver,1
+gulf,NC,raleigh,1
+gunbarrel,CO,boulder,1
+gurnee,IL,chicago,1
+guttenberg,NJ,nyc,0
+gwinnett county,GA,atlanta,1
+hacienda heights,CA,los_angeles,1
+hackberry,TX,dallas,0
+hackensack,NJ,nyc,0
+haddon,NJ,south_jersey,0
+haddon heights,NJ,south_jersey,1
+haddonfield,NJ,south_jersey,1
+hadley,NC,raleigh,0
+hager city,WI,twin_cities,1
+hainesport,NJ,south_jersey,1
+hainesville,IL,chicago,1
+haledon,NJ,nyc,1
+halesite,NY,nyc,1
+half moon bay,CA,sf_bay,1
+halifax,MA,boston,0
+haltom city,TX,dallas,1
+ham lake,MN,twin_cities,1
+hamburg,MN,twin_cities,0
+hamburg,NJ,nyc,0
+hamilton,MA,boston,0
+hamilton,NJ,central_nj,0
+hamilton,VA,dc nova,0
+hamilton square,NJ,central_nj,1
+hammond,IN,chicago,0
+hammond,WI,twin_cities,0
+hampshire,IL,chicago,0
+hampstead,NH,boston,0
+hampton,GA,atlanta,0
+hampton,MN,twin_cities,0
+hampton,NH,boston,0
+hampton,NJ,nyc,0
+hampton bays,NY,nyc,1
+hampton beach,NH,boston,1
+hampton falls,NH,boston,1
+hancock,MN,twin_cities,0
+hancocks bridge,NJ,south_jersey,1
+hanging grove,IN,chicago,1
+hanover,IL,chicago,0
+hanover,IN,chicago,0
+hanover,MA,boston,0
+hanover,MN,twin_cities,0
+hanover,NJ,nyc,0
+hanover park,IL,chicago,1
+hanscom afb,MA,boston,1
+hanson,MA,boston,0
+hapeville,GA,atlanta,1
+haralson,GA,atlanta,1
+haralson county,GA,atlanta,1
+harbison canyon,CA,san_diego,1
+harbor hills,NY,nyc,0
+harbor isle,NY,nyc,1
+hardin,TX,houston,0
+harding,NJ,nyc,0
+hardyston,NJ,nyc,1
+harlingen,NJ,central_nj nyc,0
+harmony,IL,chicago,0
+harmony grove,CA,san_diego,1
+harpers ferry,WV,dc,0
+harrington park,NJ,nyc,1
+harris,MN,twin_cities,0
+harris,NC,raleigh,0
+harris county,TX,houston,0
+harrison,NJ,nyc south_jersey,0
+harrison,NY,nyc,0
+harrisonville,NJ,south_jersey,0
+hartland,IL,chicago,0
+hartland,WI,twin_cities,0
+hartley,CA,sf_bay,0
+hartsdale,NY,nyc,1
+hartsel,CO,denver,1
+harvard,IL,chicago,0
+harvey,IL,chicago,0
+harvey cedars,NJ,nyc,1
+harwood heights,IL,chicago,1
+hasbrouck heights,NJ,nyc,1
+haslet,TX,dallas,1
+hasley canyon,CA,los_angeles,1
+hastings,MN,twin_cities,0
+hastings on hudson,NY,nyc,1
+hat island,WA,seattle,1
+hauppauge,NY,nyc,1
+haven,MN,twin_cities,0
+haverhill,MA,boston,0
+haverstraw,NY,nyc,1
+haw river,NC,raleigh,1
+hawaiian gardens,CA,los_angeles,1
+hawk cove,TX,dallas,1
+haworth,NJ,nyc,0
+hawthorn woods,IL,chicago,1
+hawthorne,CA,los_angeles,0
+hawthorne,NJ,nyc,0
+hawthorne,NY,nyc,0
+hayesville,NC,raleigh,0
+hayfield,VA,dc nova,0
+hayland,MN,twin_cities,0
+haymarket,VA,dc nova,1
+hays,TX,austin,0
+hays county,TX,austin,1
+hayward,CA,sf_bay,0
+hazel crest,IL,chicago,1
+hazlet,NJ,nyc,1
+head of the harbor,NY,nyc,1
+healdsburg,CA,sf_bay,1
+heard county,GA,atlanta,1
+heartland,TX,dallas,1
+heath,TX,dallas,0
+heathcote,NJ,central_nj nyc,1
+hebron,IL,chicago,0
+hebron,IN,chicago,0
+hebron,TX,dallas,0
+hedwig village,TX,houston,1
+heidelberg,MN,twin_cities,0
+helena,MN,twin_cities,0
+helmetta,NJ,central_nj nyc,1
+hempstead,NY,nyc,0
+hempstead,TX,houston,0
+hennepin county,MN,twin_cities,1
+henry county,GA,atlanta,0
+hercules,CA,sf_bay,1
+heritage hills,NY,nyc,1
+hermosa beach,CA,los_angeles,1
+herndon,VA,dc nova,0
+heron bay,GA,atlanta,1
+herricks,NY,nyc,1
+herron island,WA,seattle,1
+hewitt,NJ,nyc,0
+hewlett,NY,nyc,1
+hewlett bay park,NY,nyc,1
+hewlett harbor,NY,nyc,1
+hewlett neck,NY,nyc,1
+hi nella,NJ,south_jersey,1
+hibernia,NJ,nyc,1
+hickory creek,TX,dallas,1
+hickory hills,IL,chicago,0
+hickory mountain,NC,raleigh,1
+hicksville,NY,nyc,0
+hidden hills,CA,los_angeles,1
+hidden lake,CO,boulder,1
+hidden meadows,CA,san_diego,1
+high bridge,NJ,nyc,0
+high bridge,WA,seattle,0
+highland,IL,chicago,0
+highland,IN,chicago,0
+highland lakes,NJ,nyc,0
+highland park,IL,chicago,0
+highland park,NJ,central_nj nyc,0
+highland park,TX,dallas,0
+highland village,TX,dallas,1
+highlands,CA,sf_bay,0
+highlands,NJ,nyc,0
+highlands,TX,houston,0
+highlands ranch,CO,denver,1
+hightstown,NJ,central_nj,1
+highwood,IL,chicago,0
+hillandale,MD,dc,1
+hillburn,NY,nyc,1
+hillcrest,NY,nyc,0
+hillcrest,TX,houston,0
+hillcrest heights,MD,dc,0
+hillsboro,VA,dc nova,0
+hillsborough,CA,sf_bay,0
+hillsborough,NC,raleigh,0
+hillsborough,NJ,central_nj nyc,0
+hillsdale,NJ,nyc,0
+hillside,IL,chicago,0
+hillside,NJ,nyc,0
+hilltop,GA,atlanta,0
+hilltop,MN,twin_cities,0
+hilshire village,TX,houston,1
+hinckley,IL,chicago,0
+hingham,MA,boston,0
+hinsdale,IL,chicago,0
+hiram,GA,atlanta,0
+hitchcock,TX,houston,0
+ho ho kus,NJ,nyc,1
+hobart,IN,chicago,0
+hobart,WA,seattle,0
+hoboken,NJ,nyc,0
+hodgkins,IL,chicago,1
+hoffman estates,IL,chicago,1
+holbrook,MA,boston,0
+holbrook,NY,nyc,0
+holiday city berkeley,NJ,nyc,1
+holiday city south,NJ,nyc,1
+holiday heights,NJ,nyc,1
+holiday hills,IL,chicago,1
+holiday lakes,TX,houston,0
+holland,NJ,nyc,0
+holliston,MA,boston,1
+holloway,NC,raleigh,0
+holly hills,CO,denver,1
+holly springs,GA,atlanta,0
+holly springs,NC,raleigh,0
+hollywood,MN,twin_cities,0
+holmdel,NJ,nyc,1
+holtsville,NY,nyc,1
+home,WA,seattle,0
+homer,IL,chicago,0
+homer glen,IL,chicago,1
+hometown,IL,chicago,0
+homewood,IL,chicago,0
+hopatcong,NJ,nyc,1
+hopelawn,NJ,central_nj nyc,1
+hopewell,NJ,central_nj,0
+hopkins,MN,twin_cities,0
+hopkinton,MA,boston,0
+hornsby bend,TX,austin,1
+horseshoe bend,TX,dallas,0
+houlton,WI,twin_cities,0
+house creek,NC,raleigh,1
+houston,TX,houston,0
+howard lake,MN,twin_cities,1
+howell,NJ,nyc,0
+hudson,MA,boston,0
+hudson,WI,twin_cities,0
+hudson bend,TX,austin,1
+hudson county,NJ,nyc,1
+hudson oaks,TX,dallas,1
+hughesville,MD,dc,0
+hugo,MN,twin_cities,0
+hull,MA,boston,0
+hull,TX,houston,0
+humble,TX,houston,1
+hunt county,TX,dallas,1
+hunterdon county,NJ,nyc,1
+hunters creek village,TX,houston,1
+huntington,NY,nyc,0
+huntington,VA,dc nova,0
+huntington bay,NY,nyc,1
+huntington beach,CA,orange_county,1
+huntington park,CA,los_angeles,1
+huntington station,NY,nyc,1
+huntley,IL,chicago,0
+hunts point,WA,seattle,1
+hurst,TX,dallas,0
+hutchins,TX,dallas,0
+hutchison,VA,dc nova,1
+hutto,TX,austin,1
+hyattsville,MD,dc,1
+hybla valley,VA,dc nova,1
+idaho springs,CO,denver,1
+idledale,CO,denver,1
+idylwood,VA,dc nova,1
+imperial beach,CA,san_diego,1
+independence,MN,twin_cities,0
+independent hill,VA,dc nova,1
+index,WA,seattle,0
+indian creek,IL,chicago,0
+indian head,MD,dc,1
+indian head park,IL,chicago,1
+indian hills,CO,denver,0
+industry,CA,los_angeles,0
+industry,TX,houston,0
+ingalls park,IL,chicago,1
+inglewood,CA,los_angeles,0
+ingrams,NC,raleigh,1
+innovation,VA,dc nova,1
+interlaken,NJ,nyc,0
+inver grove heights,MN,twin_cities,1
+inverness,CA,sf_bay,0
+inverness,CO,denver,0
+inverness,IL,chicago,0
+inwood,NY,nyc,0
+iowa colony,TX,houston,1
+ipswich,MA,boston,0
+irondale,GA,atlanta,0
+iroquois,IN,chicago,0
+irvine,CA,orange_county,0
+irving,TX,dallas,0
+irvington,NJ,nyc,0
+irvington,NY,nyc,0
+irwindale,CA,los_angeles,1
+isabelle,WI,twin_cities,1
+isanti,MN,twin_cities,1
+isanti county,MN,twin_cities,1
+iselin,NJ,central_nj nyc,1
+island heights,NJ,nyc,1
+island lake,IL,chicago,0
+island park,NY,nyc,0
+islandia,NY,nyc,1
+isle,MN,twin_cities,1
+isle harbor,MN,twin_cities,1
+islip,NY,nyc,1
+islip terrace,NY,nyc,1
+issaquah,WA,seattle,1
+italy,TX,dallas,0
+itasca,IL,chicago,0
+jacinto city,TX,houston,1
+jackson,GA,atlanta,0
+jackson,IL,chicago,0
+jackson,IN,chicago,0
+jackson,MN,twin_cities,0
+jackson,NJ,nyc,0
+jacumba,CA,san_diego,1
+jamaica beach,TX,houston,1
+jamesburg,NJ,central_nj nyc,1
+jamesport,NY,nyc,0
+jamestown,CO,boulder,0
+jamul,CA,san_diego,1
+jarrell,TX,austin,1
+jasper,GA,atlanta,0
+jasper county,GA,atlanta,0
+jasper county,IN,chicago,0
+jefferson,IN,chicago,0
+jefferson,MD,dc,0
+jefferson,NJ,nyc,0
+jefferson county,CO,denver,0
+jefferson county,WV,dc,0
+jefferson valley yorktown,NY,nyc,1
+jenkinsburg,GA,atlanta,1
+jenner,CA,sf_bay,0
+jericho,NY,nyc,0
+jersey,GA,atlanta,0
+jersey city,NJ,nyc,1
+jersey village,TX,houston,1
+jobstown,NJ,south_jersey,1
+johns creek,GA,atlanta,1
+johnsburg,IL,chicago,0
+johnson county,TX,dallas,0
+johnston county,NC,raleigh,0
+johnstown,CO,fort_collins,0
+joliet,IL,chicago,0
+jones creek,TX,houston,1
+jonesboro,GA,atlanta,0
+jonestown,TX,austin,0
+jordan,IN,chicago,0
+jordan,MN,twin_cities,0
+josephine,TX,dallas,1
+joshua,TX,dallas,0
+julian,CA,san_diego,0
+juliustown,NJ,south_jersey,1
+justice,IL,chicago,0
+justin,TX,dallas,1
+kane county,IL,chicago,0
+kaneville,IL,chicago,1
+kankakee,IN,chicago,0
+kapowsin,WA,seattle,1
+kaser,NY,nyc,1
+kasota,MN,twin_cities,1
+kathio,MN,twin_cities,1
+katonah,NY,nyc,1
+katy,TX,houston,0
+kaufman,TX,dallas,1
+kaufman county,TX,dallas,1
+kayak point,WA,seattle,1
+kean university,NJ,nyc,1
+keansburg,NJ,nyc,1
+kearny,NJ,nyc,0
+keasbey,NJ,central_nj nyc,1
+keene,TX,dallas,0
+keener,IN,chicago,0
+keller,TX,dallas,0
+kemah,TX,houston,1
+kemp,TX,dallas,0
+kemp mill,MD,dc,1
+ken caryl,CO,denver,1
+kendall,IL,chicago,0
+kendall county,IL,chicago,0
+kendall park,NJ,central_nj nyc,1
+kendleton,TX,houston,1
+kenefick,TX,houston,1
+kenilworth,IL,chicago,0
+kenilworth,NJ,nyc,0
+kenly,NC,raleigh,1
+kenmore,WA,seattle,0
+kennedale,TX,dallas,1
+kennesaw,GA,atlanta,1
+kennesaw state university,GA,atlanta,1
+kensington,CA,sf_bay,0
+kensington,MD,dc,0
+kensington,NH,boston,0
+kensington,NY,nyc,0
+kent,NY,nyc,0
+kent,WA,seattle,0
+kentfield,CA,sf_bay,1
+kentland,IN,chicago,1
+kenvil,NJ,nyc,1
+kenwood,CA,sf_bay,0
+ketron island,WA,seattle,1
+kettering,MD,dc,0
+key center,WA,seattle,1
+keyport,NJ,nyc,0
+kildeer,IL,chicago,1
+kilkenny,MN,twin_cities,0
+kincora,VA,dc nova,1
+king county,WA,seattle,0
+kings county,NY,nyc,0
+kings park,NY,nyc,0
+kings park,VA,dc nova,0
+kings park west,VA,dc nova,1
+kings point,NY,nyc,0
+kingston,GA,atlanta,0
+kingston,IL,chicago,0
+kingston,MA,boston,0
+kingston,NH,boston,0
+kingston,NJ,central_nj nyc,0
+kingston estates,NJ,south_jersey,1
+kingstowne,VA,dc nova,1
+kingwood,NJ,nyc,0
+kinnelon,NJ,nyc,1
+kinnickinnic,WI,twin_cities,1
+kinsman,IL,chicago,0
+kiowa,CO,denver,0
+kirkland,IL,chicago,0
+kirkland,WA,seattle,0
+kittredge,CO,denver,1
+knightdale,NC,raleigh,1
+knightsen,CA,sf_bay,1
+knollwood,IL,chicago,0
+konterra,MD,dc,1
+kouts,IN,chicago,1
+krugerville,TX,dallas,1
+krum,TX,dallas,1
+kyle,TX,austin,0
+la caa ada flintridge,CA,los_angeles,1
+la crescenta montrose,CA,los_angeles,1
+la grande,WA,seattle,0
+la grange,IL,chicago,0
+la grange park,IL,chicago,1
+la habra,CA,orange_county,1
+la habra heights,CA,los_angeles,1
+la honda,CA,sf_bay,1
+la marque,TX,houston,1
+la mesa,CA,san_diego,0
+la mirada,CA,los_angeles,1
+la palma,CA,orange_county,1
+la plata,MD,dc,0
+la porte,TX,houston,0
+la presa,CA,san_diego,0
+la puente,CA,los_angeles,1
+la verne,CA,los_angeles,1
+lacey,NJ,nyc,0
+ladera,CA,sf_bay,1
+ladera heights,CA,los_angeles,1
+ladera ranch,CA,orange_county,1
+lafayette,CA,sf_bay,0
+lafayette,CO,boulder,0
+lafayette,NJ,nyc,0
+lago vista,TX,austin,1
+laguna beach,CA,orange_county,0
+laguna hills,CA,orange_county,1
+laguna niguel,CA,orange_county,1
+laguna woods,CA,orange_county,1
+lagunitas forest knolls,CA,sf_bay,1
+lake,IN,chicago,0
+lake arbor,MD,dc,1
+lake barcroft,VA,dc nova,1
+lake barrington,IL,chicago,1
+lake bluff,IL,chicago,1
+lake bosworth,WA,seattle,1
+lake bridgeport,TX,dallas,1
+lake carmel,NY,nyc,1
+lake cassidy,WA,seattle,1
+lake catherine,IL,chicago,1
+lake city,GA,atlanta,0
+lake como,NJ,nyc,1
+lake county,IL,chicago,0
+lake county,IN,chicago,0
+lake dalecarlia,IN,chicago,1
+lake dallas,TX,dallas,1
+lake elmo,MN,twin_cities,1
+lake forest,CA,orange_county,0
+lake forest,IL,chicago,0
+lake forest park,WA,seattle,1
+lake goodwin,WA,seattle,1
+lake grove,NY,nyc,0
+lake hiawatha,NJ,nyc,1
+lake holm,WA,seattle,1
+lake hopatcong,NJ,nyc,1
+lake hughes,CA,los_angeles,1
+lake in the hills,IL,chicago,1
+lake jackson,TX,houston,1
+lake ketchum,WA,seattle,1
+lake los angeles,CA,los_angeles,1
+lake marcel stillwater,WA,seattle,1
+lake mohawk,NJ,nyc,0
+lake mohegan,NY,nyc,1
+lake morton berrydale,WA,seattle,1
+lake ridge,VA,dc nova,1
+lake roesiger,WA,seattle,1
+lake ronkonkoma,NY,nyc,1
+lake royale,NC,raleigh,1
+lake san marcos,CA,san_diego,1
+lake st croix beach,MN,twin_cities,1
+lake station,IN,chicago,1
+lake stevens,WA,seattle,1
+lake stickney,WA,seattle,1
+lake success,NY,nyc,1
+lake tapps,WA,seattle,1
+lake telemark,NJ,nyc,1
+lake villa,IL,chicago,1
+lake village,IN,chicago,0
+lake wilderness,VA,dc,1
+lake worth,TX,dallas,1
+lake zurich,IL,chicago,1
+lakehurst,NJ,nyc,1
+lakeland,MN,twin_cities,0
+lakeland north,WA,seattle,1
+lakeland shores,MN,twin_cities,1
+lakeland south,WA,seattle,1
+lakemoor,IL,chicago,1
+lakes of the four seasons,IN,chicago,1
+lakeside,CA,san_diego,0
+lakeside,CO,denver,0
+lakeside,TX,dallas,0
+laketown,MN,twin_cities,0
+lakeview,NY,nyc,0
+lakeview estates,GA,atlanta,1
+lakeville,MA,boston,0
+lakeville,MN,twin_cities,0
+lakeway,TX,austin,1
+lakewood,CA,los_angeles,0
+lakewood,CO,denver,0
+lakewood,IL,chicago,0
+lakewood,NJ,nyc,0
+lakewood,WA,seattle,0
+lakewood shores,IL,chicago,1
+lakewood village,TX,dallas,1
+lambertville,NJ,nyc,0
+lamington,NJ,central_nj nyc,1
+lancaster,CA,los_angeles,0
+lancaster,TX,dallas,0
+landfall,MN,twin_cities,1
+landing,NJ,nyc,1
+landover,MD,dc,1
+landover hills,MD,dc,1
+lanesburgh,MN,twin_cities,1
+langley park,MD,dc,1
+lanham,MD,dc,1
+lansdowne,VA,dc nova,0
+lansing,IL,chicago,0
+lantana,TX,dallas,0
+laporte,CO,fort_collins,0
+larch way,WA,seattle,1
+larchmont,NY,nyc,1
+largo,MD,dc,0
+larimer county,CO,fort_collins,1
+larkfield wikiup,CA,sf_bay,1
+larkspur,CA,sf_bay,0
+larkspur,CO,denver,0
+las flores,CA,orange_county,1
+lattingtown,NY,nyc,1
+lauderdale,MN,twin_cities,0
+laurel,MD,dc,0
+laurel,NY,nyc,0
+laurel hill,VA,dc nova,0
+laurel hollow,NY,nyc,1
+laurel springs,NJ,south_jersey,1
+laurence harbor,NJ,central_nj nyc,1
+lavallette,NJ,nyc,1
+lavon,TX,dallas,1
+lawndale,CA,los_angeles,0
+lawnside,NJ,south_jersey,1
+lawrence,IL,chicago,0
+lawrence,MA,boston,0
+lawrence,NJ,central_nj,0
+lawrence,NY,nyc,0
+lawrenceville,GA,atlanta,0
+lawrenceville,NJ,central_nj,0
+layhill,MD,dc,1
+layton,NJ,nyc,0
+laytonsville,MD,dc,1
+lazy acres,CO,boulder,1
+le center,MN,twin_cities,1
+le sueur,MN,twin_cities,0
+le sueur county,MN,twin_cities,1
+league city,TX,houston,1
+leander,TX,austin,1
+lebanon,NC,raleigh,0
+lebanon,NJ,nyc,0
+ledgewood,NJ,nyc,1
+lee,IL,chicago,0
+lee,NH,boston,0
+leesburg,VA,dc nova,0
+leesville,NC,raleigh,0
+leesylvania,VA,dc nova,1
+leisure knoll,NJ,nyc,1
+leisure village,NJ,nyc,1
+leisure village east,NJ,nyc,1
+leisure village west,NJ,nyc,1
+leisure world,MD,dc,1
+leisuretowne,NJ,south_jersey,1
+lemon grove,CA,san_diego,0
+lemont,IL,chicago,0
+lennox,CA,los_angeles,0
+lent,MN,twin_cities,1
+leona valley,CA,los_angeles,1
+leonardo,NJ,nyc,1
+leonia,NJ,nyc,1
+levittown,NY,nyc,0
+lewis,MN,twin_cities,0
+lewisboro,NY,nyc,1
+lewistown,MD,dc,0
+lewisville,TX,dallas,0
+lexington,MA,boston,0
+lexington,MN,twin_cities,0
+lexington hills,CA,sf_bay,1
+leyden,IL,chicago,0
+leyner,CO,boulder,1
+liberty,IN,chicago,0
+liberty,TX,houston,0
+liberty corner,NJ,central_nj nyc,1
+liberty county,TX,houston,0
+liberty hill,TX,austin,1
+libertytown,MD,dc,1
+libertyville,IL,chicago,0
+lido beach,NY,nyc,1
+lilburn,GA,atlanta,1
+lily lake,IL,chicago,0
+lilydale,MN,twin_cities,1
+lincoln,IN,chicago,0
+lincoln,MA,boston,0
+lincoln park,NJ,nyc,0
+lincolndale,NY,nyc,1
+lincolnia,VA,dc nova,1
+lincolnshire,IL,chicago,0
+lincolnwood,IL,chicago,1
+lincroft,NJ,nyc,1
+linden,NJ,nyc,0
+lindenhurst,IL,chicago,0
+lindenhurst,NY,nyc,0
+lindenwold,NJ,south_jersey,1
+lindstrom,MN,twin_cities,1
+linganore,MD,dc,1
+lino lakes,MN,twin_cities,1
+linton hall,VA,dc nova,1
+linwood,MN,twin_cities,0
+lisbon,IL,chicago,0
+lisle,IL,chicago,0
+lithia springs,GA,atlanta,1
+lithonia,GA,atlanta,1
+little canada,MN,twin_cities,1
+little egg harbor,NJ,nyc,1
+little elm,TX,dallas,1
+little falls,NJ,nyc,0
+little ferry,NJ,nyc,1
+little river,NC,raleigh,0
+little rock,IL,chicago,0
+little silver,NJ,nyc,1
+littlerock,CA,los_angeles,1
+littleton,CO,denver,0
+littleton,MA,boston,0
+littleton common,MA,boston,1
+livermore,CA,sf_bay,0
+liverpool,TX,houston,0
+livingston,NJ,nyc,0
+livonia,MN,twin_cities,0
+llewellyn park,NJ,nyc,1
+lloyd harbor,NY,nyc,1
+loch arbour,NJ,nyc,1
+loch lomond,VA,dc nova,1
+lochbuie,CO,denver,1
+lochsloy,WA,seattle,1
+lockhart,TX,austin,0
+lockport,IL,chicago,0
+lockport heights,IL,chicago,0
+locust grove,GA,atlanta,0
+locust valley,NY,nyc,1
+lodi,NJ,nyc,0
+logan,NJ,south_jersey,0
+loganville,GA,atlanta,0
+loma mar,CA,sf_bay,1
+lombard,IL,chicago,1
+lomita,CA,los_angeles,1
+londonderry,NH,boston,0
+lone oak,GA,atlanta,0
+lone oak,TX,dallas,0
+lone tree,CO,denver,0
+long beach,CA,los_angeles,0
+long beach,NJ,nyc,0
+long beach,NY,nyc,0
+long branch,NJ,nyc,0
+long branch,VA,dc nova,0
+long grove,IL,chicago,0
+long hill,NJ,nyc,0
+long lake,IL,chicago,0
+long lake,MN,twin_cities,0
+long valley,NJ,nyc,1
+longbranch,WA,seattle,1
+longmont,CO,boulder,1
+lorenzo,IL,chicago,0
+loretto,MN,twin_cities,0
+lorton,VA,dc nova,0
+los alamitos,CA,orange_county,1
+los altos,CA,sf_bay,0
+los altos hills,CA,sf_bay,1
+los angeles,CA,los_angeles,0
+los angeles county,CA,los_angeles,1
+los gatos,CA,sf_bay,1
+lost creek,TX,austin,0
+loudoun county,VA,dc nova,1
+loudoun valley estates,VA,dc nova,1
+louisburg,NC,raleigh,0
+louisville,CO,boulder,0
+louisville,MN,twin_cities,0
+louviers,CO,denver,1
+lovejoy,GA,atlanta,0
+loveland,CO,fort_collins,0
+lovettsville,VA,dc nova,1
+lowell,IN,chicago,0
+lowell,MA,boston,0
+lower alloways creek,NJ,south_jersey,1
+lower berkshire valley,NJ,nyc,1
+lowes island,VA,dc nova,1
+lowry crossing,TX,dallas,1
+loyola,CA,sf_bay,1
+lucas,TX,dallas,0
+lucas valley marinwood,CA,sf_bay,1
+luling,TX,austin,0
+lumberton,NJ,south_jersey,0
+lumpkin county,GA,atlanta,1
+luthersville,GA,atlanta,1
+lynbrook,NY,nyc,1
+lyndhurst,NJ,nyc,0
+lynn,MA,boston,0
+lynnfield,MA,boston,1
+lynnwood,WA,seattle,1
+lynwood,CA,los_angeles,0
+lynwood,IL,chicago,0
+lyons,CO,boulder,0
+lyons,IL,chicago,0
+lyons,NJ,central_nj nyc,0
+mabank,TX,dallas,1
+mableton,GA,atlanta,1
+machias,WA,seattle,0
+macopin,NJ,nyc,1
+madbury,NH,boston,1
+madison,GA,atlanta,0
+madison,NJ,nyc,0
+madison park,NJ,central_nj nyc,1
+magnolia,NJ,south_jersey,0
+magnolia,TX,houston,0
+mahopac,NY,nyc,1
+mahtomedi,MN,twin_cities,1
+mahwah,NJ,nyc,1
+maiden rock,WI,twin_cities,1
+maine,IL,chicago,0
+malaga,NJ,south_jersey,0
+malden,MA,boston,0
+malibu,CA,los_angeles,1
+malta,IL,chicago,0
+maltby,WA,seattle,0
+malverne,NY,nyc,1
+malverne park oaks,NY,nyc,1
+mamaroneck,NY,nyc,1
+manahawkin,NJ,nyc,1
+manalapan,NJ,nyc,0
+manasquan,NJ,nyc,1
+manassas,VA,dc nova,0
+manassas park,VA,dc nova,1
+manchaca,TX,austin,1
+manchester,GA,atlanta,0
+manchester,NJ,nyc,0
+manchester by the sea,MA,boston,1
+mangum,NC,raleigh,0
+manhasset,NY,nyc,1
+manhasset hills,NY,nyc,1
+manhattan,IL,chicago,0
+manhattan beach,CA,los_angeles,0
+manitou springs,CO,colorado_springs,1
+mankato,MN,twin_cities,0
+mannington,NJ,south_jersey,0
+manor,TX,austin,0
+manorhaven,NY,nyc,1
+manorville,NY,nyc,0
+mansfield,GA,atlanta,0
+mansfield,NJ,south_jersey,0
+mansfield,TX,dallas,0
+mantoloking,NJ,nyc,1
+mantua,NJ,south_jersey,0
+mantua,VA,dc nova,0
+manvel,TX,houston,0
+manville,NJ,central_nj nyc,0
+maple grove,MN,twin_cities,0
+maple heights lake desire,WA,seattle,1
+maple lake,MN,twin_cities,1
+maple park,IL,chicago,1
+maple plain,MN,twin_cities,0
+maple ridge,MN,twin_cities,0
+maple shade,NJ,south_jersey,1
+maple valley,WA,seattle,0
+maplewood,MN,twin_cities,0
+maplewood,NJ,nyc,0
+maplewood,WA,seattle,0
+marblehead,MA,boston,0
+marengo,IL,chicago,0
+marietta,GA,atlanta,0
+marin city,CA,sf_bay,1
+marin county,CA,sf_bay,1
+marina del rey,CA,los_angeles,1
+marine on st croix,MN,twin_cities,1
+marion,IN,chicago,0
+marion,MA,boston,0
+marion center,MA,boston,0
+markham,IL,chicago,0
+marks creek,NC,raleigh,1
+marlboro,NJ,nyc,0
+marlboro meadows,MD,dc,1
+marlboro village,MD,dc,1
+marlborough,MA,boston,0
+marley,IL,chicago,1
+marlow heights,MD,dc,1
+marlton,MD,dc,0
+marlton,NJ,south_jersey,0
+marshall,VA,dc,0
+marshan,MN,twin_cities,1
+marshfield,MA,boston,0
+marshfield hills,MA,boston,1
+martell,WI,twin_cities,0
+martha lake,WA,seattle,1
+martin lake,MN,twin_cities,1
+martin s additions,MD,dc,1
+martindale,TX,austin,1
+martinez,CA,sf_bay,0
+martinsville,NJ,central_nj nyc,0
+maryland park,MD,dc,1
+marysville,MN,twin_cities,0
+marysville,WA,seattle,0
+mason neck,VA,dc nova,1
+massapequa,NY,nyc,1
+massapequa park,NY,nyc,1
+mastic,NY,nyc,1
+mastic beach,NY,nyc,1
+matawan,NJ,nyc,1
+matheson,CO,denver,1
+matinecock,NY,nyc,1
+mattapoisett,MA,boston,1
+mattapoisett center,MA,boston,1
+matteson,IL,chicago,0
+matthews,NC,raleigh,0
+mattituck,NY,nyc,1
+may,MN,twin_cities,0
+may creek,WA,seattle,1
+mayer,MN,twin_cities,0
+mayfield,IL,chicago,0
+mayflower village,CA,los_angeles,1
+maynard,MA,boston,0
+maypearl,TX,dallas,1
+maywood,CA,los_angeles,0
+maywood,IL,chicago,0
+maywood,NJ,nyc,0
+mazon,IL,chicago,1
+mcchord afb,WA,seattle,1
+mcclellan,IN,chicago,0
+mccook,IL,chicago,0
+mccullom lake,IL,chicago,1
+mcdade,TX,austin,1
+mcdonough,GA,atlanta,0
+mcguire afb,NJ,south_jersey,1
+mchenry,IL,chicago,0
+mchenry county,IL,chicago,0
+mckenna,WA,seattle,1
+mckinney,TX,dallas,0
+mclean,VA,dc nova,0
+mclendon chisholm,TX,dallas,1
+mcmillin,WA,seattle,1
+mcnair,VA,dc nova,1
+meadow,NC,raleigh,0
+meadowdale,WA,seattle,1
+meadows place,TX,houston,1
+meansville,GA,atlanta,1
+mebane,NC,raleigh,1
+medfield,MA,boston,1
+medford,MA,boston,0
+medford,NJ,south_jersey,0
+medford,NY,nyc,0
+medford lakes,NJ,south_jersey,1
+medicine lake,MN,twin_cities,0
+medina,MN,twin_cities,0
+medina,WA,seattle,0
+medway,MA,boston,0
+melissa,TX,dallas,1
+melrose,MA,boston,0
+melrose park,IL,chicago,0
+melville,NY,nyc,0
+melwood,MD,dc,1
+mendham,NJ,nyc,1
+mendota,MN,twin_cities,0
+mendota heights,MN,twin_cities,1
+menlo park,CA,sf_bay,1
+menlo park terrace,NJ,central_nj nyc,1
+mercer county,NJ,central_nj,0
+mercer island,WA,seattle,1
+mercerville,NJ,central_nj,1
+merchantville,NJ,south_jersey,1
+meredith,NC,raleigh,0
+meridian,CO,denver,0
+meridian village,CO,denver,1
+meriwether county,GA,atlanta,1
+merrick,NY,nyc,1
+merrifield,VA,dc nova,0
+merrillville,IN,chicago,1
+merrimac,MA,boston,0
+merrionette park,IL,chicago,1
+mesquite,TX,dallas,0
+methuen town,MA,boston,1
+mettawa,IL,chicago,1
+metuchen,NJ,central_nj nyc,1
+mickleton,NJ,south_jersey,1
+micro,NC,raleigh,1
+middle creek,NC,raleigh,0
+middle island,NY,nyc,1
+middleborough,MA,boston,1
+middleborough center,MA,boston,1
+middleburg,VA,dc nova,0
+middlebush,NJ,central_nj nyc,1
+middlesex,NJ,central_nj nyc,0
+middlesex county,MA,boston,0
+middlesex county,NJ,central_nj nyc,0
+middleton,MA,boston,0
+middleton,NH,boston,0
+middletown,MD,dc,0
+middletown,NJ,nyc,0
+middleville,MN,twin_cities,0
+middleway,WV,dc,1
+midland,CO,colorado_springs,0
+midland,VA,dc,0
+midland,WA,seattle,0
+midland park,NJ,nyc,1
+midlothian,IL,chicago,0
+midlothian,TX,dallas,0
+midway city,CA,orange_county,1
+miesville,MN,twin_cities,1
+milaca,MN,twin_cities,1
+milan,IL,chicago,0
+milford,NJ,nyc,0
+milford,TX,dallas,0
+mill creek,WA,seattle,0
+mill creek east,WA,seattle,1
+mill neck,NY,nyc,1
+mill valley,CA,sf_bay,1
+millbrae,CA,sf_bay,1
+millbrook,IL,chicago,0
+millburn,NJ,nyc,1
+mille lacs county,MN,twin_cities,1
+miller place,NY,nyc,1
+millington,IL,chicago,0
+millington,NJ,nyc,0
+millis,MA,boston,1
+millis clicquot,MA,boston,1
+millsap,TX,dallas,1
+millstone,NJ,central_nj nyc,0
+milltown,NJ,central_nj nyc,0
+millwood,NY,nyc,0
+milo,MN,twin_cities,0
+milpitas,CA,sf_bay,1
+milroy,IN,chicago,0
+milstead,GA,atlanta,1
+milton,GA,atlanta,0
+milton,IL,chicago,0
+milton,MA,boston,0
+milton,NH,boston,0
+milton,WA,seattle,0
+milton mills,NH,boston,1
+mine hill,NJ,nyc,1
+mineola,NY,nyc,0
+mineral wells,TX,dallas,1
+minneapolis,MN,twin_cities,0
+minnetonka,MN,twin_cities,1
+minnetonka beach,MN,twin_cities,1
+minnetrista,MN,twin_cities,1
+minooka,IL,chicago,1
+mirrormont,WA,seattle,1
+mission bend,TX,houston,1
+mission viejo,CA,orange_county,1
+missouri city,TX,houston,0
+mitchellville,MD,dc,0
+mobile city,TX,dallas,1
+modjeska,CA,orange_county,1
+mokena,IL,chicago,1
+molena,GA,atlanta,1
+moncure,NC,raleigh,1
+monee,IL,chicago,1
+monmouth beach,NJ,nyc,1
+monmouth county,NJ,nyc,1
+monmouth junction,NJ,central_nj nyc,1
+monroe,GA,atlanta,0
+monroe,NJ,central_nj nyc south_jersey,0
+monroe,WA,seattle,0
+monroe manor,NJ,central_nj nyc,1
+monroe north,WA,seattle,1
+monrovia,CA,los_angeles,0
+monrovia,MD,dc,0
+monsey,NY,nyc,1
+mont belvieu,TX,houston,1
+montague,NJ,nyc,0
+montalvin manor,CA,sf_bay,1
+montara,CA,sf_bay,1
+montauk,NY,nyc,1
+montclair,NJ,nyc,0
+montclair,VA,dc nova,0
+montclair state university,NJ,nyc,1
+monte rio,CA,sf_bay,1
+monte sereno,CA,sf_bay,1
+montebello,CA,los_angeles,0
+montebello,NY,nyc,0
+monterey park,CA,los_angeles,0
+montgomery,IL,chicago,0
+montgomery,MN,twin_cities,0
+montgomery,NJ,central_nj nyc,0
+montgomery,TX,houston,0
+montgomery county,MD,dc,0
+montgomery county,TX,houston,0
+montgomery village,MD,dc,1
+monticello,GA,atlanta,0
+monticello,MN,twin_cities,0
+montrose,MN,twin_cities,0
+montrose,NY,nyc,0
+montvale,NJ,nyc,0
+montville,NJ,nyc,0
+monument,CO,colorado_springs,0
+moonachie,NJ,nyc,1
+moorefield,VA,dc nova,0
+moorestown,NJ,south_jersey,1
+moorestown lenola,NJ,south_jersey,1
+moraga,CA,sf_bay,1
+moraine,IL,chicago,0
+moreland,GA,atlanta,0
+morgan,IN,chicago,0
+morgan county,GA,atlanta,0
+morgan hill,CA,sf_bay,0
+morgan s point,TX,houston,1
+morganville,NJ,nyc,0
+moriches,NY,nyc,1
+morningside,MD,dc,0
+morocco,IN,chicago,1
+morris,IL,chicago,0
+morris,NJ,nyc,0
+morris county,NJ,nyc,0
+morris plains,NJ,nyc,1
+morrison,CO,denver,0
+morristown,NJ,nyc,0
+morrisville,NC,raleigh,0
+morrow,GA,atlanta,0
+morton grove,IL,chicago,1
+moskowite corner,CA,sf_bay,1
+moss beach,CA,sf_bay,1
+mound,MN,twin_cities,0
+mounds view,MN,twin_cities,1
+mount airy,MD,dc,0
+mount arlington,NJ,nyc,1
+mount ayr,IN,chicago,0
+mount ephraim,NJ,south_jersey,1
+mount holly,NJ,south_jersey,0
+mount hope,NJ,nyc,0
+mount ivy,NY,nyc,1
+mount kisco,NY,nyc,1
+mount laguna,CA,san_diego,1
+mount laurel,NJ,south_jersey,1
+mount olive,NJ,nyc,0
+mount pleasant,NY,nyc,0
+mount prospect,IL,chicago,1
+mount rainier,MD,dc,1
+mount royal,NJ,south_jersey,1
+mount sinai,NY,nyc,1
+mount tabor,NJ,nyc,0
+mount tirzah,NC,raleigh,1
+mount vernon,NY,nyc,0
+mount vernon,VA,dc nova,0
+mount zion,GA,atlanta,0
+mountain city,TX,austin,0
+mountain lakes,NJ,nyc,0
+mountain meadows,CO,boulder,0
+mountain park,GA,atlanta,0
+mountain view,CA,sf_bay,0
+mountain view,CO,denver,0
+mountainside,NJ,nyc,1
+mountlake terrace,WA,seattle,1
+mudgett,MN,twin_cities,1
+muir beach,CA,sf_bay,1
+mukilteo,WA,seattle,1
+mullica hill,NJ,south_jersey,1
+mundelein,IL,chicago,1
+munsey park,NY,nyc,1
+munster,IN,chicago,0
+murphy,TX,dallas,0
+mustang ridge,TX,austin,1
+muttontown,NY,nyc,1
+myersville,MD,dc,1
+mystic island,NJ,nyc,1
+na au say,IL,chicago,1
+nahant,MA,boston,1
+nanuet,NY,nyc,1
+napa,CA,sf_bay,1
+napa county,CA,sf_bay,1
+napeague,NY,nyc,1
+naperville,IL,chicago,1
+nassau bay,TX,houston,1
+nassau county,NY,nyc,0
+natick,MA,boston,1
+national city,CA,san_diego,1
+national harbor,MD,dc,1
+national park,NJ,south_jersey,1
+navesink,NJ,nyc,1
+navy,VA,dc nova,1
+nederland,CO,boulder,0
+needham,MA,boston,0
+needville,TX,houston,1
+nelson,GA,atlanta,0
+nelsonville,NY,nyc,0
+neptune,NJ,nyc,1
+neptune city,NJ,nyc,1
+nesconset,NY,nyc,1
+neshanic,NJ,central_nj nyc,1
+neshanic station,NJ,central_nj nyc,1
+nessel,MN,twin_cities,1
+netcong,NJ,nyc,1
+nettle creek,IL,chicago,1
+neuse,NC,raleigh,1
+nevada,TX,dallas,0
+new baltimore,VA,dc,0
+new brighton,MN,twin_cities,0
+new brunswick,NJ,central_nj nyc,1
+new carrollton,MD,dc,1
+new cassel,NY,nyc,1
+new castle,NH,boston,0
+new castle,NY,nyc,0
+new chicago,IN,chicago,1
+new city,NY,nyc,0
+new durham,NH,boston,0
+new egypt,NJ,nyc,1
+new fairview,TX,dallas,1
+new germany,MN,twin_cities,1
+new gretna,NJ,south_jersey,1
+new hanover,NJ,south_jersey,0
+new hempstead,NY,nyc,1
+new hope,MN,twin_cities,0
+new hope,NC,raleigh,0
+new hope,TX,dallas,0
+new hyde park,NY,nyc,1
+new lenox,IL,chicago,1
+new light,NC,raleigh,1
+new market,MD,dc,0
+new market,MN,twin_cities,0
+new milford,NJ,nyc,0
+new prague,MN,twin_cities,1
+new providence,NJ,nyc,0
+new richmond,WI,twin_cities,0
+new rochelle,NY,nyc,1
+new square,NY,nyc,1
+new suffolk,NY,nyc,1
+new trier,IL,chicago,0
+new trier,MN,twin_cities,0
+new ulm,TX,houston,0
+new vernon,NJ,nyc,0
+new york,NY,nyc,0
+new york county,NY,nyc,1
+newark,CA,sf_bay,0
+newark,IL,chicago,0
+newark,NJ,nyc,0
+newark,TX,dallas,0
+newborn,GA,atlanta,1
+newbury,MA,boston,0
+newburyport,MA,boston,1
+newcastle,WA,seattle,0
+newfield,NJ,south_jersey,0
+newfields,NH,boston,1
+newfoundland,NJ,nyc,1
+newington,NH,boston,0
+newington,VA,dc nova,0
+newington forest,VA,dc nova,1
+newmarket,NH,boston,1
+newnan,GA,atlanta,1
+newport,IL,chicago,0
+newport,MN,twin_cities,0
+newport beach,CA,orange_county,1
+newton,IN,chicago,0
+newton,MA,boston,0
+newton,NH,boston,0
+newton,NJ,nyc,0
+newton county,GA,atlanta,0
+newton county,IN,chicago,0
+neylandville,TX,dallas,1
+nicasio,CA,sf_bay,1
+niederwald,TX,austin,1
+niles,IL,chicago,0
+nininger,MN,twin_cities,1
+nissequogue,NY,nyc,1
+niwot,CO,boulder,1
+nokesville,VA,dc nova,1
+norcross,GA,atlanta,0
+norfolk,MA,boston,0
+norfolk county,MA,boston,1
+norman,IL,chicago,0
+normandy park,WA,seattle,1
+norridge,IL,chicago,1
+norris canyon,CA,sf_bay,1
+north,IN,chicago,0
+north amityville,NY,nyc,1
+north andover,MA,boston,1
+north arlington,NJ,nyc,1
+north aurora,IL,chicago,1
+north babylon,NY,nyc,1
+north barrington,IL,chicago,1
+north bay shore,NY,nyc,1
+north beach haven,NJ,nyc,1
+north bellmore,NY,nyc,1
+north bellport,NY,nyc,1
+north bend,WA,seattle,0
+north bergen,NJ,nyc,1
+north bethesda,MD,dc,1
+north branch,MN,twin_cities,0
+north brentwood,MD,dc,1
+north brunswick,NJ,central_nj nyc,1
+north caldwell,NJ,nyc,1
+north castle,NY,nyc,1
+north chevy chase,MD,dc,1
+north chicago,IL,chicago,1
+north cleveland,TX,houston,1
+north decatur,GA,atlanta,1
+north druid hills,GA,atlanta,1
+north el monte,CA,los_angeles,1
+north fair oaks,CA,sf_bay,1
+north fort lewis,WA,seattle,1
+north gate,CA,sf_bay,1
+north great river,NY,nyc,1
+north haledon,NJ,nyc,1
+north hampton,NH,boston,0
+north hanover,NJ,south_jersey,1
+north haven,NY,nyc,0
+north hempstead,NY,nyc,1
+north hills,NY,nyc,0
+north hudson,WI,twin_cities,0
+north kensington,MD,dc,1
+north lakeville,MA,boston,1
+north lindenhurst,NY,nyc,1
+north lynbrook,NY,nyc,1
+north lynnwood,WA,seattle,1
+north massapequa,NY,nyc,1
+north merrick,NY,nyc,1
+north middletown,NJ,nyc,0
+north new hyde park,NY,nyc,1
+north oaks,MN,twin_cities,1
+north patchogue,NY,nyc,1
+north pembroke,MA,boston,1
+north plainfield,NJ,central_nj nyc,1
+north plymouth,MA,boston,1
+north potomac,MD,dc,1
+north puyallup,WA,seattle,1
+north reading,MA,boston,1
+north richland hills,TX,dallas,1
+north richmond,CA,sf_bay,1
+north riverside,IL,chicago,1
+north salem,NY,nyc,0
+north scituate,MA,boston,1
+north sea,NY,nyc,1
+north springfield,VA,dc nova,0
+north st paul,MN,twin_cities,1
+north sultan,WA,seattle,1
+north tustin,CA,orange_county,1
+north valley stream,NY,nyc,1
+north wantagh,NY,nyc,1
+north washington,CO,denver,0
+northampton,NY,nyc,0
+northbrook,IL,chicago,0
+northfield,IL,chicago,0
+northfield,MN,twin_cities,0
+northglenn,CO,denver,1
+northlake,IL,chicago,0
+northlake,TX,dallas,0
+northport,NY,nyc,0
+northvale,NJ,nyc,1
+northville,NY,nyc,0
+northwest harbor,NY,nyc,1
+northwest stanwood,WA,seattle,1
+northwood,NH,boston,0
+norwalk,CA,los_angeles,0
+norwell,MA,boston,1
+norwood,MA,boston,0
+norwood,NJ,nyc,0
+norwood park,IL,chicago,1
+norwood young america,MN,twin_cities,1
+nottingham,NH,boston,0
+novato,CA,sf_bay,1
+nowthen,MN,twin_cities,1
+noyack,NY,nyc,1
+nunda,IL,chicago,0
+nutley,NJ,nyc,0
+nyack,NY,nyc,1
+o neals,NC,raleigh,1
+oak beach,NY,nyc,1
+oak brook,IL,chicago,1
+oak forest,IL,chicago,0
+oak grove,MN,twin_cities,0
+oak grove,NC,raleigh,0
+oak grove,TX,dallas,0
+oak grove,VA,dc nova,0
+oak grove,WI,twin_cities,0
+oak island,TX,houston,0
+oak lawn,IL,chicago,0
+oak leaf,TX,dallas,1
+oak park,IL,chicago,0
+oak park heights,MN,twin_cities,1
+oak point,TX,dallas,1
+oak ridge,NJ,nyc,0
+oak ridge,TX,dallas,0
+oak ridge north,TX,houston,1
+oak valley,NJ,south_jersey,0
+oakbrook terrace,IL,chicago,1
+oakdale,MN,twin_cities,0
+oakdale,NY,nyc,0
+oakhurst,NJ,nyc,0
+oakhurst,TX,houston,0
+oakland,CA,sf_bay,0
+oakland,NC,raleigh,0
+oakland,NJ,nyc,0
+oakley,CA,sf_bay,0
+oaklyn,NJ,south_jersey,1
+oakton,VA,dc nova,1
+oakville,CA,sf_bay,0
+oakwood hills,IL,chicago,1
+occidental,CA,sf_bay,1
+occoquan,VA,dc nova,1
+ocean,NJ,nyc,0
+ocean acres,NJ,nyc,1
+ocean beach,NY,nyc,1
+ocean bluff brant rock,MA,boston,1
+ocean county,NJ,nyc,1
+ocean gate,NJ,nyc,1
+ocean grove,NJ,nyc,0
+oceanport,NJ,nyc,1
+oceanside,CA,san_diego,0
+oceanside,NY,nyc,0
+ogden dunes,IN,chicago,1
+ogdensburg,NJ,nyc,0
+old bethpage,NY,nyc,1
+old bridge,NJ,central_nj nyc,1
+old brookville,NY,nyc,1
+old field,NY,nyc,1
+old mill creek,IL,chicago,1
+old river winfree,TX,houston,1
+old tappan,NJ,nyc,1
+old westbury,NY,nyc,1
+oldmans,NJ,south_jersey,1
+oldwick,NJ,nyc,1
+olive hill,NC,raleigh,0
+olivet,NJ,south_jersey,0
+olney,MD,dc,0
+olympia fields,IL,chicago,1
+onamia,MN,twin_cities,1
+one loudoun,VA,dc nova,1
+onset,MA,boston,1
+opal,VA,dc,0
+oradell,NJ,nyc,1
+orange,CA,orange_county,0
+orange county,CA,orange_county,0
+orange county,NC,raleigh,0
+orangeburg,NY,nyc,0
+orangetown,NY,nyc,1
+orchard,TX,houston,0
+orchard hill,GA,atlanta,1
+orient,NY,nyc,0
+orinda,CA,sf_bay,1
+orland,IL,chicago,0
+orland hills,IL,chicago,1
+orland park,IL,chicago,1
+orono,MN,twin_cities,0
+orrock,MN,twin_cities,1
+orting,WA,seattle,1
+oso,WA,seattle,1
+osseo,MN,twin_cities,0
+ossining,NY,nyc,1
+oswego,IL,chicago,0
+otsego,MN,twin_cities,0
+ottawa,MN,twin_cities,0
+ovilla,TX,dallas,1
+oxford,GA,atlanta,0
+oxford,MN,twin_cities,0
+oxon hill,MD,dc,1
+oyster bay,NY,nyc,1
+oyster bay cove,NY,nyc,1
+oyster creek,TX,houston,1
+pacheco,CA,sf_bay,1
+pacific,WA,seattle,0
+pacifica,CA,sf_bay,1
+packanack lake,NJ,nyc,1
+page,MN,twin_cities,0
+paige,TX,austin,1
+pala,CA,san_diego,1
+palatine,IL,chicago,0
+palisades park,NJ,nyc,1
+palmdale,CA,los_angeles,0
+palmer,MN,twin_cities,0
+palmer,TX,dallas,0
+palmer lake,CO,colorado_springs,1
+palmetto,GA,atlanta,0
+palmyra,NJ,south_jersey,0
+palo alto,CA,sf_bay,0
+paloma creek,TX,dallas,1
+paloma creek south,TX,dallas,1
+palos,IL,chicago,1
+palos heights,IL,chicago,1
+palos hills,IL,chicago,1
+palos park,IL,chicago,1
+palos verdes estates,CA,los_angeles,1
+panorama village,TX,houston,1
+pantego,TX,dallas,0
+panther branch,NC,raleigh,1
+panthersville,GA,atlanta,1
+paradise,TX,dallas,0
+paragon estates,CO,boulder,1
+paramount,CA,los_angeles,1
+paramus,NJ,nyc,1
+paris,VA,dc,0
+park city,IL,chicago,0
+park county,CO,denver,0
+park forest,IL,chicago,1
+park ridge,IL,chicago,0
+park ridge,NJ,nyc,0
+parker,CO,denver,0
+parker,TX,dallas,0
+parker county,TX,dallas,1
+parkland,WA,seattle,0
+parsippany,NJ,nyc,1
+parsippany troy hills,NJ,nyc,1
+pasadena,CA,los_angeles,0
+pasadena,TX,houston,0
+passaic,NJ,nyc,0
+passaic county,NJ,nyc,1
+patchogue,NY,nyc,1
+paterson,NJ,nyc,1
+patterson,NY,nyc,0
+pattison,TX,houston,0
+patton village,TX,houston,0
+paulding county,GA,atlanta,0
+paulsboro,NJ,south_jersey,1
+paw paw,IL,chicago,0
+peabody,MA,boston,0
+peach lake,NY,nyc,1
+peachtree city,GA,atlanta,1
+peachtree corners,GA,atlanta,1
+peapack and gladstone,NJ,central_nj nyc,1
+pearl river,NY,nyc,0
+pearland,TX,houston,1
+pease,MN,twin_cities,0
+pecan acres,TX,dallas,1
+pecan grove,TX,houston,1
+pecan hill,TX,dallas,1
+pecan plantation,TX,dallas,1
+peconic,NY,nyc,1
+pedricktown,NJ,south_jersey,1
+peekskill,NY,nyc,1
+pelham,NY,nyc,0
+pelham manor,NY,nyc,1
+pelican bay,TX,dallas,0
+pemberton,NJ,south_jersey,0
+pemberton heights,NJ,south_jersey,1
+pembroke,MA,boston,0
+penngrove,CA,sf_bay,1
+pennington,NJ,central_nj,0
+penns grove,NJ,south_jersey,1
+pennsauken,NJ,south_jersey,1
+pennsville,NJ,south_jersey,1
+peoria,CO,denver,0
+peotone,IL,chicago,1
+pepperdine university,CA,los_angeles,1
+pepperell,MA,boston,1
+peppermill village,MD,dc,1
+pequannock,NJ,nyc,1
+perry park,CO,denver,1
+person county,NC,raleigh,1
+perth amboy,NJ,central_nj nyc,1
+pescadero,CA,sf_bay,1
+petaluma,CA,sf_bay,1
+petaluma center,CA,sf_bay,1
+peyton,CO,colorado_springs,1
+pflugerville,TX,austin,1
+philipstown,NY,nyc,1
+phoenix,IL,chicago,0
+pickens county,GA,atlanta,0
+picnic point,WA,seattle,1
+pico rivera,CA,los_angeles,1
+piedmont,CA,sf_bay,0
+pierce,IL,chicago,0
+pierce county,WA,seattle,0
+pierce county,WI,twin_cities,0
+piermont,NY,nyc,0
+pike county,GA,atlanta,0
+pilesgrove,NJ,south_jersey,1
+pilot point,TX,dallas,0
+pimmit hills,VA,dc nova,1
+pine,IN,chicago,0
+pine beach,NJ,nyc,1
+pine brook,NJ,nyc,1
+pine brook hill,CO,boulder,1
+pine hill,NJ,south_jersey,0
+pine island,TX,houston,0
+pine lake,GA,atlanta,0
+pine lake park,NJ,nyc,1
+pine level,NC,raleigh,0
+pine mountain,GA,atlanta,0
+pine ridge at crestwood,NJ,nyc,1
+pine springs,MN,twin_cities,1
+pine valley,CA,san_diego,0
+pine valley,CO,denver,0
+pine valley,NJ,south_jersey,0
+pinehurst,MA,boston,0
+pinehurst,TX,houston,0
+pines lake,NJ,nyc,1
+piney point village,TX,houston,1
+pingree grove,IL,chicago,1
+pinole,CA,sf_bay,1
+piscataway,NJ,central_nj nyc,1
+pistakee highlands,IL,chicago,1
+pitman,NJ,south_jersey,0
+pittsboro,NC,raleigh,0
+pittsburg,CA,sf_bay,0
+pittsgrove,NJ,south_jersey,1
+placentia,CA,orange_county,1
+plainedge,NY,nyc,1
+plainfield,IL,chicago,0
+plainfield,NJ,nyc,0
+plainsboro,NJ,central_nj nyc,1
+plainsboro center,NJ,central_nj nyc,1
+plainview,NY,nyc,0
+plainville,MA,boston,0
+plaistow,NH,boston,1
+plandome,NY,nyc,1
+plandome heights,NY,nyc,1
+plandome manor,NY,nyc,1
+plano,IL,chicago,0
+plano,TX,dallas,0
+plato,IL,chicago,0
+plattville,IL,chicago,0
+pleak,TX,houston,1
+pleasant,IN,chicago,0
+pleasant grove,NC,raleigh,0
+pleasant hill,CA,sf_bay,0
+pleasant plains,NJ,central_nj nyc,0
+pleasant valley,WI,twin_cities,0
+pleasantdale,NJ,nyc,0
+pleasanton,CA,sf_bay,0
+pleasantville,NY,nyc,0
+pluckemin,NJ,central_nj nyc,1
+plum city,WI,twin_cities,1
+plum grove,TX,houston,0
+plum valley,IL,chicago,1
+plumsted,NJ,nyc,1
+plymouth,MA,boston,0
+plymouth,MN,twin_cities,0
+plymouth county,MA,boston,0
+plympton,MA,boston,1
+point blank,TX,houston,1
+point lookout,NY,nyc,1
+point of rocks,MD,dc,0
+point pleasant,NJ,nyc,0
+point pleasant beach,NJ,nyc,1
+point reyes station,CA,sf_bay,1
+point venture,TX,austin,1
+pomfret,MD,dc,0
+pomona,CA,los_angeles,0
+pomona,NY,nyc,0
+pompton lakes,NJ,nyc,1
+pompton plains,NJ,nyc,1
+ponder,TX,dallas,1
+ponderosa park,CO,denver,1
+poolesville,MD,dc,1
+poquott,NY,nyc,1
+port barrington,IL,chicago,1
+port chester,NY,nyc,1
+port costa,CA,sf_bay,1
+port jefferson,NY,nyc,0
+port jefferson station,NY,nyc,1
+port monmouth,NJ,nyc,1
+port morris,NJ,nyc,1
+port reading,NJ,central_nj nyc,1
+port tobacco village,MD,dc,1
+port washington,NY,nyc,0
+port washington north,NY,nyc,1
+portage,IN,chicago,0
+porter,IN,chicago,0
+porter county,IN,chicago,1
+porter heights,TX,houston,1
+porterdale,GA,atlanta,1
+portola valley,CA,sf_bay,1
+portsmouth,NH,boston,0
+posen,IL,chicago,0
+post oak bend city,TX,dallas,1
+potomac,MD,dc,0
+potomac heights,MD,dc,1
+potomac mills,VA,dc nova,1
+potrero,CA,san_diego,1
+pottersville,NJ,central_nj nyc,0
+pound ridge,NY,nyc,1
+poway,CA,san_diego,1
+powder springs,GA,atlanta,1
+prairie grove,IL,chicago,0
+prairie heights,WA,seattle,1
+prairie ridge,WA,seattle,1
+prairie view,TX,houston,0
+preakness,NJ,nyc,1
+prescott,WI,twin_cities,0
+presidential lakes estates,NJ,south_jersey,1
+prestbury,IL,chicago,1
+preston heights,IL,chicago,1
+prince george s county,MD,dc,1
+prince william county,VA,dc nova,1
+princeton,MN,twin_cities,0
+princeton,NC,raleigh,0
+princeton,NJ,central_nj,0
+princeton,TX,dallas,0
+princeton junction,NJ,central_nj,1
+princeton meadows,NJ,central_nj nyc,1
+prior lake,MN,twin_cities,1
+prospect heights,IL,chicago,1
+prospect park,NJ,nyc,0
+prosper,TX,dallas,0
+providence village,TX,dallas,1
+proviso,IL,chicago,1
+purcellville,VA,dc nova,1
+purdy,WA,seattle,0
+putnam county,NY,nyc,0
+putnam lake,NY,nyc,1
+putnam valley,NY,nyc,1
+puyallup,WA,seattle,1
+quantico,VA,dc nova,0
+quantico base,VA,dc nova,1
+quartz hill,CA,los_angeles,1
+queen anne,MD,dc,1
+queens county,NY,nyc,1
+queensland,MD,dc,1
+quincy,MA,boston,0
+quinlan,TX,dallas,0
+quintana,TX,houston,1
+quinton,NJ,south_jersey,0
+quiogue,NY,nyc,1
+quogue,NY,nyc,1
+raft island,WA,seattle,1
+rahway,NJ,nyc,1
+rainbow,CA,san_diego,0
+rainbow lakes,NJ,nyc,1
+raleigh,NC,raleigh,0
+ramah,CO,colorado_springs,0
+ramapo,NY,nyc,1
+ramapo college of new jersey,NJ,nyc,1
+ramblewood,NJ,south_jersey,0
+ramona,CA,san_diego,0
+ramsey,MN,twin_cities,0
+ramsey,NJ,nyc,0
+ramsey county,MN,twin_cities,0
+ramtown,NJ,nyc,1
+rancho mission viejo,CA,orange_county,1
+rancho palos verdes,CA,los_angeles,1
+rancho san diego,CA,san_diego,1
+rancho santa fe,CA,san_diego,1
+rancho santa margarita,CA,orange_county,1
+randolph,MN,twin_cities,0
+randolph,NJ,nyc,0
+randolph town,MA,boston,1
+ranson corporation,WV,dc,1
+rappahannock county,VA,dc,1
+raritan,NJ,central_nj nyc,0
+ravenna,MN,twin_cities,0
+ravensdale,WA,seattle,1
+ravensworth,VA,dc nova,1
+raymond,NH,boston,0
+reading,MA,boston,0
+readington,NJ,nyc,1
+rectortown,VA,dc,1
+red bank,NJ,nyc,0
+red feather lakes,CO,fort_collins,1
+red oak,TX,dallas,0
+red rock,TX,austin,0
+redan,GA,atlanta,1
+redland,MD,dc,0
+redmond,WA,seattle,0
+redondo beach,CA,los_angeles,1
+redwood city,CA,sf_bay,1
+reed,IL,chicago,0
+regency at monroe,NJ,central_nj nyc,1
+reliez valley,CA,sf_bay,1
+remington,IN,chicago,0
+remington,VA,dc,0
+remsenburg speonk,NY,nyc,1
+renaissance at monroe,NJ,central_nj nyc,1
+rendon,TX,dallas,1
+reno,TX,dallas,0
+rensselaer,IN,chicago,0
+renton,WA,seattle,1
+rest haven,GA,atlanta,0
+rest haven,IL,chicago,0
+reston,VA,dc nova,1
+revere,MA,boston,0
+rhome,TX,dallas,1
+rich,IL,chicago,0
+richardson,TX,dallas,0
+richfield,MN,twin_cities,0
+richland hills,TX,dallas,1
+richmond,CA,sf_bay,0
+richmond,IL,chicago,0
+richmond,TX,houston,0
+richmond,WI,twin_cities,0
+richmond county,NY,nyc,0
+richton park,IL,chicago,1
+richwood,NJ,south_jersey,0
+richwood,TX,houston,0
+ridge,NY,nyc,0
+ridgefield,IL,chicago,0
+ridgefield,NJ,nyc,0
+ridgefield park,NJ,nyc,1
+ridgewood,IL,chicago,0
+ridgewood,NJ,nyc,0
+riley,IL,chicago,0
+ringoes,NJ,nyc,1
+ringwood,IL,chicago,0
+ringwood,NJ,nyc,0
+rio vista,CA,sf_bay,0
+rio vista,TX,dallas,0
+ritchie,IL,chicago,1
+river edge,NJ,nyc,1
+river falls,WI,twin_cities,0
+river forest,IL,chicago,0
+river grove,IL,chicago,1
+river oaks,TX,dallas,1
+river vale,NJ,nyc,1
+riverbend,WA,seattle,0
+riverdale,GA,atlanta,0
+riverdale,IL,chicago,0
+riverdale,NJ,nyc,0
+riverdale park,MD,dc,0
+riverhead,NY,nyc,1
+riverpoint,WA,seattle,1
+riverside,IL,chicago,0
+riverside,NJ,south_jersey,0
+riverside,NY,nyc,0
+riverton,NJ,south_jersey,0
+riverwoods,IL,chicago,1
+roanoke,TX,dallas,0
+robbins,IL,chicago,0
+robbinsdale,MN,twin_cities,1
+robbinsville,NJ,central_nj,0
+robbinsville center,NJ,central_nj,1
+roberts,WI,twin_cities,0
+robertsville,NJ,nyc,0
+rochelle park,NJ,nyc,1
+rochester,MA,boston,0
+rochester,NH,boston,0
+rock creek park,CO,colorado_springs,1
+rock elm,WI,twin_cities,1
+rock point,MD,dc,0
+rockaway,NJ,nyc,1
+rockdale,IL,chicago,0
+rockdale county,GA,atlanta,1
+rockford,MN,twin_cities,0
+rockingham county,NH,boston,0
+rockland,MA,boston,0
+rockland county,NY,nyc,1
+rockleigh,NJ,nyc,1
+rockport,MA,boston,0
+rockville,MD,dc,0
+rockville centre,NY,nyc,1
+rockwall,TX,dallas,1
+rockwall county,TX,dallas,1
+rocky hill,NJ,central_nj nyc,0
+rocky point,NY,nyc,0
+rodeo,CA,sf_bay,0
+roebling,NJ,south_jersey,1
+rogers,MN,twin_cities,0
+rohnert park,CA,sf_bay,1
+rolesville,NC,raleigh,1
+rolling hills,CA,los_angeles,0
+rolling hills estates,CA,los_angeles,1
+rolling meadows,IL,chicago,1
+rollingwood,CA,sf_bay,0
+rollingwood,TX,austin,0
+rollinsford,NH,boston,1
+rollinsville,CO,denver,1
+roman forest,TX,houston,1
+romeoville,IL,chicago,1
+ronkonkoma,NY,nyc,1
+roopville,GA,atlanta,1
+roosevelt,NJ,nyc,0
+roosevelt,NY,nyc,0
+rosanky,TX,austin,1
+rosaryville,MD,dc,1
+rose hill,VA,dc nova,0
+rose hills,CA,los_angeles,1
+rosedale,WA,seattle,0
+roseland,NJ,nyc,0
+roselawn,IN,chicago,1
+roselle,IL,chicago,0
+roselle,NJ,nyc,0
+roselle park,NJ,nyc,1
+rosemead,CA,los_angeles,1
+rosemont,IL,chicago,0
+rosemont,MD,dc,0
+rosemount,MN,twin_cities,0
+rosenberg,TX,houston,1
+roseville,MN,twin_cities,0
+rosharon,TX,houston,1
+roslyn,NY,nyc,0
+roslyn estates,NY,nyc,1
+roslyn harbor,NY,nyc,1
+roslyn heights,NY,nyc,1
+ross,CA,sf_bay,0
+ross,IN,chicago,0
+ross corner,NJ,nyc,1
+rosser,TX,dallas,1
+rossmoor,CA,orange_county,0
+rossmoor,NJ,central_nj nyc,0
+roswell,GA,atlanta,0
+rougemont,NC,raleigh,1
+round hill,VA,dc nova,1
+round lake,IL,chicago,0
+round lake beach,IL,chicago,1
+round lake heights,IL,chicago,1
+round lake park,IL,chicago,1
+round rock,TX,austin,0
+rowland heights,CA,los_angeles,1
+rowlett,TX,dallas,1
+rowley,MA,boston,0
+roxboro,NC,raleigh,1
+roxborough park,CO,denver,1
+roxbury,NJ,nyc,0
+roy,WA,seattle,0
+royse city,TX,dallas,1
+rumson,NJ,nyc,1
+runaway bay,TX,dallas,1
+runnemede,NJ,south_jersey,1
+rush city,MN,twin_cities,1
+rush river,WI,twin_cities,0
+rushseba,MN,twin_cities,1
+russell,GA,atlanta,0
+russell gardens,NY,nyc,1
+ruston,WA,seattle,0
+rutgers university busch campus,NJ,central_nj nyc,1
+rutgers university livingston campus,NJ,central_nj nyc,1
+rutherford,CA,sf_bay,0
+rutherford,NJ,nyc,0
+rutland,IL,chicago,0
+rutledge,GA,atlanta,0
+rye,NH,boston,0
+rye,NY,nyc,0
+rye brook,NY,nyc,1
+sabillasville,MD,dc,1
+sachse,TX,dallas,1
+saddle brook,NJ,nyc,1
+saddle river,NJ,nyc,1
+saddle rock,NY,nyc,1
+saddle rock estates,NY,nyc,1
+sag harbor,NY,nyc,1
+sagaponack,NY,nyc,1
+saginaw,TX,dallas,0
+salem,MA,boston,0
+salem,NH,boston,0
+salem,NJ,south_jersey,0
+salem,WI,twin_cities,0
+salem county,NJ,south_jersey,1
+salisbury,MA,boston,0
+salisbury,NY,nyc,0
+salmon creek,CA,sf_bay,0
+salt creek commons,IN,chicago,1
+saltaire,NY,nyc,1
+sammamish,WA,seattle,1
+san anselmo,CA,sf_bay,1
+san bruno,CA,sf_bay,1
+san carlos,CA,sf_bay,0
+san clemente,CA,orange_county,1
+san diego,CA,san_diego,0
+san diego country estates,CA,san_diego,1
+san diego county,CA,san_diego,1
+san dimas,CA,los_angeles,1
+san felipe,TX,houston,1
+san fernando,CA,los_angeles,0
+san francisco,CA,sf_bay,0
+san francisco,MN,twin_cities,0
+san francisco county,CA,sf_bay,1
+san gabriel,CA,los_angeles,1
+san geronimo,CA,sf_bay,1
+san jacinto county,TX,houston,1
+san jose,CA,sf_bay,0
+san juan capistrano,CA,orange_county,1
+san leandro,CA,sf_bay,1
+san leanna,TX,austin,1
+san leon,TX,houston,1
+san lorenzo,CA,sf_bay,0
+san marcos,CA,san_diego,0
+san marcos,TX,austin,0
+san marino,CA,los_angeles,1
+san martin,CA,sf_bay,1
+san mateo,CA,sf_bay,0
+san mateo county,CA,sf_bay,1
+san miguel,CA,sf_bay,0
+san pablo,CA,sf_bay,0
+san pasqual,CA,los_angeles,1
+san rafael,CA,sf_bay,0
+san ramon,CA,sf_bay,1
+sanctuary,TX,dallas,1
+sand creek,MN,twin_cities,0
+sandown,NH,boston,1
+sands point,NY,nyc,1
+sandwich,IL,chicago,0
+sandy creek,NC,raleigh,0
+sandy point,TX,houston,1
+sandy springs,GA,atlanta,0
+sandyston,NJ,nyc,1
+sanger,TX,dallas,0
+sansom park,TX,dallas,1
+santa ana,CA,orange_county,1
+santa clara,CA,sf_bay,0
+santa clara county,CA,sf_bay,1
+santa clarita,CA,los_angeles,1
+santa fe,TX,houston,0
+santa fe springs,CA,los_angeles,1
+santa monica,CA,los_angeles,0
+santa rita ranch,TX,austin,1
+santa rosa,CA,sf_bay,0
+santa venetia,CA,sf_bay,1
+santee,CA,san_diego,0
+santiago,MN,twin_cities,0
+saranap,CA,sf_bay,1
+saratoga,CA,sf_bay,0
+saratoga,IL,chicago,0
+saugus,MA,boston,1
+sauk village,IL,chicago,1
+sausalito,CA,sf_bay,1
+savage,MN,twin_cities,0
+savannah,TX,dallas,0
+sayreville,NJ,central_nj nyc,1
+sayville,NY,nyc,1
+scandia,MN,twin_cities,0
+scarsdale,NY,nyc,1
+schaumburg,IL,chicago,1
+schererville,IN,chicago,1
+schiller park,IL,chicago,1
+schneider,IN,chicago,1
+sciota,MN,twin_cities,0
+scituate,MA,boston,0
+scotch plains,NJ,nyc,1
+scott county,MN,twin_cities,0
+scottdale,GA,atlanta,0
+scotts corners,NY,nyc,1
+scurry,TX,dallas,1
+sea bright,NJ,nyc,1
+sea cliff,NY,nyc,1
+sea girt,NJ,nyc,1
+sea ranch,CA,sf_bay,1
+seabrook,MD,dc,0
+seabrook,NH,boston,0
+seabrook,TX,houston,0
+seabrook beach,NH,boston,1
+seaford,NY,nyc,0
+seagoville,TX,dallas,1
+seal beach,CA,orange_county,1
+sealy,TX,houston,0
+searingtown,NY,nyc,1
+seaside heights,NJ,nyc,1
+seaside park,NJ,nyc,1
+seat pleasant,MD,dc,1
+seatac,WA,seattle,1
+seattle,WA,seattle,1
+sebastopol,CA,sf_bay,0
+secaucus,NJ,nyc,1
+security widefield,CO,colorado_springs,1
+sedalia,CO,denver,0
+seis lagos,TX,dallas,1
+selden,NY,nyc,0
+selma,NC,raleigh,0
+seneca,IL,chicago,0
+senoia,GA,atlanta,1
+serenada,TX,austin,1
+sereno del mar,CA,sf_bay,1
+setauket,NY,nyc,1
+seven corners,VA,dc nova,1
+seven hills,CO,boulder,0
+seven points,TX,dallas,1
+seward,IL,chicago,0
+sewaren,NJ,central_nj nyc,1
+sewell,NJ,south_jersey,1
+shabbona,IL,chicago,1
+shadow lake,WA,seattle,1
+shady dale,GA,atlanta,1
+shady hollow,TX,austin,1
+shady shores,TX,dallas,1
+shafer,MN,twin_cities,1
+shakopee,MN,twin_cities,1
+shamong,NJ,south_jersey,1
+shannondale,WV,dc,1
+shark river hills,NJ,nyc,1
+sharon,MA,boston,0
+sharon,MN,twin_cities,0
+sharpsburg,GA,atlanta,0
+shaw heights,CO,denver,1
+shelby,IN,chicago,0
+sheldon,TX,houston,0
+shell ridge,CA,sf_bay,1
+shelter island,NY,nyc,1
+shelter island heights,NY,nyc,1
+shenandoah,TX,houston,0
+shenandoah farms,VA,dc,1
+shenandoah junction,WV,dc,1
+shenandoah retreat,VA,dc,1
+shenandoah shores,VA,dc,1
+shenorock,NY,nyc,1
+shepherd,TX,houston,0
+shepherdstown,WV,dc,1
+sherborn,MA,boston,1
+sherburne county,MN,twin_cities,1
+sheridan,CO,denver,0
+sherrelwood,CO,denver,1
+shields,IL,chicago,0
+shinnecock hills,NY,nyc,1
+ship bottom,NJ,nyc,1
+shirley,MA,boston,0
+shirley,NY,nyc,0
+shoreacres,TX,houston,1
+shoreham,NY,nyc,0
+shoreline,WA,seattle,1
+shoreview,MN,twin_cities,1
+shorewood,IL,chicago,0
+shorewood,MN,twin_cities,0
+shorewood forest,IN,chicago,1
+short hills,NJ,nyc,1
+shrewsbury,NJ,nyc,0
+shrub oak,NY,nyc,1
+sicklerville,NJ,south_jersey,1
+sienna,TX,houston,1
+sierra madre,CA,los_angeles,1
+sierra ridge,CO,denver,1
+signal hill,CA,los_angeles,1
+siler city,NC,raleigh,1
+silvana,WA,seattle,1
+silver creek,MN,twin_cities,0
+silver firs,WA,seattle,1
+silver hill,MD,dc,0
+silver lake,NJ,nyc,0
+silver plume,CO,denver,1
+silver ridge,NJ,nyc,1
+silver spring,MD,dc,0
+silverado,CA,orange_county,1
+silverado resort,CA,sf_bay,1
+simla,CO,denver,1
+simonton,TX,houston,1
+singac,NJ,nyc,1
+sisco heights,WA,seattle,1
+six mile run,NJ,central_nj nyc,1
+skillman,NJ,central_nj nyc,1
+skokie,IL,chicago,1
+skykomish,WA,seattle,1
+skyland estates,VA,dc,1
+sleepy hollow,CA,sf_bay,0
+sleepy hollow,IL,chicago,0
+sleepy hollow,NY,nyc,0
+sloatsburg,NY,nyc,1
+smithfield,NC,raleigh,0
+smithtown,NY,nyc,0
+smithville,TX,austin,0
+smyrna,GA,atlanta,0
+snellville,GA,atlanta,1
+snohomish,WA,seattle,1
+snohomish county,WA,seattle,1
+snoqualmie,WA,seattle,1
+social circle,GA,atlanta,1
+solana beach,CA,san_diego,1
+solano county,CA,sf_bay,1
+solon mills,IL,chicago,1
+somerdale,NJ,south_jersey,1
+somers,NY,nyc,0
+somerset,MD,dc,0
+somerset,NJ,central_nj nyc,0
+somerset,WI,twin_cities,0
+somerset county,NJ,central_nj nyc,0
+somersworth,NH,boston,1
+somerville,MA,boston,0
+somerville,NJ,central_nj nyc,0
+somonauk,IL,chicago,1
+sonoma,CA,sf_bay,1
+sonoma county,CA,sf_bay,1
+sonoma state university,CA,sf_bay,1
+sonterra,TX,austin,1
+sound beach,NY,nyc,1
+south amboy,NJ,central_nj nyc,1
+south barrington,IL,chicago,1
+south bound brook,NJ,central_nj nyc,1
+south brunswick,NJ,central_nj nyc,1
+south chicago heights,IL,chicago,1
+south creek,WA,seattle,0
+south duxbury,MA,boston,1
+south el monte,CA,los_angeles,1
+south elgin,IL,chicago,1
+south farmingdale,NY,nyc,1
+south floral park,NY,nyc,1
+south frydek,TX,houston,1
+south fulton,GA,atlanta,0
+south gate,CA,los_angeles,1
+south grove,IL,chicago,1
+south hackensack,NJ,nyc,1
+south hampton,NH,boston,1
+south harbor,MN,twin_cities,1
+south harrison,NJ,south_jersey,0
+south haven,IN,chicago,0
+south haven,MN,twin_cities,0
+south hempstead,NY,nyc,1
+south hill,WA,seattle,0
+south holland,IL,chicago,1
+south houston,TX,houston,1
+south huntington,NY,nyc,1
+south kensington,MD,dc,1
+south laurel,MD,dc,1
+south monrovia island,CA,los_angeles,1
+south nyack,NY,nyc,1
+south orange village,NJ,nyc,1
+south pasadena,CA,los_angeles,0
+south plainfield,NJ,central_nj nyc,1
+south prairie,WA,seattle,1
+south riding,VA,dc nova,1
+south river,NJ,central_nj nyc,0
+south run,VA,dc nova,1
+south san francisco,CA,sf_bay,1
+south san gabriel,CA,los_angeles,1
+south san jose hills,CA,los_angeles,1
+south st paul,MN,twin_cities,1
+south toms river,NJ,nyc,1
+south valley stream,NY,nyc,1
+south whittier,CA,los_angeles,1
+south wilmington,IL,chicago,1
+southampton,NJ,south_jersey,0
+southampton,NY,nyc,0
+southeast,NY,nyc,0
+southern gateway,VA,dc,1
+southlake,TX,dallas,1
+southold,NY,nyc,1
+southside,MN,twin_cities,0
+southside place,TX,houston,1
+spalding county,GA,atlanta,1
+spanaway,WA,seattle,1
+sparkill,NY,nyc,1
+sparta,NJ,nyc,0
+spencer brook,MN,twin_cities,1
+spencerville,MD,dc,0
+sperryville,VA,dc,1
+splendora,TX,houston,1
+spotswood,NJ,central_nj nyc,1
+spotsylvania county,VA,dc,1
+spotsylvania courthouse,VA,dc,1
+spring,TX,houston,0
+spring grove,IL,chicago,0
+spring lake,MN,twin_cities,0
+spring lake,NJ,nyc,0
+spring lake,WI,twin_cities,0
+spring lake heights,NJ,nyc,1
+spring lake park,MN,twin_cities,1
+spring park,MN,twin_cities,1
+spring ridge,MD,dc,0
+spring valley,CA,san_diego,0
+spring valley,NY,nyc,0
+spring valley,WI,twin_cities,0
+spring valley village,TX,houston,1
+springdale,MD,dc,0
+springdale,NJ,south_jersey,0
+springfield,NJ,nyc south_jersey,0
+springfield,VA,dc nova,0
+springfield,WI,twin_cities,0
+springs,NY,nyc,1
+springtown,TX,dallas,0
+springvale,MN,twin_cities,0
+squaw grove,IL,chicago,1
+st ann highlands,CO,boulder,1
+st anthony,MN,twin_cities,0
+st bonifacius,MN,twin_cities,1
+st charles,IL,chicago,0
+st cloud,MN,twin_cities,0
+st croix county,WI,twin_cities,1
+st francis,MN,twin_cities,0
+st helena,CA,sf_bay,0
+st james,NY,nyc,0
+st john,IN,chicago,0
+st joseph,WI,twin_cities,0
+st lawrence,MN,twin_cities,0
+st louis park,MN,twin_cities,1
+st mary s,CO,denver,0
+st marys,NC,raleigh,0
+st marys point,MN,twin_cities,1
+st matthews,NC,raleigh,0
+st michael,MN,twin_cities,0
+st paul,MN,twin_cities,0
+st paul,TX,dallas,0
+st paul park,MN,twin_cities,1
+stacy,MN,twin_cities,0
+stafford,NJ,nyc,0
+stafford,TX,houston,0
+stafford county,VA,dc,0
+stafford courthouse,VA,dc,1
+stagecoach,TX,houston,0
+stanchfield,MN,twin_cities,1
+stanford,CA,sf_bay,0
+stanford,MN,twin_cities,0
+stanhope,NJ,nyc,0
+stansberry lake,WA,seattle,1
+stanton,CA,orange_county,0
+stanton,WI,twin_cities,0
+stanwood,WA,seattle,0
+star prairie,WI,twin_cities,0
+startup,WA,seattle,1
+statham,GA,atlanta,1
+steger,IL,chicago,1
+steilacoom,WA,seattle,1
+steiner ranch,TX,austin,1
+stepping stone,CO,denver,1
+sterling,VA,dc nova,0
+sterling ranch,CO,denver,1
+stevenson ranch,CA,los_angeles,1
+stewart manor,NY,nyc,1
+stickney,IL,chicago,0
+stillwater,MN,twin_cities,0
+stillwater,NJ,nyc,0
+stinson beach,CA,sf_bay,1
+stirling,NJ,nyc,1
+stockbridge,GA,atlanta,0
+stockholm,MN,twin_cities,0
+stockton,NJ,nyc,0
+stone mountain,GA,atlanta,1
+stone park,IL,chicago,1
+stone ridge,VA,dc nova,0
+stonebridge,NJ,central_nj nyc,1
+stonecrest,GA,atlanta,1
+stonegate,CO,denver,1
+stoneham,MA,boston,0
+stony brook,NY,nyc,0
+stony brook university,NY,nyc,1
+stony point,NY,nyc,0
+stoughton,MA,boston,0
+stow,MA,boston,0
+stowell,TX,houston,1
+strafford,NH,boston,0
+strafford county,NH,boston,1
+strasburg,CO,denver,0
+stratford,NJ,south_jersey,0
+stratham,NH,boston,1
+strathmore,NJ,nyc,0
+stratmoor,CO,colorado_springs,1
+strawberry,CA,sf_bay,0
+streamwood,IL,chicago,1
+succasunna,NJ,nyc,1
+sudbury,MA,boston,0
+sudley,VA,dc nova,1
+suffern,NY,nyc,1
+suffolk county,MA,boston,0
+suffolk county,NY,nyc,0
+sugar grove,IL,chicago,0
+sugar hill,GA,atlanta,0
+sugar land,TX,houston,1
+sugarland run,VA,dc nova,1
+sugarloaf,CO,boulder,0
+suisun city,CA,sf_bay,1
+suitland,MD,dc,1
+sully square,VA,dc nova,1
+sultan,WA,seattle,1
+summerfield,MD,dc,0
+summit,IL,chicago,0
+summit,NJ,nyc,0
+summit,WA,seattle,0
+summit view,WA,seattle,1
+sumner,WA,seattle,0
+sun village,CA,los_angeles,1
+sunday lake,WA,seattle,1
+sunfish lake,MN,twin_cities,1
+sunny side,GA,atlanta,1
+sunnyland,IL,chicago,1
+sunnyvale,CA,sf_bay,0
+sunnyvale,TX,dallas,0
+sunol,CA,sf_bay,0
+sunrise,MN,twin_cities,0
+sunset valley,TX,austin,1
+sunshine,CO,boulder,0
+superior,CO,boulder denver,0
+surf city,NJ,nyc,0
+surfside beach,TX,houston,0
+sussex,NJ,nyc,0
+sussex county,NJ,nyc,0
+suwanee,GA,atlanta,1
+swampscott,MA,boston,1
+swede heaven,WA,seattle,1
+swedesboro,NJ,south_jersey,1
+sweeny,TX,houston,1
+swift creek,NC,raleigh,1
+sycamore,IL,chicago,0
+symerton,IL,chicago,1
+syosset,NY,nyc,1
+tabernacle,NJ,south_jersey,0
+tacoma,WA,seattle,0
+takoma park,MD,dc,1
+talking rock,GA,atlanta,1
+tall timber,CO,boulder,1
+tallapoosa,GA,atlanta,0
+talty,TX,dallas,1
+tamalpais homestead valley,CA,sf_bay,1
+tappan,NY,nyc,0
+tara hills,CA,sf_bay,1
+tarrant county,TX,dallas,1
+tarrytown,NY,nyc,0
+tavistock,NJ,south_jersey,1
+taylor,TX,austin,0
+taylor lake village,TX,houston,1
+taylors falls,MN,twin_cities,1
+taylorsville,GA,atlanta,0
+teaneck,NJ,nyc,1
+tehaleh,WA,seattle,1
+teller county,CO,colorado_springs,1
+temelec,CA,sf_bay,1
+temple,GA,atlanta,0
+temple city,CA,los_angeles,1
+temple hills,MD,dc,1
+ten mile creek,MD,dc,1
+ten mile run,NJ,central_nj nyc,1
+tenafly,NJ,nyc,1
+terrell,TX,dallas,1
+terryville,NY,nyc,0
+teterboro,NJ,nyc,1
+tewksbury,MA,boston,0
+tewksbury,NJ,nyc,0
+texas city,TX,houston,1
+the college of new jersey,NJ,central_nj,1
+the colony,TX,dallas,1
+the hills,NJ,central_nj nyc,0
+the hills,TX,austin,0
+the homesteads,TX,dallas,1
+the pinehills,MA,boston,1
+the pinery,CO,denver,1
+the plains,VA,dc,0
+the ponds,NJ,central_nj nyc,1
+the woodlands,TX,houston,1
+thiells,NY,nyc,1
+third lake,IL,chicago,1
+thomaston,NY,nyc,0
+thompsons,TX,houston,1
+thorndale,TX,austin,0
+thornton,CO,denver,0
+thornton,IL,chicago,0
+thornwood,NY,nyc,1
+thorofare,NJ,south_jersey,1
+thrall,TX,austin,1
+three bridges,NJ,nyc,1
+three lakes,WA,seattle,0
+thurmont,MD,dc,1
+tiburon,CA,sf_bay,1
+tiki island,TX,houston,1
+timber cove,CA,sf_bay,1
+timnath,CO,fort_collins,1
+tinley park,IL,chicago,1
+tinton falls,NJ,nyc,1
+titusville,NJ,central_nj,0
+todd creek,CO,denver,1
+tomales,CA,sf_bay,1
+tomball,TX,houston,1
+toms river,NJ,nyc,1
+tonka bay,MN,twin_cities,1
+topanga,CA,los_angeles,1
+topsfield,MA,boston,0
+torrance,CA,los_angeles,1
+totowa,NJ,nyc,1
+towaco,NJ,nyc,1
+tower lakes,IL,chicago,1
+town of pines,IN,chicago,1
+townsend,MA,boston,0
+trabuco canyon,CA,orange_county,1
+travilah,MD,dc,1
+travis county,TX,austin,1
+travis ranch,TX,dallas,1
+trenton,NJ,central_nj,0
+trenton,TX,dallas,0
+trenton,WI,twin_cities,0
+triangle,NC,raleigh,0
+triangle,VA,dc nova,0
+trimbelle,WI,twin_cities,1
+trophy club,TX,dallas,1
+trout valley,IL,chicago,0
+troy,IL,chicago,0
+troy,WI,twin_cities,0
+troy hills,NJ,nyc,1
+tuckahoe,NY,nyc,0
+tucker,GA,atlanta,0
+tuckerton,NJ,nyc,1
+tukwila,WA,seattle,1
+turin,GA,atlanta,0
+turnersville,NJ,south_jersey,1
+tustin,CA,orange_county,0
+twin lakes,CO,denver,0
+twin rivers,NJ,central_nj,1
+tyngsborough,MA,boston,1
+tyrone,GA,atlanta,0
+tyrone,MN,twin_cities,0
+tysons,VA,dc nova,1
+uhland,TX,austin,1
+union,IL,chicago,0
+union,IN,chicago,0
+union,NJ,nyc,0
+union,WI,twin_cities,0
+union beach,NJ,nyc,1
+union city,CA,sf_bay,0
+union city,GA,atlanta,0
+union city,NJ,nyc,0
+union county,NJ,nyc,0
+union hill novelty hill,WA,seattle,1
+union mill,VA,dc nova,1
+union valley,TX,dallas,0
+uniondale,NY,nyc,0
+university center,VA,dc nova,1
+university gardens,NY,nyc,1
+university park,IL,chicago,0
+university park,MD,dc,0
+university park,TX,dallas,0
+university place,WA,seattle,1
+upper bear creek,CO,denver,1
+upper brookville,NY,nyc,1
+upper freehold,NJ,nyc,1
+upper greenwood lake,NJ,nyc,1
+upper marlboro,MD,dc,1
+upper montclair,NJ,nyc,1
+upper nyack,NY,nyc,1
+upper pittsgrove,NJ,south_jersey,1
+upper saddle river,NJ,nyc,1
+upper witter gulch,CO,denver,1
+upperville,VA,dc,1
+urbana,MD,dc,0
+vacaville,CA,sf_bay,1
+vadnais heights,MN,twin_cities,1
+val verde,CA,los_angeles,1
+valhalla,NY,nyc,0
+valinda,CA,los_angeles,1
+vallejo,CA,sf_bay,1
+valley center,CA,san_diego,0
+valley cottage,NY,nyc,1
+valley ford,CA,sf_bay,1
+valley stream,NY,nyc,1
+valmont,CO,boulder,1
+valparaiso,IN,chicago,0
+van alstyne,TX,dallas,1
+vashon,WA,seattle,1
+vaughn,WA,seattle,0
+vauxhall,NJ,nyc,1
+venetian village,IL,chicago,1
+venus,TX,dallas,1
+verlot,WA,seattle,1
+vermillion,MN,twin_cities,0
+vernon,CA,los_angeles,0
+vernon,IL,chicago,0
+vernon,NJ,nyc,0
+vernon center,NJ,nyc,0
+vernon hills,IL,chicago,1
+vernon valley,NJ,nyc,1
+verona,IL,chicago,0
+verona,NJ,nyc,0
+verplanck,NY,nyc,1
+victor,CO,colorado_springs,0
+victor,IL,chicago,0
+victor,MN,twin_cities,0
+victoria,MN,twin_cities,0
+victory gardens,NJ,nyc,1
+victory lakes,NJ,south_jersey,1
+vienna,IL,chicago,0
+vienna,VA,dc nova,0
+view park windsor hills,CA,los_angeles,1
+villa park,CA,orange_county,0
+villa park,IL,chicago,0
+villa rica,GA,atlanta,1
+village of the branch,NY,nyc,1
+vincent,CA,los_angeles,0
+vincentown,NJ,south_jersey,1
+vine hill,CA,sf_bay,1
+vineland,MN,twin_cities,0
+vinings,GA,atlanta,1
+viola,NY,nyc,0
+virgil,IL,chicago,0
+vista,CA,san_diego,0
+vista center,NJ,nyc,1
+volente,TX,austin,1
+volo,IL,chicago,1
+voorhees,NJ,central_nj nyc south_jersey,0
+waco,GA,atlanta,0
+waconia,MN,twin_cities,1
+wading river,NY,nyc,1
+wadsworth,IL,chicago,0
+wahkon,MN,twin_cities,1
+wainscott,NY,nyc,1
+wake county,NC,raleigh,1
+wake forest,NC,raleigh,1
+wakefield,MA,boston,0
+wakefield,VA,dc nova,0
+waldorf,MD,dc,0
+waldwick,NJ,nyc,0
+waleska,GA,atlanta,1
+walker,IN,chicago,0
+walker mill,MD,dc,1
+walkersville,MD,dc,1
+wall,NJ,nyc,0
+waller,TX,houston,0
+waller,WA,seattle,0
+waller county,TX,houston,1
+wallington,NJ,nyc,1
+wallis,TX,houston,1
+walnut,CA,los_angeles,0
+walnut creek,CA,sf_bay,0
+walnut grove,GA,atlanta,0
+walnut park,CA,los_angeles,1
+walpack,NJ,nyc,1
+walpole,MA,boston,0
+waltham,MA,boston,0
+walton county,GA,atlanta,0
+wanamassa,NJ,nyc,1
+wanaque,NJ,nyc,1
+wantage,NJ,nyc,1
+wantagh,NY,nyc,1
+ward,CO,boulder,0
+wareham,MA,boston,1
+wareham center,MA,boston,1
+waretown,NJ,nyc,1
+warm beach,WA,seattle,1
+warm springs,GA,atlanta,0
+warren,IL,chicago,0
+warren,NJ,central_nj nyc,0
+warren,WI,twin_cities,0
+warren county,VA,dc,0
+warrenton,VA,dc,0
+warrenville,IL,chicago,0
+washington,DC,dc,0
+washington,IL,chicago,0
+washington,IN,chicago,0
+washington,MN,twin_cities,0
+washington,NJ,nyc south_jersey,0
+washington,VA,dc,0
+washington county,MN,twin_cities,0
+washington crossing,NJ,central_nj,1
+washington grove,MD,dc,1
+watauga,TX,dallas,0
+watchung,NJ,central_nj nyc,1
+water mill,NY,nyc,1
+waterford,MN,twin_cities,0
+waterford,NJ,south_jersey,0
+waterford,VA,dc nova,0
+waterman,IL,chicago,0
+watertown,MN,twin_cities,0
+watertown town,MA,boston,1
+waterville,MN,twin_cities,0
+watkins,CO,denver,0
+watsessing,NJ,nyc,1
+wauconda,IL,chicago,1
+waukegan,IL,chicago,1
+wauna,WA,seattle,1
+wauponsee,IL,chicago,1
+waverly,MN,twin_cities,0
+waxahachie,TX,dallas,1
+wayland,MA,boston,0
+wayne,IL,chicago,0
+wayne,NJ,nyc,0
+wayzata,MN,twin_cities,1
+weatherford,TX,dallas,0
+webberville,TX,austin,0
+webster,TX,houston,0
+weehawken,NJ,nyc,1
+weir,TX,austin,0
+welby,CO,denver,1
+wellesley,MA,boston,1
+wellington,CO,fort_collins,0
+wells branch,TX,austin,1
+wendell,NC,raleigh,0
+wenham,MA,boston,1
+wenonah,NJ,south_jersey,0
+wesley,IL,chicago,0
+wesley hills,NY,nyc,1
+west amwell,NJ,nyc,1
+west athens,CA,los_angeles,1
+west babylon,NY,nyc,1
+west bay shore,NY,nyc,1
+west belmar,NJ,nyc,1
+west berlin,NJ,south_jersey,1
+west bridgewater,MA,boston,1
+west caldwell,NJ,nyc,1
+west carson,CA,los_angeles,1
+west chicago,IL,chicago,1
+west columbia,TX,houston,0
+west concord,MA,boston,0
+west covina,CA,los_angeles,1
+west creek,IN,chicago,1
+west deerfield,IL,chicago,1
+west deptford,NJ,south_jersey,1
+west dundee,IL,chicago,1
+west falls church,VA,dc nova,1
+west freehold,NJ,nyc,1
+west hampton dunes,NY,nyc,1
+west haverstraw,NY,nyc,1
+west hempstead,NY,nyc,1
+west hills,NY,nyc,0
+west hollywood,CA,los_angeles,1
+west islip,NY,nyc,1
+west lake hills,TX,austin,1
+west lakeland,MN,twin_cities,1
+west laurel,MD,dc,1
+west long branch,NJ,nyc,1
+west menlo park,CA,sf_bay,1
+west milford,NJ,nyc,0
+west new york,NJ,nyc,1
+west newbury,MA,boston,1
+west nyack,NY,nyc,1
+west orange,NJ,nyc,0
+west pleasant view,CO,denver,1
+west puente valley,CA,los_angeles,1
+west rancho dominguez,CA,los_angeles,1
+west sayville,NY,nyc,1
+west springfield,VA,dc nova,1
+west st paul,MN,twin_cities,1
+west tawakoni,TX,dallas,1
+west university place,TX,houston,1
+west wareham,MA,boston,1
+west whittier los nietos,CA,los_angeles,1
+west windsor,NJ,central_nj,0
+westampton,NJ,south_jersey,1
+westbury,NY,nyc,1
+westchester,IL,chicago,0
+westchester,IN,chicago,0
+westchester county,NY,nyc,1
+westcreek,CO,denver,1
+western lake,TX,dallas,1
+western springs,IL,chicago,1
+westfield,NJ,nyc,0
+westford,MA,boston,0
+westhampton,NY,nyc,0
+westhampton beach,NY,nyc,1
+westlake,TX,dallas,0
+westlake village,CA,los_angeles,0
+westminster,CA,orange_county,0
+westminster,CO,denver,0
+westminster,TX,dallas,0
+westmont,CA,los_angeles,0
+westmont,IL,chicago,0
+westmont,NJ,south_jersey,0
+weston,MA,boston,0
+weston,NJ,central_nj nyc,0
+weston,TX,dallas,0
+weston lakes,TX,houston,1
+westover hills,TX,dallas,1
+westphalia,MD,dc,0
+westville,NJ,south_jersey,0
+westwood,MA,boston,0
+westwood,NJ,nyc,0
+westworth village,TX,dallas,1
+weweantic,MA,boston,1
+weymouth town,MA,boston,1
+wharton,NJ,nyc,0
+wheat ridge,CO,denver,1
+wheatfield,IN,chicago,0
+wheatland,IL,chicago,0
+wheatley heights,NY,nyc,1
+wheaton,IL,chicago,0
+wheaton,MD,dc,0
+wheeler,IN,chicago,0
+wheeling,IL,chicago,0
+whippany,NJ,nyc,1
+white,GA,atlanta,0
+white bear,MN,twin_cities,1
+white bear lake,MN,twin_cities,1
+white center,WA,seattle,1
+white horse,NJ,central_nj,0
+white house station,NJ,nyc,1
+white island shores,MA,boston,1
+white meadow lake,NJ,nyc,1
+white oak,MD,dc,0
+white oak,NC,raleigh,0
+white plains,NY,nyc,0
+white settlement,TX,dallas,1
+whitesburg,GA,atlanta,0
+whiting,IN,chicago,0
+whitman,MA,boston,1
+whittier,CA,los_angeles,0
+whittingham,NJ,central_nj nyc,1
+wild peach village,TX,houston,1
+wilderness rim,WA,seattle,1
+wilders,NC,raleigh,1
+wilkeson,WA,seattle,1
+will,IL,chicago,1
+will county,IL,chicago,1
+willernie,MN,twin_cities,1
+william paterson university of new jersey,NJ,nyc,1
+williams,NC,raleigh,0
+williams canyon,CA,orange_county,1
+williamson,GA,atlanta,0
+williamson county,TX,austin,0
+williamstown,NJ,south_jersey,0
+willingboro,NJ,south_jersey,1
+willis,TX,houston,0
+williston park,NY,nyc,1
+willow park,TX,dallas,1
+willow springs,IL,chicago,0
+willowbrook,CA,los_angeles,0
+willowbrook,IL,chicago,0
+wilmer,TX,dallas,1
+wilmette,IL,chicago,1
+wilmington,IL,chicago,0
+wilmington,MA,boston,0
+wilson,WI,twin_cities,0
+wilson mills,NC,raleigh,1
+wilson s mills,NC,raleigh,1
+wilton,IL,chicago,0
+wilton center,IL,chicago,0
+wimberley,TX,austin,1
+winchester,MA,boston,0
+winder,GA,atlanta,1
+windham,NH,boston,0
+windsor,CA,sf_bay,0
+windsor,CO,fort_collins,0
+windsor,NJ,central_nj,0
+winfield,IL,chicago,0
+winfield,IN,chicago,0
+winfield,NJ,nyc,0
+winnetka,IL,chicago,1
+winnie,TX,houston,1
+winslow,NJ,south_jersey,0
+winter gardens,CA,san_diego,1
+winthrop harbor,IL,chicago,1
+winthrop town,MA,boston,1
+wise county,TX,dallas,0
+woburn,MA,boston,1
+wolf trap,VA,dc nova,1
+wolfe city,TX,dallas,1
+wollochet,WA,seattle,1
+wonder lake,IL,chicago,1
+wood dale,IL,chicago,1
+wood ridge,NJ,nyc,1
+woodacre,CA,sf_bay,1
+woodbranch,TX,houston,1
+woodbridge,NJ,central_nj nyc,0
+woodbridge,VA,dc nova,0
+woodburn,VA,dc nova,0
+woodbury,GA,atlanta,0
+woodbury,MN,twin_cities,0
+woodbury,NJ,south_jersey,0
+woodbury,NY,nyc,0
+woodbury heights,NJ,south_jersey,1
+woodcliff lake,NJ,nyc,1
+woodcreek,TX,austin,1
+woodinville,WA,seattle,1
+woodland,MN,twin_cities,0
+woodland,NJ,south_jersey,0
+woodland park,CO,colorado_springs,0
+woodland park,NJ,nyc,0
+woodlawn,MD,dc,0
+woodlawn,VA,dc nova,0
+woodloch,TX,houston,1
+woodlynne,NJ,south_jersey,1
+woodmere,NY,nyc,0
+woodmoor,CO,colorado_springs,1
+woodmore,MD,dc,1
+woodridge,IL,chicago,0
+woods creek,WA,seattle,1
+woodsboro,MD,dc,0
+woodsburgh,NY,nyc,1
+woodsdale,NC,raleigh,0
+woodside,CA,sf_bay,0
+woodstock,GA,atlanta,0
+woodstock,IL,chicago,0
+woodstown,NJ,south_jersey,1
+woodville,WI,twin_cities,0
+woodway,WA,seattle,0
+woolsey,GA,atlanta,1
+woolwich,NJ,south_jersey,0
+worth,IL,chicago,0
+wrentham,MA,boston,1
+wright county,MN,twin_cities,0
+wrightstown,NJ,south_jersey,0
+wyandanch,NY,nyc,1
+wyanett,MN,twin_cities,1
+wyckoff,NJ,nyc,1
+wyldwood,TX,austin,1
+wylie,TX,dallas,0
+wyoming,MN,twin_cities,0
+yaphank,NY,nyc,1
+yardville,NJ,central_nj,1
+yarrow point,WA,seattle,1
+yonkers,NY,nyc,1
+yorba linda,CA,orange_county,1
+york,IL,chicago,0
+yorketown,NJ,nyc,1
+yorkshire,VA,dc nova,0
+yorktown,NY,nyc,0
+yorktown heights,NY,nyc,1
+yorkville,IL,chicago,0
+young america,MN,twin_cities,0
+youngsville,NC,raleigh,0
+yountville,CA,sf_bay,1
+zarephath,NJ,central_nj nyc,1
+zebulon,GA,atlanta,0
+zebulon,NC,raleigh,0
+zimmerman,MN,twin_cities,1
+zion,IL,chicago,0

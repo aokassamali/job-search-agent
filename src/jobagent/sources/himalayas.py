@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from jobagent.db import connect_db, serialized_stage, store_job
 from jobagent.pipeline.filters import schedule_timezone
 from jobagent.pipeline.normalize import Job, normalize_job
+from jobagent.pipeline.pay import annual_band, encode_bands
 from jobagent.sources.common import BoardFetchError, PublicBoardClient, RateLimited, RawPosting, html_to_text, posting_objects, text
 
 
@@ -81,7 +82,12 @@ def _parse_job(item: dict) -> tuple[str, Job]:
     body = html_to_text(text(item.get("description")))
     if not body:
         raise BoardFetchError("Missing Himalayas full description")
-    raw = RawPosting(text(item.get("title")), guid, body, locations, stamp)
+    employment_type = text(item.get("employmentType"))
+    schedule = employment_type + "\n" + body
+    band = annual_band(item.get("minSalary"), item.get("maxSalary"), item.get("currency"),
+                       item.get("salaryPeriod") or "annual", work_schedule=schedule)
+    pay = encode_bands([band])
+    raw = RawPosting(text(item.get("title")), guid, body, locations, stamp, pay, employment_type)
     job = normalize_job("himalayas", text(item.get("companyName")), None, raw)
     if not job:
         raise BoardFetchError("Incomplete Himalayas listing")
@@ -126,8 +132,11 @@ def _store_page(db: Path, day: str, phrase: str, page: int, payload: object) -> 
                 new_ids += 1
                 inserted += added
             else:
-                conn.execute("UPDATE jobs SET expires_at=? WHERE id=? AND source='himalayas' AND url=?",
-                             (job.expires_at, known[0], job.url))
+                conn.execute("UPDATE jobs SET expires_at=?, salary_bands=? WHERE id=? AND source='himalayas' AND url=?",
+                             (job.expires_at, job.salary_bands, known[0], job.url))
+                if job.salary_bands and job.salary_bands != "[]":
+                    conn.execute("UPDATE jobs SET salary_bands=? WHERE id=? AND COALESCE(salary_bands,'[]')='[]'",
+                                 (job.salary_bands, known[0]))
             conn.execute("INSERT OR IGNORE INTO himalayas_hits VALUES (?,?)", (phrase, guid))
         conn.execute("""INSERT INTO himalayas_pages(run_date,phrase,page,returned,new_ids,estimated_total,inserted)
                         VALUES (?,?,?,?,?,?,?)""", (day, phrase, page, len(items), new_ids,

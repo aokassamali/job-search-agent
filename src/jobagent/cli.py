@@ -40,6 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
+    sources = commands.add_parser("sources", help="List enabled job sources and the configured company boards")
+    sources.add_argument("--config", type=Path, default=Path("config.yaml"))
+    sources.add_argument("--boards", type=Path, help="Override the local company board list")
     coverage = commands.add_parser("coverage", help="Show discovery history, saved pages and review progress")
     coverage.add_argument("--config", type=Path, default=Path("config.yaml"))
     coverage.add_argument("--phrase", help="Limit the search history to this exact phrase")
@@ -84,6 +87,16 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "sources":
+            boards = load_boards(_board_config(db_path, args.boards))
+            print(f"Direct company boards ({len(boards)})")
+            for ats in dict.fromkeys(b.ats for b in boards):
+                print(f"  {ats} · " + ", ".join(b.name for b in boards if b.ats == ats))
+            if cafe_feeds(args.config):
+                print("HiringCafe · public MCP search and job details")
+            if himalayas.feeds_for(args.config):
+                print("Himalayas · public, paginated US-remote keyword search")
+            return 0
         if args.command == "init":
             initialize_db(db_path)
             print(f"Database schema v{SCHEMA_VERSION} ready at {db_path}")
@@ -228,6 +241,7 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
                     "match_source": decision.match_source,
                     "ats": decision.ats,
                     "effort": decision.effort,
+                    "pay": decision.pay_label,
                 }
                 for decision in decisions
             ],
@@ -242,6 +256,8 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
         tracks = ", ".join(track.upper() for track in decision.tracks)
         location_status = decision.location_status.replace("_", " ")
         print(f"  {decision.job.id}  {posting.company} — {posting.title} [{tracks}]")
+        if decision.pay_label:
+            print(f"      {decision.pay_label}")
         print(f"      {posting.location or 'Location missing'} ({location_status}), {decision.ats}, {decision.effort} effort")
         print(f"      {'Source: Himalayas · ' if posting.source == 'himalayas' else ''}{posting.url}")
 
@@ -260,6 +276,8 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
         else:
             print(f"      Work alignment {pick.work_alignment}/10 · Resume fit {pick.fit}/10")
         print(f"      {pick.location or 'Location missing'}, {pick.ats}, {pick.effort} effort")
+        if pick.pay_label:
+            print(f"      {pick.pay_label}")
         print(f"      {pick.reason}")
         for quote in pick.evidence:
             print(f"      “{quote}”")

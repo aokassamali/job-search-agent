@@ -26,7 +26,7 @@ def add_pick(database, postings, sample_data):
         key = key or track
         job = replace(
             Job(**postings[0]),
-            title=f"Example {key} role @everyone",
+            title=f"Example Data Analyst {key} role @everyone",
             location="San Francisco, CA",
             url=f"https://example.com/{key}",
             dedupe_key=key,

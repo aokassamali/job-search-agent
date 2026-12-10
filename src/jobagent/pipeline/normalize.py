@@ -4,6 +4,7 @@ import json
 from unicodedata import normalize
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from jobagent.pipeline.pay import encode_bands, text_bands
 from jobagent.sources.boards import Board
 from jobagent.sources.common import RawPosting
 
@@ -20,6 +21,7 @@ class Job:
     raw_text: str
     dedupe_key: str
     expires_at: int | None = None
+    salary_bands: str | None = None
 
 
 def normalize_posting(board: Board, posting: RawPosting) -> Job | None:
@@ -42,6 +44,10 @@ def normalize_job(source: str, company: str, ats: str | None, posting: RawPostin
         [_normalized_key(company), _normalized_key(title), sorted(locations)],
         ensure_ascii=False,
     )
+    pay = posting.salary_bands
+    if pay is None:
+        schedule = posting.employment_type + "\n" + posting.description if posting.employment_type else ""
+        pay = encode_bands(text_bands(posting.description, schedule)) or "[]"
     return Job(
         source=source,
         company=company,
@@ -52,6 +58,7 @@ def normalize_job(source: str, company: str, ats: str | None, posting: RawPostin
         posted_at=_publication_date(posting.published_at),
         raw_text=posting.description,
         dedupe_key=dedupe_key,
+        salary_bands=pay,
     )
 
 

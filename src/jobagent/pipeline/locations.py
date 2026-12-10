@@ -6,10 +6,11 @@ from pathlib import Path
 import re
 from typing import Literal
 
+from jobagent.pipeline.markets import market_membership, worksite_options
 from jobagent.pipeline.titles import words
 
 
-LocationStatus = Literal["within_radius", "us_remote", "uncertain", "outside"]
+LocationStatus = Literal["within_radius", "target_market", "us_remote", "uncertain", "outside"]
 FREMONT_CENTER = (37.516292, -121.911891)
 
 _ALIASES = {"sf": "san francisco", "s f": "san francisco"}
@@ -50,11 +51,20 @@ _POSTING_REMOTE = re.compile(
 )
 
 
-def classify_location(location: str | None, description: str, radius_miles: float = 50) -> LocationStatus:
+def classify_location(location: str | None, description: str, radius_miles: float = 50,
+                      markets: tuple[str, ...] = ()) -> LocationStatus:
+    if markets:
+        location = worksite_options(location or "", description)
     options = [part.strip() for part in _REGION_OPTIONS.split(location or "") if part.strip()]
-    proximity = [_california_proximity(part, radius_miles) for part in options]
-    if "within_radius" in proximity:
-        return "within_radius"
+    proximity = []
+    if markets:
+        for part in options:
+            if (not _REMOTE.search(part) or _NO_REMOTE.search(part)) and set(markets) & market_membership(part):
+                return "target_market"
+    else:
+        proximity = [_california_proximity(part, radius_miles) for part in options]
+        if "within_radius" in proximity:
+            return "within_radius"
     if any(_EXCLUDES_CALIFORNIA.search(value) for value in (location or "", description)):
         return "outside"
 

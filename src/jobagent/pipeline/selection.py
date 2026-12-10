@@ -1,16 +1,16 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 import sqlite3
 
-from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, check_schema, connect_db
-from jobagent.pipeline.descriptions import exceeds_experience_limit
+from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db
 from jobagent.pipeline.filters import (
-    Effort, FilterPolicy, application_effort, experience_ceiling, load_filter_policy, posting_expired,
-    posting_timestamp, schedule_timezone,
+    Effort, FilterPolicy, application_effort, evaluate_job, load_filter_policy,
+    posting_timestamp,
 )
-from jobagent.pipeline.locations import classify_location
+from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.titles import words
 
 
@@ -67,6 +67,7 @@ class Pick:
     reason: str
     evidence: tuple[str, ...]
     source: str = ""
+    pay_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ def selection_pool(
     tracks = {track.name for track in policy.tracks}
     release = {
         row["id"] for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True))
-        if _unpostable(row, policy.maximum_required_years, now)
+        if row["discord_message_id"] is None and not _passes_filters(row, policy, posting_cutoff)
     }
     occupied = {
         row["rank"] for row in connection.execute(
@@ -142,12 +143,7 @@ def selection_pool(
         )
         below_alignment = below_fit = below_both = 0
         for row in candidates:
-            if row["track"] not in tracks or posting_expired(row["posted_at"], row["first_seen_at"], posting_cutoff, policy.timezone):
-                continue
-            location_status = classify_location(row["location"], row["raw_text"], policy.radius_miles)
-            if location_status not in {"within_radius", "us_remote"}:
-                continue
-            if exceeds_experience_limit(row["raw_text"], policy.maximum_required_years, row["years_required"]):
+            if row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
                 continue
             low_work, low_fit = row["work_alignment"] < rules.alignment, row["fit"] < rules.fit
             if low_work and low_fit:
@@ -163,9 +159,10 @@ def selection_pool(
     return available, qualified, shortfall, release
 
 
-def _unpostable(row: sqlite3.Row, ceiling: float, now: datetime) -> bool:
-    closed = row["expires_at"] is not None and row["expires_at"] <= now.timestamp()
-    return row["discord_message_id"] is None and (closed or exceeds_experience_limit(row["raw_text"], ceiling, row["years_required"]))
+def _passes_filters(row: sqlite3.Row, policy: FilterPolicy, cutoff: datetime) -> bool:
+    posting = Job(**{f.name: row[f.name] for f in fields(Job)})
+    stored = StoredJob(row["id"], posting, row["first_seen_at"], False)
+    return evaluate_job(stored, policy, cutoff=cutoff, scored_years=row["years_required"]).eligible
 
 
 def select_daily(
@@ -198,7 +195,7 @@ def select_daily(
                     (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
                 )
 
-        picks = tuple(_as_pick(row) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False)))
+        picks = tuple(_as_pick(row, policy) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False)))
     return DailySelection(pick_date, picks, shortfall)
 
 
@@ -208,15 +205,15 @@ def read_daily_picks(
     *,
     now: datetime | None = None,
 ) -> tuple[DailySelection, dict[int, str]]:
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    ceiling = experience_ceiling(config)
+    policy = load_filter_policy(config_path)
     current = now if now is not None else datetime.now(UTC)
-    pick_date = current.astimezone(schedule_timezone(config)).date().isoformat()
+    pick_date = policy.pick_date(current)
+    cutoff = current - timedelta(days=policy.max_age_days)
     with connect_db(db_path, read_only=True) as connection:
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
-        picks = tuple(_as_pick(row) for row in rows if not _unpostable(row, ceiling, current))
+        picks = tuple(_as_pick(row, policy) for row in rows if row["discord_message_id"] is not None or _passes_filters(row, policy, cutoff))
         messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
     return DailySelection(pick_date, picks), messages
 
@@ -242,9 +239,11 @@ def posting_recency(posted_at: str | None, first_seen_at: str) -> float:
     return posted.timestamp() if posted else float("-inf")
 
 
-def _as_pick(row: sqlite3.Row) -> Pick:
+def _as_pick(row: sqlite3.Row, policy: FilterPolicy) -> Pick:
     ats, effort = application_effort(row["url"], row["ats"] or row["source"])
+    pay_label = assess_salary(row["salary_bands"], row["raw_text"], policy.minimum_annual_base_usd,
+                              policy.markets, row["location"] or "")[1] if policy.minimum_annual_base_usd else None
     return Pick(
         row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], row["work_mode"],
-        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])), row["source"],
+        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])), row["source"], pay_label,
     )

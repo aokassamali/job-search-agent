@@ -1,0 +1,201 @@
+"""Normalize disclosed base pay to annual USD and screen it without asking the model."""
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+from math import isfinite
+import re
+
+from jobagent.pipeline.locations import classify_location
+from jobagent.pipeline.markets import market_membership, state_only, worksite_options
+
+
+@dataclass(frozen=True)
+class Band:
+    low: float | None
+    high: float | None
+    region: str = ""
+    hourly: bool = False
+
+
+_FACTORS = {"annual": 1, "annually": 1, "year": 1, "yearly": 1, "annum": 1, "yr": 1,
+            "month": 12, "monthly": 12, "week": 52, "weekly": 52, "fortnightly": 26,
+            "biweekly": 26, "bi weekly": 26, "hour": 2080, "hourly": 2080, "hr": 2080}
+_CASH = re.compile(r"\b(?:ote|on[ -]target earnings|total (?:cash )?compensation|bonus|equity|commission|stipend|budget|revenue|grant|funding|valuation)\b", re.I)
+_PAY = re.compile(r"\b(?:salary|wages?|base (?:pay|compensation|range)|pay (?:range|rate)|hourly (?:pay|rate)|annual(?:ly)?|per year|per hour)\b", re.I)
+_FOREIGN = re.compile(r"(?:\b(?:CAD|AUD|NZD|SGD|HKD|MXN|EUR|GBP|INR|Canadian|Australian)\b|(?:CA|AU|NZ|HK|C|A)\$|[€£₹])", re.I)
+_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*[kK]?"
+_MONEY = re.compile(rf"(?<![\w.])(?:US\s*\$|USD\s*\$?|\$)\s*(?P<low>{_NUMBER})"
+                    rf"(?:\s*(?:[-–—]|\bto\b)\s*(?:US\s*\$|USD\s*\$?|\$)?\s*(?P<high>{_NUMBER}))?", re.I)
+_PERIOD = re.compile(r"\b(hourly|monthly|weekly|annually|annual|yearly|fortnightly)\b|"
+                     r"(?:/|\bper\s+|\ban?\s+)\s*(hours?|hr|years?|yr|annum|months?|weeks?)\b", re.I)
+
+
+def annual_band(low, high, currency, interval, region="", *, work_schedule="") -> Band | None:
+    if str(currency).upper() != "USD":
+        return None
+    period = re.sub(r"^(?:per[ -]?|1\s+)", "", str(interval).casefold()).replace("-", " ").strip()
+    period = re.sub(r" (?:salary|wage)$", "", period)
+    factor = _FACTORS.get(period)
+    if factor is None:
+        return None
+    hourly = factor == 2080
+    hours = hours_per_week(work_schedule) if hourly else None
+    if hourly and hours is None and re.search(r"\bpart[ -]?time\b", work_schedule, re.I):
+        return None
+    endpoints = []
+    for i, value in enumerate((low, high)):
+        if hourly and hours is not None:
+            factor = 52 * hours[i]
+        if value is None:
+            endpoints.append(None)
+        elif type(value) in (int, float) and isfinite(value) and value > 0:
+            endpoints.append(round(value * factor, 2))
+        else:
+            return None
+    low, high = endpoints
+    if (low is None and high is None) or (low is not None and high is not None and low > high):
+        return None
+    return Band(low, high, region.strip() if isinstance(region, str) else "", hourly)
+
+
+def hours_per_week(text: str) -> tuple[int, int] | None:
+    match = re.search(r"\b(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:hours?|hrs?)\s*(?:/|per|a)\s*(?:wk|week)\b", text, re.I)
+    if match:
+        low, high = int(match[1]), int(match[2] or match[1])
+        if 0 < low <= high <= 80:
+            return low, high
+    return None
+
+
+def _region(label: str) -> str:
+    value = re.sub(r"\b(?:annual|base|salary|pay|band|range|wage|notice|tier|for|the|in)\b", " ", label, flags=re.I)
+    return " ".join(value.strip(" :,-–—").split())
+
+
+def _number(s: str) -> float:
+    s = s.strip().replace(",", "").lower()
+    return float(s[:-1]) * 1000 if s.endswith("k") else float(s)
+
+
+@lru_cache(maxsize=256)
+def text_bands(description: str, work_schedule: str = "") -> tuple[Band, ...]:
+    if "$" not in description and "USD" not in description.upper():
+        return ()
+    result = []
+    previous = ""
+    for line in description.splitlines():
+        line = " ".join(line.split())
+        if not line:
+            continue
+        amounts = list(_MONEY.finditer(line))
+        for i, m in enumerate(amounts):
+            # Use the local clause so other benefits or equity cannot inflate base pay.
+            before = amounts[i-1].end() if i else 0
+            after = amounts[i+1].start() if i+1 < len(amounts) else len(line)
+            prefix = re.split(r"[;.!?]|\b(?:plus|and|with)\b", line[before:m.start()], flags=re.I)[-1][-150:]
+            suffix = re.split(r"[;.!?]|\b(?:plus|and|with)\b", line[m.end():after], flags=re.I)[0][:90]
+            if _FOREIGN.search(prefix[-16:] + m.group() + suffix[:14]):
+                continue
+            evidence = prefix + " " + suffix
+            region = _region(prefix)
+            scoped = bool(region and market_membership(region))
+            if i == 0 and (not prefix.strip() or scoped) and not _PAY.search(evidence):
+                evidence = previous[-120:] + " " + evidence
+            if _CASH.search(evidence) and not re.search(r"\bbase (?:pay|salary|range|compensation)\b", prefix, re.I):
+                continue
+            low = _number(m["low"])
+            high = _number(m["high"]) if m["high"] else None
+            if high and m["high"].strip().lower().endswith("k") and low < 1000 and "k" not in m["low"].lower():
+                low *= 1000
+            period_match = _PERIOD.search(suffix) or _PERIOD.search(prefix) or _PERIOD.search(evidence)
+            if period_match:
+                period = (period_match[1] or period_match[2]).casefold().removesuffix("s")
+            elif low >= 1000 and (_PAY.search(evidence) or (high and (not prefix.strip() or scoped))):
+                period = "year"
+            else:
+                continue
+            if not _PAY.search(evidence) and not high and not period_match:
+                continue
+            if high is None:
+                if re.search(r"\b(?:up to|maximum(?: of)?|at most)\s*[:=]?\s*$", prefix, re.I):
+                    low, high = None, low
+                elif not re.search(r"\b(?:starting (?:at|from)|from|minimum(?: of)?|at least)\s*[:=]?\s*$", prefix, re.I) and not suffix.lstrip().startswith("+"):
+                    high = low
+            band = annual_band(low, high, "USD", period, region if scoped else "",
+                               work_schedule=work_schedule or description)
+            if band:
+                result.append(band)
+        previous = line
+    return tuple(dict.fromkeys(result))
+
+
+def encode_bands(bands) -> str | None:
+    rows = [[b.low, b.high, b.region, b.hourly] for b in bands if b]
+    return json.dumps(rows, separators=(",", ":")) if rows else None
+
+
+def assess_salary(encoded: str | None, description: str, floor: float, markets: tuple[str, ...],
+                  location: str = "") -> tuple[str, str]:
+    bands = [Band(*row) for row in json.loads(encoded)] if encoded else list(text_bands(description))
+    uncovered = False
+    if markets and any(b.region for b in bands):
+        location = worksite_options(location, description)
+        target = set(markets)
+        sites = set()
+        parts = re.split(r";|\||/|\n|\s+or\s+", location, flags=re.I)
+        for part in parts:
+            status = classify_location(part, description, markets=markets)
+            if status == "target_market":
+                sites.add(market_membership(part))
+            elif status == "us_remote":
+                sites.add(frozenset({"sf_bay", "CA"}))
+        if not sites and classify_location(location, description, markets=markets) == "us_remote":
+            sites.add(frozenset({"sf_bay", "CA"}))
+        covered = set()
+        applicable = []
+        for b in bands:
+            region = _region(b.region)
+            scope = market_membership(region)
+            state = state_only(region)
+            matched = {site for site in sites if target & scope & site or state in site}
+            if not scope or matched:
+                applicable.append(b)
+                covered.update(matched if scope else sites)
+        bands = applicable
+        uncovered = bool(sites - covered)
+    if not bands:
+        return "eligible", "Base pay undisclosed or unverified"
+
+    def state(b: Band) -> str:
+        if b.low is not None and b.low >= floor:
+            return "meets"
+        if b.high is not None and b.high < floor:
+            return "below"
+        if b.high is not None:
+            return "overlap"
+        return "unknown"
+
+    ordering = {"meets": 3, "overlap": 2, "unknown": 1, "below": 0}
+    best = max(bands, key=lambda b: (ordering[state(b)], b.high or b.low or 0))
+    verdict = state(best)
+    if best.low is None:
+        amounts = f"up to ${best.high:,.0f}"
+    elif best.high is None:
+        amounts = f"from ${best.low:,.0f}"
+    elif best.high == best.low:
+        amounts = f"${best.low:,.0f}"
+    else:
+        amounts = f"${best.low:,.0f}–${best.high:,.0f}"
+    note = " · range crosses your floor" if verdict == "overlap" and best.low is not None else ""
+    if verdict == "overlap" and best.low is None:
+        note = " · upper bound reaches your floor"
+    if verdict == "unknown":
+        note = " · floor unverified"
+    annual = "annualized hourly base" if best.hourly else "annual base"
+    region = f" ({best.region})" if _region(best.region) else ""
+    label = f"{amounts} USD {annual}{region}{note}"
+    if verdict == "below":
+        if uncovered:
+            return "eligible", f"Base pay undisclosed for another eligible location · {label}"
+        return "salary_below_floor", label
+    return "eligible", label

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 
 
-USER_AGENT = "jobagent/0.0.11 (public career search)"
+USER_AGENT = "jobagent/0.0.12 (public career search)"
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,8 @@ class RawPosting:
     description: str
     locations: tuple[str, ...] = ()
     published_at: str = ""
+    salary_bands: str | None = None
+    employment_type: str = ""
 
 
 class BoardFetchError(RuntimeError):
@@ -82,6 +84,15 @@ def posting_objects(payload: object, *, wrapper: str | None = None) -> list[dict
 
 def text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def remote_locations(locations, country="") -> tuple[str, ...]:
+    country = {"us": "United States", "usa": "United States", "ca": "Canada", "gb": "United Kingdom"}.get(
+        text(country).casefold(), text(country))
+    labels = [text(v) for v in locations if text(v)]
+    if not labels or all(v.casefold() in {"remote", "remote only", "worldwide"} for v in labels):
+        return (f"Remote, {country}" if country else "Remote",)
+    return tuple(v if re.search(r"\bremote\b", v, re.I) else f"Remote, {v}" for v in labels)
 
 
 class _DescriptionParser(HTMLParser):
