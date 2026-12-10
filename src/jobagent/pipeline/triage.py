@@ -115,8 +115,10 @@ def triage_database(
     rescore: bool = False,
 ) -> TriageRun:
     policy = load_filter_policy(config_path)
+    now = datetime.now(UTC)
+    pick_date = policy.pick_date(now)
     candidates = [
-        candidate for candidate in filter_database(db_path, policy, include_scored=rescore)
+        candidate for candidate in filter_database(db_path, policy, now=now, include_scored=rescore)
         if candidate.eligible
     ]
     candidates = candidates[:limit]
@@ -153,7 +155,9 @@ def triage_database(
                     if score is None:
                         failed.append((job.id, attempts[-1]["error"]))
                     else:
-                        scored += save_job_score(db_path, job.id, model.model, score, refresh_unshown=rescore)
+                        scored += save_job_score(
+                            db_path, job.id, model.model, score, refresh_unshown=rescore, pick_date=pick_date,
+                        )
     return TriageRun(len(candidates), scored, tuple(sorted(failed)))
 
 

@@ -6,7 +6,7 @@ import json
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
+from jobagent.db import SCORE_REVISION, connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import select_daily
 
@@ -43,8 +43,8 @@ def _score(database, job_id, model, track, fit, date, *, alignment=4):
     })
     with connect_db(database) as connection:
         connection.execute(
-            "UPDATE job_scores SET scored_at = ? WHERE job_id = ? AND model = ?",
-            (date.isoformat(), job_id, model),
+            "UPDATE job_scores SET scored_at = ? WHERE job_id = ? AND model = ? AND score_revision = ?",
+            (date.isoformat(), job_id, model, SCORE_REVISION),
         )
 
 
@@ -127,22 +127,40 @@ def test_select_uses_latest_score_instead_of_old_fit(database, sample_data, add_
     assert result.picks == ()
 
 
-def test_v2_scores_wait_for_retriage_before_entering_the_shortlist(database, sample_data, add_score):
+@pytest.mark.parametrize("version", [2, 3])
+def test_upgrade_only_reopens_picks_from_today_with_an_old_score(database, sample_data, add_score, version):
     shown = add_score("Data Analyst Already Shown", fit=5)
     pending = add_score("Data Analyst Still Pending", fit=5)
+    today = add_score("Data Analyst Picked Today", fit=4)
     config = sample_data.parent / "config.yaml"
     with connect_db(database) as connection:
-        connection.execute("INSERT INTO picks VALUES (?, '2026-12-08', 'da', 1, '100')", (shown,))
+        connection.execute("INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id) VALUES (?, '2026-12-08', 'da', 1, '100')", (shown,))
+        connection.execute("INSERT INTO picks (job_id, pick_date, track, rank) VALUES (?, '2026-12-09', 'da', 1)", (today,))
         connection.execute("INSERT INTO feedback (job_id, action) VALUES (?, 'later')", (shown,))
-        connection.execute("ALTER TABLE job_scores DROP COLUMN score_revision")
-        connection.execute("PRAGMA user_version = 2")
+        connection.execute("UPDATE job_scores SET score_revision = 0 WHERE job_id != ?", (today,))
+        columns = "job_id, model, track, fit, work_alignment, years_required, work_mode, reason, evidence, flags, scored_at"
+        if version == 3:
+            columns += ", score_revision"
+        connection.execute(f"CREATE TABLE v_scores AS SELECT {columns} FROM job_scores")
+        connection.execute("DROP TABLE job_scores")
+        connection.execute("ALTER TABLE v_scores RENAME TO job_scores")
+        connection.execute("CREATE UNIQUE INDEX old_model_key ON job_scores (job_id, model)")
+        connection.execute("CREATE TABLE v_picks AS SELECT job_id, pick_date, track, rank, discord_message_id FROM picks")
+        connection.execute("DROP TABLE picks")
+        connection.execute("ALTER TABLE v_picks RENAME TO picks")
+        connection.execute("CREATE UNIQUE INDEX old_rank_key ON picks (pick_date, rank)")
+        connection.execute(f"PRAGMA user_version = {version}")
 
     assert main(["--data-dir", str(database.parent), "status"]) == 0
-    assert select_daily(database, config, set(), now=NOW).picks == ()
-    assert [job.id for job in read_stored_jobs(database) if not job.already_seen] == [pending]
+    selection = select_daily(database, config, set(), now=NOW)
+    assert selection.date == "2026-12-09"
+    kept = [today] if version == 3 else []
+    assert [pick.job_id for pick in selection.picks] == kept
+    queue = [job.id for job in read_stored_jobs(database, pick_date=selection.date) if not job.already_seen]
+    assert queue == ([pending] if version == 3 else [pending, today])
     _score(database, pending, "fixture-model", "da", 4, NOW)
     picks = select_daily(database, config, set(), now=NOW).picks
-    assert [(pick.job_id, pick.fit) for pick in picks] == [(pending, 4)]
+    assert [pick.job_id for pick in picks] == [*kept, pending]
     with connect_db(database, read_only=True) as connection:
         assert connection.execute("SELECT discord_message_id FROM picks WHERE job_id = ?", (shown,)).fetchone() == ("100",)
         assert connection.execute("SELECT action FROM feedback WHERE job_id = ?", (shown,)).fetchone() == ("later",)

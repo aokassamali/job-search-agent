@@ -5,6 +5,7 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jobagent.db import StoredJob, read_stored_jobs
 from jobagent.pipeline.descriptions import matches_duties, normalized_duties
@@ -38,6 +39,10 @@ class FilterPolicy:
     max_age_days: int
     tracks: tuple[TrackRule, ...]
     radius_miles: float = 50
+    timezone: ZoneInfo = ZoneInfo("America/Los_Angeles")
+
+    def pick_date(self, now: datetime) -> str:
+        return now.astimezone(self.timezone).date().isoformat()
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,14 @@ def load_filter_policy(path: Path) -> FilterPolicy:
         if not isinstance(terms, list) or any(not isinstance(term, str) or not words(term) for term in terms):
             raise ValueError(f"Track {name} description_terms must be a list of nonempty strings")
         rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms)), rubric, tuple(dict.fromkeys(map(words, terms)))))
-    return FilterPolicy(age, tuple(rules), radius)
+    return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config))
+
+
+def schedule_timezone(config: dict) -> ZoneInfo:
+    try:
+        return ZoneInfo(config.get("schedule", {}).get("timezone", "America/Los_Angeles"))
+    except (ValueError, TypeError, AttributeError, ZoneInfoNotFoundError) as error:
+        raise ValueError("Set schedule.timezone to a valid timezone.") from error
 
 
 def filter_database(
@@ -103,10 +115,11 @@ def filter_database(
     now: datetime | None = None,
     include_scored: bool = False,
 ) -> list[EligibilityDecision]:
-    cutoff = (now if now is not None else datetime.now(UTC)) - timedelta(days=policy.max_age_days)
+    current = now if now is not None else datetime.now(UTC)
+    cutoff = current - timedelta(days=policy.max_age_days)
     return [
         evaluate_job(job, policy, cutoff=cutoff)
-        for job in read_stored_jobs(path, include_scored=include_scored)
+        for job in read_stored_jobs(path, include_scored=include_scored, pick_date=policy.pick_date(current))
     ]
 
 

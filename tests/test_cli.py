@@ -1,6 +1,7 @@
 import pytest
 
 from jobagent.cli import main
+from jobagent.db import SCHEMA_VERSION
 
 
 def test_help_lists_the_planned_pipeline(capsys):
@@ -22,7 +23,7 @@ def test_init_and_status(tmp_path, capsys):
 
     output = capsys.readouterr().out
     assert (runtime_dir / "agent.db").is_file()
-    assert "Database schema v3" in output
+    assert f"Database schema v{SCHEMA_VERSION}" in output
     assert " ".join(output.split()).endswith("jobs 0 job_scores 0 picks 0 feedback 0 runs 0")
 
 

@@ -20,7 +20,7 @@ uv run --locked jobagent filter
 
 `filter` reads the database and prints eligible jobs and rejection counts. Use `filter --json` to inspect each posting's decision or `filter --config PATH` to use a custom policy.
 
-- The 30-day window uses the publication date when available and the first-seen time otherwise. Jobs with a current score, a saved pick, or feedback are excluded from the usual triage pass.
+- The 30-day window uses the publication date when available and the first-seen time otherwise. Triage skips jobs with a current score or feedback, along with picks from earlier days.
 - Title queries, deny lists, and job duties determine which tracks reach triage. Two configured duty signals can identify a track under an adjacent or generic title. Overlapping matches remain one posting with multiple possible tracks.
 - The location check accepts US-remote options or a listed place within 50 straight-line miles of the Fremont 94539 reference point. A posting needs a qualifying location before it reaches the model.
 - Greenhouse, Lever, and Ashby are low effort. Workday is high effort. Other application systems receive an unknown label.
@@ -51,7 +51,7 @@ uv run --locked jobagent status
 
 Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh previously scored roles that are still eligible and unshown, for example after updating your resume. Each replacement requires a valid new score. Triage assesses work alignment from duties and goals, then compares core requirements with the resume. Additional checks for proposed strong matches compare each requirement with the cited resume text and review the match in the context of the role's duties. Partial or missing evidence for a core requirement caps fit at 3. A clearly required doctorate without a documented doctorate caps fit at 2. The shortlist links a requirement to the resume evidence cited for it. The raw structured assessments and retry errors are written to `data/traces/`.
 
-On upgrade, the agent migrates the local database to schema 3. The next triage pass reevaluates eligible unshown postings with older scores. Previously saved picks keep their scores, ranks, feedback, and Discord message IDs.
+The agent upgrades existing databases automatically. After a scoring change, run `jobagent triage` and then `jobagent select`. Triage revisits eligible jobs scored under the old rules, including today's saved picks that have no feedback. Selection fills today's ranks from current scores. The database keeps earlier scores, past picks, feedback, and Discord message links.
 
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 
@@ -63,7 +63,7 @@ Stop `llama-server` with Ctrl+C when triage finishes to release the model's memo
 uv run --locked jobagent select
 ```
 
-`select` saves up to three picks overall. The default floors are work alignment 3 and resume fit 4. Sort by the average of those two scores, then higher resume fit, lower application effort, fresher postings, and target companies. Saved ranks hold for the day, and the agent skips past picks and jobs with feedback. Unshown scores are eligible for 14 days from scoring.
+`select` saves up to three picks overall. The default floors are work alignment 3 and resume fit 4. The agent sorts by the average of those two scores, then higher resume fit, lower application effort, fresher postings, and target companies. Rerunning selection under the same scoring rules preserves today's ranks. Unshown scores are eligible for 14 days from scoring.
 
 Use `select --json` to read the ordered picks. The list is empty when no posting clears both floors.
 

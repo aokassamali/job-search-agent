@@ -1,11 +1,12 @@
 from dataclasses import replace
+from datetime import date, timedelta
 import json
 
 import httpx
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import connect_db, database_counts, save_jobs
+from jobagent.db import SCORE_REVISION, connect_db, database_counts, save_discord_feedback, save_jobs
 from jobagent.pipeline.normalize import Job
 from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
 
@@ -71,6 +72,14 @@ def _args(database, sample_data):
     ]
 
 
+def _select(database, sample_data, capsys):
+    assert main([
+        "--data-dir", str(database.parent), "select", "--config", str(sample_data.parent / "config.yaml"),
+        "--boards", str(sample_data / "companies.yaml"), "--json",
+    ]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
 def test_twenty_fixture_postings_save_valid_scores(database, postings, sample_data, monkeypatch, capsys):
     posting = Job(**postings[0])
     assert save_jobs(database, [
@@ -89,6 +98,74 @@ def test_twenty_fixture_postings_save_valid_scores(database, postings, sample_da
     assert main(_args(database, sample_data)) == 0
     assert "queued 0" in capsys.readouterr().out
     assert len(requests) == 80
+
+
+def test_normal_triage_and_select_refresh_a_full_saved_shortlist(database, postings, sample_data, monkeypatch, capsys):
+    posting = Job(**postings[0])
+    doctorate = f"{posting.raw_text}\nQualifications\nA PhD in behavioral economics."
+    for index, text in enumerate([posting.raw_text, doctorate, doctorate, posting.raw_text, posting.raw_text], 1):
+        save_jobs(database, [replace(posting, raw_text=text, url=f"https://example.com/{index}", dedupe_key=str(index))])
+    today = _select(database, sample_data, capsys)["date"]
+    yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+    with connect_db(database) as connection:
+        connection.execute("""
+            INSERT INTO job_scores (job_id, model, track, work_alignment, fit, reason, evidence)
+            SELECT id, 'fixture-local', 'mle', 5, 4, 'Direct experience. Old evidence.', '[]' FROM jobs WHERE id != 4
+        """)
+        connection.executemany("""
+            INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id) VALUES (?, ?, 'mle', ?, ?)
+        """, [(1, today, 3, "101"), (2, today, 1, None), (3, today, 2, None), (5, yesterday, 1, "105")])
+
+    assert _select(database, sample_data, capsys)["picks"] == []
+    _mock_local_model(monkeypatch)
+    assert main(_args(database, sample_data)) == 0
+    assert "queued 4, saved 4 scores, failed 0" in capsys.readouterr().out
+    picks = _select(database, sample_data, capsys)["picks"]
+    assert [pick["rank"] for pick in picks] == [1, 2]
+    assert {pick["job_id"] for pick in picks} == {1, 4}
+    assert all(pick["track"] == "da" and pick["fit"] == 4 and "Old evidence" not in pick["reason"] for pick in picks)
+
+    with connect_db(database, read_only=True) as connection:
+        assert connection.execute(
+            "SELECT job_id, fit FROM job_scores WHERE score_revision = ? ORDER BY job_id", (SCORE_REVISION,),
+        ).fetchall() == [(1, 4), (2, 2), (3, 2), (4, 4)]
+        assert connection.execute("SELECT count(*) FROM job_scores WHERE score_revision = 0").fetchone() == (4,)
+        assert connection.execute(
+            "SELECT job_id, discord_message_id FROM picks WHERE discord_message_id IS NOT NULL ORDER BY job_id"
+        ).fetchall() == [(1, "101"), (5, "105")]
+    assert main(_args(database, sample_data)) == 0
+    assert "queued 0" in capsys.readouterr().out
+    assert _select(database, sample_data, capsys)["picks"] == picks
+
+
+def test_feedback_while_upgrading_a_saved_pick_preserves_the_action(database, postings, sample_data, monkeypatch, capsys):
+    save_jobs(database, [Job(**postings[0])])
+    today = _select(database, sample_data, capsys)["date"]
+    with connect_db(database) as connection:
+        connection.execute("""
+            INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id) VALUES (1, ?, 'da', 1, '101')
+        """, (today,))
+        connection.execute("""
+            INSERT INTO job_scores (job_id, model, track, work_alignment, fit, reason, evidence)
+            VALUES (1, 'fixture-local', 'da', 5, 4, 'Old evidence.', '[]')
+        """)
+
+    def answer(stage, schema, _):
+        if stage == "work":
+            assert save_discord_feedback(
+                database, message_id="101", interaction_id="202", action="later",
+            ) == ("later", True)
+        return _answer(stage, schema)
+
+    _mock_local_model(monkeypatch, answer)
+    assert main(_args(database, sample_data)) == 0
+    assert "queued 1, saved 0 scores, failed 0" in capsys.readouterr().out
+    assert main(_args(database, sample_data)) == 0
+    assert "queued 0" in capsys.readouterr().out
+    assert _select(database, sample_data, capsys)["picks"] == []
+    with connect_db(database, read_only=True) as connection:
+        assert connection.execute("SELECT score_revision, reason FROM job_scores").fetchall() == [(0, "Old evidence.")]
+        assert connection.execute("SELECT job_id, action FROM feedback").fetchall() == [(1, "later")]
 
 
 def test_qualification_review_reads_the_complete_profile_and_posting(database, postings, sample_data, monkeypatch):

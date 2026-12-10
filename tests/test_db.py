@@ -4,7 +4,10 @@ import sqlite3
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import DatabaseSchemaError, connect_db, database_counts, initialize_db, read_stored_jobs, save_job_score
+from jobagent.db import (
+    SCHEMA_VERSION, SCORE_REVISION, DatabaseSchemaError, connect_db, database_counts,
+    initialize_db, read_stored_jobs, save_job_score,
+)
 
 
 def _insert_job(connection, posting):
@@ -35,7 +38,7 @@ def test_initialization_preserves_existing_state(database, postings):
         "runs": 0,
     }
     with connect_db(database, read_only=True) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
 
 
 def test_concurrent_initializations_create_one_schema(tmp_path):
@@ -48,14 +51,15 @@ def test_concurrent_initializations_create_one_schema(tmp_path):
 
 def test_initialization_rejects_a_newer_schema(tmp_path):
     path = tmp_path / "newer.db"
+    newer = SCHEMA_VERSION + 1
     with connect_db(path) as connection:
-        connection.execute("PRAGMA user_version = 4")
+        connection.execute(f"PRAGMA user_version = {newer}")
 
-    with pytest.raises(DatabaseSchemaError, match="found 4"):
+    with pytest.raises(DatabaseSchemaError, match=f"found {newer}"):
         initialize_db(path)
 
     with connect_db(path, read_only=True) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (newer,)
 
 
 def test_initialization_rolls_back_if_schema_creation_fails(tmp_path):
@@ -156,8 +160,9 @@ def test_cli_migrates_legacy_scores_picks_and_feedback(database, postings):
     })
     with connect_db(database, read_only=True) as connection:
         assert connection.execute(
-            "SELECT track, fit, work_alignment FROM job_scores WHERE job_id = ?", (unshown,),
-        ).fetchall() == [("biz", 4, 3)]
+            "SELECT score_revision, track, fit, work_alignment FROM job_scores WHERE job_id = ? ORDER BY score_revision",
+            (unshown,),
+        ).fetchall() == [(0, "da", 4, None), (SCORE_REVISION, "biz", 4, 3)]
 
 
 def test_feedback_requires_a_job_and_deduplicates_discord_retries(database, postings):

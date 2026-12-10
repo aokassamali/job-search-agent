@@ -42,4 +42,4 @@ Leave the bot command running while using the buttons. You can stop the model se
 
 Each pick has **Applied**, **Skip**, and **Later** buttons. Choose a reason after clicking Skip. If you choose **Other**, enter a note. The confirmation is only visible to you. `uv run --locked jobagent status` shows the feedback row count. Only the configured owner can record feedback in the configured channel.
 
-Stop the bot with Ctrl+C. Restart the same command to listen for feedback on earlier picks. The next milestone adds automatic scheduling and startup catch-up.
+Stop the bot with Ctrl+C. After a scoring update, rerun `triage` and `select`, then restart `post`. It updates existing cards for today's retained picks, marks superseded cards, and posts new picks. Feedback on an earlier card stays linked to its original job. The next milestone adds automatic scheduling and startup catch-up.

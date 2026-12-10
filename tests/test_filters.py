@@ -238,7 +238,7 @@ def test_existing_scores_picks_and_feedback_exclude_jobs_from_triage(database, p
             VALUES (1, 'fixture-model', 'da', 4, 3, 'Product experiments', '[]', 1)
             """,
         )
-        connection.execute("INSERT INTO picks VALUES (2, '2026-12-08', 'da', 1, '100')")
+        connection.execute("INSERT INTO picks (job_id, pick_date, track, rank) VALUES (2, '2026-12-08', 'da', 1)")
         connection.execute("INSERT INTO feedback (job_id, action) VALUES (3, 'skip')")
 
     decisions = filter_database(database, policy, now=NOW)

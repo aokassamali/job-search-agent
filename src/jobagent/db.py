@@ -8,8 +8,10 @@ import sqlite3
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SCORE_REVISION = 1
+# Only today's picks made with an older scorer can re-enter the shortlist.
+PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
 
 _SCORES_SCHEMA = """
     CREATE TABLE job_scores (
@@ -25,7 +27,7 @@ _SCORES_SCHEMA = """
         evidence TEXT NOT NULL CHECK (json_valid(evidence) AND json_type(evidence) = 'array'),
         flags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(flags) AND json_type(flags) = 'array'),
         scored_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-        PRIMARY KEY (job_id, model)
+        PRIMARY KEY (job_id, model, score_revision)
     ) STRICT
     """
 _PICKS_SCHEMA = """
@@ -35,7 +37,8 @@ _PICKS_SCHEMA = """
         track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle', 'biz')),
         rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3),
         discord_message_id TEXT UNIQUE,
-        PRIMARY KEY (pick_date, rank)
+        score_revision INTEGER NOT NULL DEFAULT 0 CHECK (score_revision >= 0),
+        PRIMARY KEY (pick_date, rank, score_revision)
     ) STRICT
     """
 
@@ -116,12 +119,8 @@ def initialize_db(path: Path) -> None:
         if version == 0:
             for statement in _SCHEMA:
                 connection.execute(statement)
-        elif version == 1:
-            _upgrade_ranked_picks(connection)
-        elif version == 2:
-            connection.execute("""
-                ALTER TABLE job_scores ADD COLUMN score_revision INTEGER NOT NULL DEFAULT 0 CHECK (score_revision >= 0)
-            """)
+        elif version in (1, 2, 3):
+            _upgrade_ranked_picks(connection, version)
         else:
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -130,30 +129,33 @@ def initialize_db(path: Path) -> None:
 def upgrade_db_if_needed(path: Path) -> None:
     with connect_db(path, read_only=True) as connection:
         version = _schema_version(connection)
-    if version in (1, 2):
+    if version in (1, 2, 3):
         initialize_db(path)
 
 
-def _upgrade_ranked_picks(connection: sqlite3.Connection) -> None:
-    connection.execute("ALTER TABLE job_scores RENAME TO job_scores_v1")
+def _upgrade_ranked_picks(connection: sqlite3.Connection, version: int) -> None:
+    columns = "job_id, model, track, fit, years_required, work_mode, reason, evidence, flags, scored_at"
+    if version >= 2:
+        columns += ", work_alignment"
+    if version >= 3:
+        columns += ", score_revision"
+    connection.execute("ALTER TABLE job_scores RENAME TO old_scores")
     connection.execute(_SCORES_SCHEMA)
-    connection.execute("""
-        INSERT INTO job_scores (
-            job_id, model, track, fit, years_required, work_mode, reason, evidence, flags, scored_at
-        )
-        SELECT job_id, model, track, fit, years_required, work_mode, reason, evidence, flags, scored_at
-        FROM job_scores_v1 ORDER BY rowid
-    """)
-    connection.execute("DROP TABLE job_scores_v1")
-    connection.execute("ALTER TABLE picks RENAME TO picks_v1")
+    connection.execute(f"INSERT INTO job_scores ({columns}) SELECT {columns} FROM old_scores ORDER BY rowid")
+    connection.execute("DROP TABLE old_scores")
+    rank = "ROW_NUMBER() OVER (PARTITION BY pick_date ORDER BY rank, job_id)" if version == 1 else "rank"
+    connection.execute("ALTER TABLE picks RENAME TO old_picks")
     connection.execute(_PICKS_SCHEMA)
-    connection.execute("""
-        INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id)
-        SELECT job_id, pick_date, track,
-               ROW_NUMBER() OVER (PARTITION BY pick_date ORDER BY rank, job_id), discord_message_id
-        FROM picks_v1
+    connection.execute(f"""
+        INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id, score_revision)
+        SELECT job_id, pick_date, track, {rank}, discord_message_id, COALESCE((
+            SELECT score_revision FROM job_scores
+            WHERE job_id = old_picks.job_id AND track = old_picks.track
+            ORDER BY julianday(scored_at) DESC, rowid DESC LIMIT 1
+        ), 0)
+        FROM old_picks
     """)
-    connection.execute("DROP TABLE picks_v1")
+    connection.execute("DROP TABLE old_picks")
 
 
 def database_counts(path: Path) -> dict[str, int]:
@@ -188,23 +190,23 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
         return inserted.rowcount
 
 
-def read_stored_jobs(path: Path, *, include_scored: bool = False) -> Iterator[StoredJob]:
+def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str | None = None) -> Iterator[StoredJob]:
     with connect_db(path, read_only=True) as connection:
         connection.execute("BEGIN")
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
-            """
+            f"""
             SELECT jobs.*,
-                   (? AND EXISTS(
-                       SELECT 1 FROM job_scores WHERE job_id = jobs.id AND score_revision = ?
+                   (:skip_scored AND EXISTS(
+                       SELECT 1 FROM job_scores WHERE job_id = jobs.id AND score_revision = :revision
                    ))
-                   OR EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id)
+                   OR EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
                    OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
             FROM jobs
             ORDER BY jobs.id
             """,
-            (not include_scored, SCORE_REVISION),
+            {"skip_scored": not include_scored, "revision": SCORE_REVISION, "pick_date": pick_date},
         )
         for row in rows:
             fields = dict(row)
@@ -221,19 +223,21 @@ def save_job_score(
     score: dict,
     *,
     refresh_unshown: bool = False,
+    pick_date: str | None = None,
 ) -> bool:
     with connect_db(path) as connection:
         cursor = connection.execute(
-            """
+            f"""
             INSERT INTO job_scores (
                 job_id, model, track, fit, work_alignment, years_required, work_mode, reason, evidence, flags, score_revision
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            WHERE NOT ? OR (
-                NOT EXISTS (SELECT 1 FROM picks WHERE job_id = ?)
-                AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = ?)
+            SELECT :job_id, :model, :track, :fit, :work_alignment, :years_required, :work_mode,
+                   :reason, :evidence, :flags, :revision
+            WHERE :allow_insert OR (
+                NOT EXISTS (SELECT 1 FROM picks WHERE job_id = :job_id AND {PICK_BLOCKS_RESELECTION})
+                AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = :job_id)
             )
-            ON CONFLICT (job_id, model) DO UPDATE SET
+            ON CONFLICT (job_id, model, score_revision) DO UPDATE SET
                 track = excluded.track,
                 fit = excluded.fit,
                 work_alignment = excluded.work_alignment,
@@ -242,19 +246,26 @@ def save_job_score(
                 reason = excluded.reason,
                 evidence = excluded.evidence,
                 flags = excluded.flags,
-                score_revision = excluded.score_revision,
                 scored_at = excluded.scored_at
-            WHERE (? OR job_scores.score_revision < excluded.score_revision)
-              AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = job_scores.job_id)
-              AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = job_scores.job_id)
+            WHERE :rescore
             """,
-            (
-                job_id, model, score["track"], score["fit"], score.get("work_alignment"), score["years_required"],
-                score["work_mode"], score["reason"], json.dumps(score["evidence"]),
-                json.dumps(score["flags"]), SCORE_REVISION, refresh_unshown, job_id, job_id, refresh_unshown,
-            ),
+            {
+                **score, "job_id": job_id, "model": model, "work_alignment": score.get("work_alignment"),
+                "evidence": json.dumps(score["evidence"]), "flags": json.dumps(score["flags"]),
+                "revision": SCORE_REVISION, "rescore": refresh_unshown, "pick_date": pick_date,
+                "allow_insert": pick_date is None and not refresh_unshown,
+            },
         )
         return cursor.rowcount == 1
+
+
+def superseded_pick_deliveries(path: Path, pick_date: str) -> list[tuple[int, str, str | None]]:
+    with connect_db(path, read_only=True) as connection:
+        check_schema(connection)
+        return connection.execute("""
+            SELECT job_id, jobs.url, discord_message_id FROM picks JOIN jobs ON jobs.id = picks.job_id
+            WHERE pick_date = ? AND score_revision < ?
+        """, (pick_date, SCORE_REVISION)).fetchall()
 
 
 def link_pick_message(path: Path, job_id: int, message_id: str) -> None:

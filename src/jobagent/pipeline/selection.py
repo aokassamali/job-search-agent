@@ -3,10 +3,9 @@ from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 import sqlite3
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from jobagent.db import SCORE_REVISION, check_schema, connect_db
-from jobagent.pipeline.filters import Effort, application_effort, load_filter_policy, posting_timestamp
+from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, check_schema, connect_db
+from jobagent.pipeline.filters import Effort, application_effort, load_filter_policy, posting_timestamp, schedule_timezone
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.titles import words
 
@@ -19,7 +18,7 @@ _SCORED_JOBS = """
                    PARTITION BY job_id ORDER BY julianday(scored_at) DESC, rowid DESC
                ) AS score_order
         FROM job_scores
-        WHERE work_alignment IS NOT NULL AND score_revision = ?
+        WHERE work_alignment IS NOT NULL AND score_revision = :revision
     )
     SELECT jobs.*, score.track, score.fit, score.work_alignment,
            score.work_mode, score.reason, score.evidence
@@ -35,10 +34,11 @@ _SAVED_PICKS = """
         SELECT candidate.rowid
         FROM job_scores AS candidate
         WHERE candidate.job_id = picks.job_id AND candidate.track = picks.track
+          AND candidate.score_revision = picks.score_revision
         ORDER BY julianday(candidate.scored_at) DESC, candidate.rowid DESC
         LIMIT 1
     )
-    WHERE picks.pick_date = ?
+    WHERE picks.pick_date = ? AND picks.score_revision = ?
       AND (? OR NOT EXISTS (
           SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id AND action IN ('skip', 'applied')
       ))
@@ -85,7 +85,7 @@ def select_daily(
     keep_days = _integer_setting(settings, "unshown_retention_days", 14, 1, 3650)
     max_picks = _integer_setting(settings, "max_daily_picks", 3, 1, 3)
     current = now if now is not None else datetime.now(UTC)
-    pick_date = _pick_date(config, current)
+    pick_date = policy.pick_date(current)
     cutoff = (current - timedelta(days=keep_days)).isoformat()
     target_names = {words(company) for company in target_companies}
     tracks = {track.name for track in policy.tracks}
@@ -95,19 +95,22 @@ def select_daily(
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         occupied = {
-            row["rank"] for row in connection.execute("SELECT rank FROM picks WHERE pick_date = ?", (pick_date,))
+            row["rank"] for row in connection.execute(
+                "SELECT rank FROM picks WHERE pick_date = ? AND score_revision = ?", (pick_date, SCORE_REVISION),
+            )
         }
         if len(occupied) < max_picks:
             remaining = max_picks - len(occupied)
             available = [rank for rank in range(1, max_picks + 1) if rank not in occupied][:remaining]
             candidates = connection.execute(
-                _SCORED_JOBS + """
-                WHERE score.track != 'other' AND score.fit >= ? AND score.work_alignment >= ?
-                  AND julianday(score.scored_at) >= julianday(?)
-                  AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id)
+                _SCORED_JOBS + f"""
+                WHERE score.track != 'other' AND score.fit >= :min_fit AND score.work_alignment >= :min_alignment
+                  AND julianday(score.scored_at) >= julianday(:cutoff)
+                  AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
                   AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
                 """,
-                (SCORE_REVISION, min_fit, min_alignment, cutoff),
+                {"revision": SCORE_REVISION, "min_fit": min_fit, "min_alignment": min_alignment,
+                 "cutoff": cutoff, "pick_date": pick_date},
             )
             for row in sorted(candidates, key=lambda item: _rank_key(item, target_names)):
                 if row["track"] not in tracks:
@@ -115,13 +118,18 @@ def select_daily(
                 location_status = classify_location(row["location"], row["raw_text"], policy.radius_miles)
                 if location_status in {"within_radius", "us_remote"}:
                     connection.execute(
-                        "INSERT INTO picks (job_id, pick_date, track, rank) VALUES (?, ?, ?, ?)",
-                        (row["id"], pick_date, row["track"], available.pop(0)),
+                        """
+                        INSERT INTO picks (job_id, pick_date, track, rank, score_revision) VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT (job_id) DO UPDATE SET
+                            track = excluded.track, rank = excluded.rank, score_revision = excluded.score_revision
+                        WHERE picks.pick_date = excluded.pick_date AND picks.score_revision < excluded.score_revision
+                        """,
+                        (row["id"], pick_date, row["track"], available.pop(0), SCORE_REVISION),
                     )
                     if not available:
                         break
 
-        picks = tuple(_as_pick(row) for row in connection.execute(_SAVED_PICKS, (pick_date, False)))
+        picks = tuple(_as_pick(row) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False)))
     return DailySelection(pick_date, picks)
 
 
@@ -132,22 +140,15 @@ def read_daily_picks(
     now: datetime | None = None,
 ) -> tuple[DailySelection, dict[int, str]]:
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    pick_date = _pick_date(config, now if now is not None else datetime.now(UTC))
+    current = now if now is not None else datetime.now(UTC)
+    pick_date = current.astimezone(schedule_timezone(config)).date().isoformat()
     with connect_db(db_path, read_only=True) as connection:
         check_schema(connection)
         connection.row_factory = sqlite3.Row
-        rows = connection.execute(_SAVED_PICKS, (pick_date, True)).fetchall()
+        rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
         picks = tuple(_as_pick(row) for row in rows)
         messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
     return DailySelection(pick_date, picks), messages
-
-
-def _pick_date(config: dict, current: datetime) -> str:
-    try:
-        zone = ZoneInfo(config.get("schedule", {}).get("timezone", "America/Los_Angeles"))
-    except (ValueError, TypeError, AttributeError, ZoneInfoNotFoundError) as error:
-        raise ValueError("Set schedule.timezone to a valid timezone.") from error
-    return current.astimezone(zone).date().isoformat()
 
 
 def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:

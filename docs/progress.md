@@ -76,3 +76,10 @@
 - Schema 3 keeps older scores as history and queues eligible, unshown roles for a fresh assessment before selection. Saved picks and feedback keep their links.
 - The end-to-end replay with Qwen3.5 4B scored all five cases successfully. The three flagged postings fell below the resume fit floor. Two fictional controls with documented pricing and associate-level finance work both reached the shortlist.
 - All 147 tests and the wheel build passed. The migration also passed on a copy of the baseline replay database. A larger review set should measure both inappropriate picks and credible matches that the scorer misses.
+
+### Refresh saved picks after a scoring change
+
+- Reproduced the stale shortlist with all three daily ranks occupied before upgrading. Under schema 3, triage queued zero jobs and selection returned the three legacy scores.
+- Schema 4 records which scoring rules produced each pick. Normal triage reopens eligible picks from today that have no feedback. Selection can fill their ranks with qualifying jobs. Prior scores, past picks, Discord message IDs, and feedback carry through the upgrade.
+- Replayed the three reported postings with Qwen3.5 4B Q6_K. All three received fresh scores, all fell below the resume fit floor, and a repeat triage queued zero. Two fictional controls, a pricing analyst and a strategic finance associate, then filled the first two ranks in the same database.
+- All 151 tests and the wheel build passed. The tests cover upgrading with a full shortlist, retaining a qualifying job under a new track, and feedback arriving during scoring. Simulated Discord delivery updated retained cards, marked superseded cards, and kept their buttons linked to the original jobs.

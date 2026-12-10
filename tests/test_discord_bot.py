@@ -52,10 +52,12 @@ class FakeMessage:
         self.author = SimpleNamespace(id=author)
         self.embeds = [embed]
         self.view = view
+        self.edits = 0
 
     async def edit(self, *, embed, allowed_mentions):
         assert allowed_mentions.to_dict() == {"parse": []}
         self.embeds = [embed]
+        self.edits += 1
 
 
 class FakeChannel:
@@ -69,6 +71,9 @@ class FakeChannel:
         assert limit == 100
         for message in reversed(self.posts[-limit:]):
             yield message
+
+    async def fetch_message(self, message_id):
+        return next(message for message in self.posts if message.id == message_id)
 
     async def send(self, *, embed, nonce, allowed_mentions, view=None):
         assert len(nonce) <= 25
@@ -179,6 +184,48 @@ def test_empty_day_posts_one_summary_on_reruns(database, sample_data):
         notice, = channel.posts
         assert notice.view is None
         assert notice.embeds[0].description == "No qualifying picks today."
+
+    asyncio.run(run())
+
+
+def test_upgrade_edits_existing_cards_and_keeps_feedback_links(database, sample_data, add_pick):
+    channel = FakeChannel()
+    config = sample_data.parent / "config.yaml"
+    retained = add_pick("da")
+    removed = add_pick("mle")
+
+    async def run():
+        assert await _deliver(database, sample_data, channel) == 2
+        original, superseded = channel.posts
+        with connect_db(database) as connection:
+            connection.execute("UPDATE picks SET score_revision = 0")
+            connection.execute("UPDATE job_scores SET score_revision = 0")
+            connection.execute("UPDATE picks SET discord_message_id = NULL WHERE job_id = ?", (removed,))
+        # The linked card falls outside recent history. The unlinked card can still be recovered there.
+        channel.posts.extend(FakeMessage(4000 + n, original.embeds[0], author=999) for n in range(99))
+        assert save_job_score(database, retained, "fixture-model", {
+            "track": "ds", "fit": 5, "work_alignment": 4, "years_required": None, "work_mode": "hybrid",
+            "reason": "Designed product experiments.", "evidence": ["Design controlled experiments"], "flags": [],
+        }, pick_date="2026-12-09")
+        assert [pick.job_id for pick in select_daily(database, config, set(), now=NOW).picks] == [retained]
+        replacement = add_pick("biz")
+
+        assert await _deliver(database, sample_data, channel) == 1
+        assert "#1 · Data Scientist" in original.embeds[0].description
+        assert "Work alignment 4/5 · Resume fit 5/5" in original.embeds[0].description
+        assert "Removed from today's shortlist" in superseded.embeds[0].description
+        new = channel.posts[-1]
+        assert "#2 · Business and Finance" in new.embeds[0].description
+        assert await _deliver(database, sample_data, channel) == 0
+        assert (original.edits, superseded.edits, new.edits) == (1, 1, 0)
+        assert len(channel.posts) == 102
+        assert read_daily_picks(database, config, now=NOW)[1] == {retained: str(original.id), replacement: str(new.id)}
+
+        click = FakeInteraction(210, superseded)
+        await _click(superseded.view, "Later", click)
+        assert click.reply == "Saved as Later."
+        with connect_db(database, read_only=True) as connection:
+            assert connection.execute("SELECT job_id, action FROM feedback").fetchall() == [(removed, "later")]
 
     asyncio.run(run())
 

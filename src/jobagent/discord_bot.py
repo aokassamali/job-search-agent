@@ -9,7 +9,7 @@ import sqlite3
 
 import discord
 
-from jobagent.db import link_pick_message, save_discord_feedback
+from jobagent.db import link_pick_message, save_discord_feedback, superseded_pick_deliveries
 from jobagent.pipeline.selection import DailySelection, Pick, read_daily_picks
 
 
@@ -25,6 +25,7 @@ _SKIP_REASONS = {
 }
 _ACTION_LABELS = {"applied": "Applied", "skip": "Skipped", "later": "Later"}
 _NO_MENTIONS = discord.AllowedMentions.none()
+_SUPERSEDED_NOTICE = "Removed from today's shortlist after the scoring rules changed."
 
 
 @dataclass(frozen=True)
@@ -105,13 +106,16 @@ async def deliver_daily(
 ) -> int:
     if channel.id != settings.channel_id:
         raise ValueError("Discord delivery requires the configured daily channel.")
-    pending = {
+    current = {
         f"Job Agent · {selection.date} · Job {pick.job_id}": pick
         for pick in selection.picks
-        if pick.job_id not in delivered
+    }
+    superseded = {
+        f"Job Agent · {selection.date} · Job {job_id}": (job_id, url, message_id)
+        for job_id, url, message_id in await asyncio.to_thread(superseded_pick_deliveries, db_path, selection.date)
     }
     summary_key = f"Job Agent · {selection.date} · Daily slots"
-    keys = {*pending, summary_key}
+    keys = {*current, *superseded, summary_key}
     recent = {}
     async for message in channel.history(limit=100):
         if message.author.id == bot_id and message.embeds:
@@ -120,17 +124,35 @@ async def deliver_daily(
                 recent.setdefault(marker, message)
 
     sent = 0
-    for marker, pick in pending.items():
-        message = recent.get(marker)
-        if message is None or message.embeds[0].url != pick.url:
+    for marker, pick in current.items():
+        linked = delivered.get(pick.job_id)
+        message = await _pick_message(channel, recent.get(marker), linked, marker, pick.url, bot_id)
+        embed = _pick_embed(pick, marker)
+        if message is None:
+            if linked is not None:
+                continue
             message = await channel.send(
-                embed=_pick_embed(pick, marker),
+                embed=embed,
                 view=PickActions(db_path, settings),
                 nonce=_nonce(channel.id, f"{marker} {pick.url}"),
                 allowed_mentions=_NO_MENTIONS,
             )
             sent += 1
-        await asyncio.to_thread(link_pick_message, db_path, pick.job_id, str(message.id))
+        elif message.embeds[0].description != embed.description or message.embeds[0].title != embed.title:
+            await message.edit(embed=embed, allowed_mentions=_NO_MENTIONS)
+        if linked is None:
+            await asyncio.to_thread(link_pick_message, db_path, pick.job_id, str(message.id))
+
+    for marker, (job_id, url, linked) in superseded.items():
+        message = await _pick_message(channel, recent.get(marker), linked, marker, url, bot_id)
+        if message is None:
+            continue
+        if message.embeds[0].description != _SUPERSEDED_NOTICE:
+            embed = message.embeds[0].copy()
+            embed.description = _SUPERSEDED_NOTICE
+            await message.edit(embed=embed, allowed_mentions=_NO_MENTIONS)
+        if linked is None:
+            await asyncio.to_thread(link_pick_message, db_path, job_id, str(message.id))
 
     count = len(selection.picks)
     summary_text = "No qualifying picks today." if count == 0 else f"Ranked picks today · {count}"
@@ -145,6 +167,22 @@ async def deliver_daily(
     elif not selection.picks:
         await channel.send(embed=summary, nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
     return sent
+
+
+async def _pick_message(
+    channel: discord.TextChannel, recent: discord.Message | None, linked: str | None,
+    marker: str, url: str, bot_id: int,
+) -> discord.Message | None:
+    message = recent
+    if linked is not None and (message is None or str(message.id) != linked):
+        try:
+            message = await channel.fetch_message(int(linked))
+        except discord.NotFound:
+            return None
+    if message is None or message.author.id != bot_id or not message.embeds:
+        return None
+    embed = message.embeds[0]
+    return message if embed.footer.text == marker and embed.url == url else None
 
 
 def _nonce(channel_id: int, marker: str) -> str:
