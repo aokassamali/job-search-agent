@@ -1,3 +1,3 @@
 # Business and finance
 
-Give 3 to viable strategic finance, business operations, and strategy and operations roles centered on budgeting, sales planning, reporting, operating forecasts, or finance partnership. Give 4 when substantial day-to-day work uses techniques the candidate actively seeks, such as experimentation or quantitative pricing and risk decisions. Reserve 5 for a close match to the preferred work in the candidate's goals. Give 1 or 2 when the work is mostly unrelated to those goals.
+Budgeting, sales planning, reporting, and finance partnership can be useful bridge work around 6/10. Recurring analysis that directly informs operating decisions can reach 7/10. Ownership of preferred quantitative work, such as pricing experiments or risk modeling, can earn 8–10 according to its depth and share of the job.

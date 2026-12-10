@@ -65,9 +65,19 @@ class Pick:
 
 
 @dataclass(frozen=True)
+class ScoreShortfall:
+    minimum_work_alignment: int
+    minimum_resume_fit: int
+    below_alignment_only: int
+    below_fit_only: int
+    below_both: int
+
+
+@dataclass(frozen=True)
 class DailySelection:
     date: str
     picks: tuple[Pick, ...]
+    shortfall: ScoreShortfall | None = None
 
 
 def select_daily(
@@ -80,8 +90,14 @@ def select_daily(
     policy = load_filter_policy(config_path)
     config = json.loads(config_path.read_text(encoding="utf-8"))
     settings = config["selection"]
-    min_fit = _integer_setting(settings, "minimum_resume_fit", settings.get("minimum_fit", 4), 1, 5)
-    min_alignment = _integer_setting(settings, "minimum_work_alignment", 3, 1, 5)
+    scale = settings.get("score_scale", 5)  # Configs written before schema 5 use five-point cutoffs.
+    if type(scale) is not int or scale not in (5, 10):
+        raise ValueError("selection.score_scale must be 5 or 10.")
+    multiplier = 10 // scale
+    min_fit = multiplier * _integer_setting(
+        settings, "minimum_resume_fit", settings.get("minimum_fit", 8 // multiplier), 1, scale,
+    )
+    min_alignment = multiplier * _integer_setting(settings, "minimum_work_alignment", 6 // multiplier, 1, scale)
     keep_days = _integer_setting(settings, "unshown_retention_days", 14, 1, 3650)
     max_picks = _integer_setting(settings, "max_daily_picks", 3, 1, 3)
     current = now if now is not None else datetime.now(UTC)
@@ -99,38 +115,51 @@ def select_daily(
                 "SELECT rank FROM picks WHERE pick_date = ? AND score_revision = ?", (pick_date, SCORE_REVISION),
             )
         }
-        if len(occupied) < max_picks:
-            remaining = max_picks - len(occupied)
-            available = [rank for rank in range(1, max_picks + 1) if rank not in occupied][:remaining]
+        remaining = max(0, max_picks - len(occupied))
+        available = [rank for rank in range(1, max_picks + 1) if rank not in occupied][:remaining]
+        shortfall = None
+        if available:
             candidates = connection.execute(
                 _SCORED_JOBS + f"""
-                WHERE score.track != 'other' AND score.fit >= :min_fit AND score.work_alignment >= :min_alignment
-                  AND julianday(score.scored_at) >= julianday(:cutoff)
+                WHERE julianday(score.scored_at) >= julianday(:cutoff)
                   AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
                   AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
                 """,
-                {"revision": SCORE_REVISION, "min_fit": min_fit, "min_alignment": min_alignment,
-                 "cutoff": cutoff, "pick_date": pick_date},
+                {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date},
             )
-            for row in sorted(candidates, key=lambda item: _rank_key(item, target_names)):
+            qualified = []
+            below_alignment = below_fit = below_both = 0
+            for row in candidates:
                 if row["track"] not in tracks:
                     continue
                 location_status = classify_location(row["location"], row["raw_text"], policy.radius_miles)
-                if location_status in {"within_radius", "us_remote"}:
-                    connection.execute(
-                        """
-                        INSERT INTO picks (job_id, pick_date, track, rank, score_revision) VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT (job_id) DO UPDATE SET
-                            track = excluded.track, rank = excluded.rank, score_revision = excluded.score_revision
-                        WHERE picks.pick_date = excluded.pick_date AND picks.score_revision < excluded.score_revision
-                        """,
-                        (row["id"], pick_date, row["track"], available.pop(0), SCORE_REVISION),
-                    )
-                    if not available:
-                        break
+                if location_status not in {"within_radius", "us_remote"}:
+                    continue
+                low_work, low_fit = row["work_alignment"] < min_alignment, row["fit"] < min_fit
+                if low_work and low_fit:
+                    below_both += 1
+                elif low_work:
+                    below_alignment += 1
+                elif low_fit:
+                    below_fit += 1
+                else:
+                    qualified.append(row)
+            if len(qualified) < len(available):
+                shortfall = ScoreShortfall(min_alignment, min_fit, below_alignment, below_fit, below_both)
+            qualified.sort(key=lambda item: _rank_key(item, target_names))
+            for rank, row in zip(available, qualified):
+                connection.execute(
+                    """
+                    INSERT INTO picks (job_id, pick_date, track, rank, score_revision) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (job_id) DO UPDATE SET
+                        track = excluded.track, rank = excluded.rank, score_revision = excluded.score_revision
+                    WHERE picks.pick_date = excluded.pick_date AND picks.score_revision < excluded.score_revision
+                    """,
+                    (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
+                )
 
         picks = tuple(_as_pick(row) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False)))
-    return DailySelection(pick_date, picks)
+    return DailySelection(pick_date, picks, shortfall)
 
 
 def read_daily_picks(

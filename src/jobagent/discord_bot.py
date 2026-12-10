@@ -193,8 +193,8 @@ def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
     mode = f" · {pick.work_mode.title()}" if pick.work_mode else ""
     quotes = [f"“{_display(quote, 250)}”" for quote in pick.evidence[:2]]
     scores = (
-        f"Work alignment {pick.work_alignment}/5 · Resume fit {pick.fit}/5"
-        if pick.work_alignment is not None else f"Saved fit {pick.fit}/5"
+        f"Work alignment {pick.work_alignment}/10 · Resume fit {pick.fit}/10"
+        if pick.work_alignment is not None else f"Saved fit {pick.fit}/10"
     )
     return discord.Embed(
         title=f"{_display(pick.company, 80)} · {_display(pick.title, 170)}",

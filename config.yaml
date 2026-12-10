@@ -7,8 +7,10 @@
   "selection": {
     "posting_max_age_days": 30,
     "unshown_retention_days": 14,
-    "minimum_resume_fit": 4,
-    "minimum_work_alignment": 3,
+    "score_scale": 10,
+    "minimum_resume_fit": 8,
+    "minimum_work_alignment": 6,
+    "maximum_required_experience_years": 5,
     "max_daily_picks": 3
   },
   "location": {

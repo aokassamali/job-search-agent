@@ -8,8 +8,8 @@ import sqlite3
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 4
-SCORE_REVISION = 1
+SCHEMA_VERSION = 5
+SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
 
@@ -18,8 +18,8 @@ _SCORES_SCHEMA = """
         job_id INTEGER NOT NULL REFERENCES jobs(id),
         model TEXT NOT NULL,
         track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle', 'biz', 'other')),
-        fit INTEGER NOT NULL CHECK (fit BETWEEN 1 AND 5),
-        work_alignment INTEGER CHECK (work_alignment BETWEEN 1 AND 5),
+        fit INTEGER NOT NULL CHECK (fit BETWEEN 1 AND 10),
+        work_alignment INTEGER CHECK (work_alignment BETWEEN 1 AND 10),
         score_revision INTEGER NOT NULL DEFAULT 0 CHECK (score_revision >= 0),
         years_required REAL CHECK (years_required >= 0),
         work_mode TEXT CHECK (work_mode IN ('remote', 'hybrid', 'onsite')),
@@ -119,7 +119,7 @@ def initialize_db(path: Path) -> None:
         if version == 0:
             for statement in _SCHEMA:
                 connection.execute(statement)
-        elif version in (1, 2, 3):
+        elif 1 <= version < SCHEMA_VERSION:
             _upgrade_ranked_picks(connection, version)
         else:
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
@@ -129,7 +129,7 @@ def initialize_db(path: Path) -> None:
 def upgrade_db_if_needed(path: Path) -> None:
     with connect_db(path, read_only=True) as connection:
         version = _schema_version(connection)
-    if version in (1, 2, 3):
+    if 1 <= version < SCHEMA_VERSION:
         initialize_db(path)
 
 
@@ -143,6 +143,9 @@ def _upgrade_ranked_picks(connection: sqlite3.Connection, version: int) -> None:
     connection.execute(_SCORES_SCHEMA)
     connection.execute(f"INSERT INTO job_scores ({columns}) SELECT {columns} FROM old_scores ORDER BY rowid")
     connection.execute("DROP TABLE old_scores")
+    if version == 4:
+        # Picks already carry the revision that selected them, including superseded same-day ranks.
+        return
     rank = "ROW_NUMBER() OVER (PARTITION BY pick_date ORDER BY rank, job_id)" if version == 1 else "rank"
     connection.execute("ALTER TABLE picks RENAME TO old_picks")
     connection.execute(_PICKS_SCHEMA)

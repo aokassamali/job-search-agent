@@ -32,11 +32,11 @@ _BOILERPLATE = re.compile(
     re.IGNORECASE,
 )
 _PREFERRED_HEADING = re.compile(
-    r"(?im)^[ \t]*(?:preferred (?:qualifications|experience|skills)|nice to haves?|"
+    r"(?im)^[ \t]*(?:preferred(?: qualifications| experience| skills)?|nice[ -]to[ -]haves?|"
     r"strong candidates may also have experience with)\s*:?\s*$",
 )
 _REQUIRED_HEADING = re.compile(
-    r"(?im)^[ \t]*(?:(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|"
+    r"(?im)^[ \t]*(?:(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|must[ -]haves?|"
     r"what you(?:['’]ll| will) (?:bring|need)|you may be a good fit if(?: you)?)\s*:?\s*$",
 )
 _AFTER_QUALIFICATIONS = re.compile(
@@ -56,11 +56,16 @@ _DEGREE_ALTERNATIVE = re.compile(
     re.IGNORECASE,
 )
 _EXPERIENCE_MINIMUM = re.compile(
-    r"(?im)^[ \t]*(?:[-•][ \t]*)?(?:have[ \t]+)?"
-    r"(?:(?:at least|(?:a )?minimum of)[ \t]+)?"
-    r"(?P<years>[1-9]\d?)(?:\+|[-–]\d{1,2})?[ \t]+years?\b[^\n.]*\bexperience\b",
+    r"^(?:required\s*:\s*)?(?:(?:you\s+)?(?:must\s+have|have)\s+)?"
+    r"(?:(?:at least|(?:a )?minimum (?:of )?)\s*)?"
+    r"(?P<years>[1-9]\d?)(?:\s*\+|\s*[-–—]\s*\d{1,2}|\s+to\s+\d{1,2})?\s+years?\b"
+    r"[^.;\n]*\b(?:experience|working|building|leading|managing)\b", re.IGNORECASE,
 )
-_OPTIONAL_EXPERIENCE = re.compile(r"\b(?:preferred|desirable|is a plus|or equivalent)\b", re.IGNORECASE)
+_OPTIONAL_EXPERIENCE = re.compile(
+    r"\b(?:optional|prefer(?:red|ably)|desirable|nice to have|is a (?:plus|bonus)|or (?:an? )?equivalent)\b",
+    re.IGNORECASE,
+)
+_ALTERNATE_TENURE = re.compile(r"\bor\b.*(?:\d+\+?\s+years?|master.?s|bachelor.?s|ph\.?d|equivalent)\b", re.I)
 
 
 def role_description(description: str) -> str:
@@ -89,17 +94,36 @@ def evidence_sentences(role: str) -> list[str]:
     return specific or sentences
 
 
+def experience_requirement(role: str) -> tuple[int, str] | None:
+    """Find an explicit, mandatory minimum and keep the posting text that establishes it."""
+    minimum = None
+    optional_section = False
+    lines = [text for line in role.splitlines() if (text := line.strip(" \t-•"))]
+    for index, text in enumerate(lines):
+        if _PREFERRED_HEADING.fullmatch(text) or _AFTER_QUALIFICATIONS.match(text):
+            optional_section = True
+        elif _REQUIRED_HEADING.fullmatch(text) or _ROLE_HEADING.fullmatch(text):
+            optional_section = False
+        if optional_section:
+            continue
+        # Ignore optional or alternative qualification routes; a single route cannot establish a hard floor.
+        for clause in text.split(";"):
+            clause = clause.strip()
+            match = _EXPERIENCE_MINIMUM.match(clause)
+            if not match or _OPTIONAL_EXPERIENCE.search(clause):
+                continue
+            next_line = lines[index + 1] if index + 1 < len(lines) else ""
+            if _ALTERNATE_TENURE.search(clause) or _ALTERNATE_TENURE.match(next_line):
+                continue
+            years = int(match["years"])
+            if minimum is None or years > minimum[0]:
+                minimum = years, clause
+    return minimum
+
+
 def experience_minimum(role: str) -> int | None:
-    preferred = _PREFERRED_HEADING.search(role)
-    required = role[:preferred.start()] if preferred else role
-    return min(
-        (
-            int(match["years"])
-            for match in _EXPERIENCE_MINIMUM.finditer(required)
-            if not _OPTIONAL_EXPERIENCE.search(required[match.start():].split("\n", 1)[0])
-        ),
-        default=None,
-    )
+    requirement = experience_requirement(role)
+    return requirement[0] if requirement else None
 
 
 def qualification_inputs(role: str) -> tuple[list[str], str]:
@@ -112,7 +136,9 @@ def qualification_inputs(role: str) -> tuple[list[str], str]:
     ends = (_PREFERRED_HEADING.search(section), _AFTER_QUALIFICATIONS.search(section))
     section = section[:min((end.start() for end in ends if end), default=len(section))]
     criteria = [line.strip(" \t-•") for line in section.splitlines()]
-    return [line for line in criteria if line and not _OPTIONAL_CRITERION.search(line)], role[:required.start()]
+    return [
+        line for line in criteria if line and not _OPTIONAL_CRITERION.search(line) and not _REQUIRED_HEADING.fullmatch(line)
+    ], role[:required.start()]
 
 
 def doctorate_requirement(required: list[str]) -> str | None:

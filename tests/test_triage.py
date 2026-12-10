@@ -7,6 +7,7 @@ import pytest
 
 from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, connect_db, database_counts, save_discord_feedback, save_jobs
+from jobagent.pipeline.descriptions import experience_minimum, experience_requirement
 from jobagent.pipeline.normalize import Job
 from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
 
@@ -47,12 +48,13 @@ def _mock_local_model(monkeypatch, answer=None):
 def _answer(stage, schema, match="supported"):
     if stage == "work":
         return {
-            "track": "da", "work_mode": "remote", "work_alignment": 3,
+            "track": "da", "work_mode": "remote", "work_alignment": 7,
             "reason": "The posting involves product experimentation.",
         }
     if stage in ("evidence", "scope"):
         count = schema["properties"]["verdicts"]["minItems"]
-        return {"verdicts": [{"supported": True, "reason": "The cited example supports the requirement."}] * count}
+        rating = {"supported": True} if stage == "evidence" else {"support": "meets"}
+        return {"verdicts": [{**rating, "reason": "The cited example supports the requirement."}] * count}
     criteria = schema["$defs"]["RequirementAssessment"]["properties"]["requirement"]["enum"]
     count = schema["properties"]["checks"]["minItems"]
     return {"checks": [
@@ -93,7 +95,7 @@ def test_twenty_fixture_postings_save_valid_scores(database, postings, sample_da
     assert database_counts(database)["job_scores"] == 20
     with connect_db(database, read_only=True) as connection:
         assert connection.execute("SELECT DISTINCT model, track, fit, work_alignment FROM job_scores").fetchall() == [
-            ("fixture-local", "da", 4, 3)
+            ("fixture-local", "da", 8, 7)
         ]
     assert main(_args(database, sample_data)) == 0
     assert "queued 0" in capsys.readouterr().out
@@ -123,12 +125,12 @@ def test_normal_triage_and_select_refresh_a_full_saved_shortlist(database, posti
     picks = _select(database, sample_data, capsys)["picks"]
     assert [pick["rank"] for pick in picks] == [1, 2]
     assert {pick["job_id"] for pick in picks} == {1, 4}
-    assert all(pick["track"] == "da" and pick["fit"] == 4 and "Old evidence" not in pick["reason"] for pick in picks)
+    assert all(pick["track"] == "da" and pick["fit"] == 8 and "Old evidence" not in pick["reason"] for pick in picks)
 
     with connect_db(database, read_only=True) as connection:
         assert connection.execute(
             "SELECT job_id, fit FROM job_scores WHERE score_revision = ? ORDER BY job_id", (SCORE_REVISION,),
-        ).fetchall() == [(1, 4), (2, 2), (3, 2), (4, 4)]
+        ).fetchall() == [(1, 8), (2, 3), (3, 3), (4, 8)]
         assert connection.execute("SELECT count(*) FROM job_scores WHERE score_revision = 0").fetchone() == (4,)
         assert connection.execute(
             "SELECT job_id, discord_message_id FROM picks WHERE discord_message_id IS NOT NULL ORDER BY job_id"
@@ -217,7 +219,7 @@ def test_rescore_refreshes_only_eligible_unshown_postings(database, postings, sa
     assert len(requests) == 10
     with connect_db(database, read_only=True) as connection:
         scores = connection.execute("SELECT job_id, fit FROM job_scores ORDER BY job_id").fetchall()
-    assert scores == [(1, 4), (2, 3), (3, 3)]
+    assert scores == [(1, 8), (2, 4), (3, 4)]
     assert database_counts(database)["picks"] == database_counts(database)["feedback"] == 1
 
 
@@ -238,7 +240,7 @@ def test_rescore_does_not_replace_a_score_selected_during_inference(database, po
     assert main(args) == 0
     assert main([*args, "--rescore"]) == 0
     with connect_db(database, read_only=True) as connection:
-        assert connection.execute("SELECT fit FROM job_scores").fetchall() == [(3,)]
+        assert connection.execute("SELECT fit FROM job_scores").fetchall() == [(4,)]
 
 
 def test_invented_criterion_is_rejected_then_retried(database, postings, sample_data, monkeypatch):
@@ -324,7 +326,7 @@ def test_important_gap_caps_fit_even_with_a_supported_requirement(database, post
     assert main(_args(database, sample_data)) == 0
     with connect_db(database, read_only=True) as connection:
         fit, reason, evidence = connection.execute("SELECT fit, reason, evidence FROM job_scores").fetchone()
-    assert fit == 3
+    assert fit == 6
     assert missing in reason
     assert "twenty years" not in reason
     assert json.loads(evidence) == [core, missing]
@@ -343,7 +345,8 @@ def test_top_fit_requires_relevant_evidence_for_the_full_requirement(
             assert requirement in calls[-1]["messages"][-1]["content"]
             assert "Designed product experiments" in calls[-1]["messages"][-1]["content"]
             assert schema["properties"]["verdicts"]["minItems"] == 1
-            return {"verdicts": [{"supported": False, "reason": "The cited work lacks engineering evidence."}]}
+            rating = {"supported": False} if stage == "evidence" else {"support": "missing"}
+            return {"verdicts": [{**rating, "reason": "The cited work lacks engineering evidence."}]}
         return _answer(stage, schema)
 
     requests = _mock_local_model(monkeypatch, answer)
@@ -356,10 +359,10 @@ def test_top_fit_requires_relevant_evidence_for_the_full_requirement(
 
 
 @pytest.mark.parametrize(("requirement", "fit", "years"), [
-    ("Minimum qualifications\nHave 8+ years of experimentation experience.", 3, 8),
-    ("Minimum qualifications\nHave 5+ years of experimentation experience.", 4, 5),
-    ("Preferred experience\nHave 8+ years of experimentation experience.", 4, None),
-    ("8+ years of experimentation experience or equivalent qualifications.", 4, None),
+    ("Minimum qualifications\nHave 8+ years of experimentation experience.", 5, 8),
+    ("Minimum qualifications\nHave 5+ years of experimentation experience.", 8, 5),
+    ("Preferred experience\nHave 8+ years of experimentation experience.", 8, None),
+    ("8+ years of experimentation experience or equivalent qualifications.", 8, None),
 ])
 def test_explicit_experience_minimum_caps_fit(database, postings, sample_data, monkeypatch, requirement, fit, years):
     posting = Job(**postings[0])
@@ -371,11 +374,138 @@ def test_explicit_experience_minimum_caps_fit(database, postings, sample_data, m
         assert connection.execute("SELECT fit, years_required FROM job_scores").fetchone() == (fit, years)
 
 
+@pytest.mark.parametrize(("profile_years", "minimum", "fit"), [
+    (None, 8, 5), (6.5, 8, 5), (4, 8, 4), (None, 7, 6), (None, 6, 7), (None, 5, 8), (None, 4, 8),
+])
+def test_search_ceiling_with_full_resume_evidence(
+    database, postings, sample_data, monkeypatch, capsys, profile_years, minimum, fit,
+):
+    posting = Job(**postings[0])
+    required = f"{minimum}+ years of relevant work experience in analytics or finance."
+    save_jobs(database, [replace(posting, raw_text=f"{posting.raw_text}\nQualifications\nMust haves\n{required}")])
+    profile = json.loads((sample_data / "master_resume.yaml").read_text())
+    if profile_years is None:
+        del profile["experience_years_upper_bound"]
+    else:
+        profile["experience_years_upper_bound"] = profile_years
+    path = database.parent / "profile.yaml"
+    path.write_text(json.dumps(profile))
+    _mock_local_model(monkeypatch)
+    assert main([*_args(database, sample_data), "--profile", str(path)]) == 0
+    capsys.readouterr()
+    with connect_db(database, read_only=True) as db:
+        years, score, reason, quotes, flags = db.execute(
+            "SELECT years_required, fit, reason, evidence, flags FROM job_scores",
+        ).fetchone()
+    assert (years, score) == (minimum, fit)
+    assert len(_select(database, sample_data, capsys)["picks"]) == int(fit >= 8)
+    if fit < 8:
+        assert required == json.loads(quotes)[0]
+        assert f"at least {minimum} years" in reason
+        assert f"{min(profile_years or 5, 5):g} years" in reason
+        assert "required_years_above_ceiling" in json.loads(flags)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Must haves\n8+ years of relevant experience.\n2 years of experience writing SQL.", 8),
+    ("Preferred qualifications\n8+ years of relevant experience.\nMust haves\n4–6 years of experience.", 4),
+    ("Requirements\nYou must have at least 5 years building analytics tools.", 5),
+    ("10 years of experience preferred; 4 years of experience required.", 4),
+    ("Have 8+ years of experience or equivalent qualifications.", None),
+    ("8 years of experience with a bachelor's or 4 years with a master's.", None),
+    ("8 years of experience in consulting\nor equivalent qualifications.", None),
+    ("About the company\n12 years of experience in retail.\nQualifications\n4 years of experience in analytics.", 4),
+    ("Nice-to-haves\n8+ years of relevant experience.", None),
+])
+def test_experience_requirements_distinguish_mandatory_and_preferred(text, expected):
+    requirement = experience_requirement(text)
+    assert experience_minimum(text) == (requirement[0] if requirement else None) == expected
+    if requirement:
+        assert requirement[1] in text
+
+
+def test_legacy_custom_config_and_private_rubric_need_no_edits(database, postings, sample_data, monkeypatch):
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    del config["selection"]["maximum_required_experience_years"]
+    del config["selection"]["score_scale"]
+    config["selection"].update(minimum_work_alignment=3, minimum_resume_fit=4)
+    config_path = database.parent / "config.yaml"
+    config_path.write_text(json.dumps(config))
+    rubric = database.parent / "rubrics" / "da.md"
+    rubric.parent.mkdir()
+    rubric.write_text("Give a 4 to recurring experimentation.")
+    profile = json.loads((sample_data / "master_resume.yaml").read_text())
+    del profile["experience_years_upper_bound"]
+    profile_path = database.parent / "master_resume.yaml"
+    profile_path.write_text(json.dumps(profile))
+    posting = Job(**postings[0])
+    save_jobs(database, [replace(posting, raw_text=f"{posting.raw_text}\nMust haves\n8+ years of analytics experience.")])
+    requests = _mock_local_model(monkeypatch)
+    assert main(["--data-dir", str(database.parent), "triage", "--config", str(config_path)]) == 0
+    prompt = requests[0]["messages"][-1]["content"]
+    assert rubric.read_text() in prompt and "intermediate grades" in prompt
+    with connect_db(database, read_only=True) as db:
+        assert db.execute("SELECT work_alignment, fit, years_required FROM job_scores").fetchone() == (7, 5, 8)
+
+
+def test_recommendation_cites_substantive_work_instead_of_using_a_bullet_as_proof_of_tenure(
+    database, postings, sample_data, monkeypatch,
+):
+    posting = Job(**postings[0])
+    task = "Design controlled product experiments."
+    text = f"{posting.raw_text}\nQualifications\n4 years of relevant experience.\n{task}"
+    save_jobs(database, [replace(posting, raw_text=text)])
+    _mock_local_model(monkeypatch)
+    assert main(_args(database, sample_data)) == 0
+    with connect_db(database, read_only=True) as db:
+        fit, reason = db.execute("SELECT fit, reason FROM job_scores").fetchone()
+    assert fit == 8 and task in reason and "Designed product experiments" in reason
+    assert "4 years" not in reason
+
+
+@pytest.mark.parametrize(("track", "verdicts", "expected_fit"), [
+    ("other", [], 1),
+    ("da", ["missing", "missing", "missing"], 2),
+    ("da", ["partial", "missing", "missing"], 3),
+    ("da", ["partial", "partial", "partial"], 4),
+    ("da", ["meets", "partial", "missing"], 5),
+    ("da", ["meets", "meets", "missing"], 6),
+    ("da", ["meets", "meets", "partial"], 6),
+    ("da", ["exceeds", "meets", "partial"], 7),
+    ("da", ["meets", "meets", "meets"], 8),
+    ("da", ["meets", "exceeds", "meets"], 9),
+    ("da", ["exceeds", "exceeds", "meets"], 10),
+])
+def test_fit_scale_uses_scope_and_coverage(database, postings, sample_data, monkeypatch, track, verdicts, expected_fit):
+    posting = Job(**postings[0])
+    text = f"{posting.raw_text}\nQualifications\nDesign experiments.\nEvaluate results.\nRecommend product decisions."
+    save_jobs(database, [replace(posting, raw_text=text)])
+
+    def answer(stage, schema, _):
+        result = _answer(stage, schema)
+        if stage == "work":
+            assert schema["properties"]["work_alignment"]["maximum"] == 10
+            result.update(track=track, work_alignment=9)
+        elif stage == "scope":
+            result["verdicts"] = [
+                {"support": support, "reason": "Assessed scope of the cited work."} for support in verdicts
+            ]
+        return result
+
+    _mock_local_model(monkeypatch, answer)
+    assert main(_args(database, sample_data)) == 0
+    with connect_db(database, read_only=True) as db:
+        alignment, fit, reason = db.execute("SELECT work_alignment, fit, reason FROM job_scores").fetchone()
+    assert (alignment, fit) == (9, expected_fit)
+    if "partial" in verdicts or "missing" in verdicts:
+        assert "Designed product experiments" not in reason
+
+
 @pytest.mark.parametrize(("section", "degree", "expected_fit"), [
-    ("Qualifications", "A PhD in behavioral economics, or a related field.", 2),
-    ("Preferred qualifications", "A PhD in behavioral economics.", 4),
-    ("Qualifications", "A PhD in behavioral economics or equivalent experience.", 4),
-    ("Qualifications", "A PhD or master's degree in behavioral economics.", 4),
+    ("Qualifications", "A PhD in behavioral economics, or a related field.", 3),
+    ("Preferred qualifications", "A PhD in behavioral economics.", 8),
+    ("Qualifications", "A PhD in behavioral economics or equivalent experience.", 8),
+    ("Qualifications", "A PhD or master's degree in behavioral economics.", 8),
 ])
 def test_unambiguous_required_doctorate_caps_fit(
     database, postings, sample_data, monkeypatch, section, degree, expected_fit,
@@ -388,7 +518,7 @@ def test_unambiguous_required_doctorate_caps_fit(
     with connect_db(database, read_only=True) as connection:
         fit, reason = connection.execute("SELECT fit, reason FROM job_scores").fetchone()
     assert fit == expected_fit
-    if fit == 2:
+    if fit == 3:
         assert "doctorate" in reason
         assert len(requests) == 1
 

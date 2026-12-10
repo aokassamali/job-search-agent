@@ -1,3 +1,3 @@
 # Data scientist
 
-Give a 4 or 5 when the role owns experiments, causal inference, forecasting, or applied models and explains how results are evaluated. Give a 3 for a plausible modeling role with vague ownership. Score reporting-only roles and roles outside applied data science below 4.
+Use 6/10 for a viable applied modeling role with vague ownership. Recurring decision analysis can reach 7/10. Ownership of experiments, causal inference, forecasting, or evaluated models can earn 8–10 according to the stated responsibilities. Reporting-only work scores lower.

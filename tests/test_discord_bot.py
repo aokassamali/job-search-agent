@@ -35,7 +35,7 @@ def add_pick(database, postings, sample_data):
         with connect_db(database) as connection:
             job_id, = connection.execute("SELECT id FROM jobs WHERE dedupe_key = ?", (key,)).fetchone()
         assert save_job_score(database, job_id, "fixture-model", {
-            "track": track, "fit": 4, "work_alignment": 3, "years_required": None, "work_mode": "hybrid",
+            "track": track, "fit": 8, "work_alignment": 7, "years_required": None, "work_mode": "hybrid",
             "reason": "Experience in product experiments.",
             "evidence": ["Design controlled experiments", "Evaluate activation", "Work with product"],
             "flags": [],
@@ -153,7 +153,7 @@ def test_delivery_links_ranked_picks_and_updates_an_empty_notice(database, sampl
         assert embed.url == "https://example.com/biz"
         assert "@everyone" not in embed.title
         for text in (
-            "#1 · Business and Finance", "Work alignment 3/5 · Resume fit 4/5",
+            "#1 · Business and Finance", "Work alignment 7/10 · Resume fit 8/10",
             "San Francisco, CA · Hybrid", "Low effort", "Design controlled experiments",
         ):
             assert text in embed.description
@@ -199,12 +199,12 @@ def test_upgrade_edits_existing_cards_and_keeps_feedback_links(database, sample_
         original, superseded = channel.posts
         with connect_db(database) as connection:
             connection.execute("UPDATE picks SET score_revision = 0")
-            connection.execute("UPDATE job_scores SET score_revision = 0")
+            connection.execute("UPDATE job_scores SET score_revision = 0, fit = 4, work_alignment = 3")
             connection.execute("UPDATE picks SET discord_message_id = NULL WHERE job_id = ?", (removed,))
         # The linked card falls outside recent history. The unlinked card can still be recovered there.
         channel.posts.extend(FakeMessage(4000 + n, original.embeds[0], author=999) for n in range(99))
         assert save_job_score(database, retained, "fixture-model", {
-            "track": "ds", "fit": 5, "work_alignment": 4, "years_required": None, "work_mode": "hybrid",
+            "track": "ds", "fit": 9, "work_alignment": 8, "years_required": None, "work_mode": "hybrid",
             "reason": "Designed product experiments.", "evidence": ["Design controlled experiments"], "flags": [],
         }, pick_date="2026-12-09")
         assert [pick.job_id for pick in select_daily(database, config, set(), now=NOW).picks] == [retained]
@@ -212,7 +212,7 @@ def test_upgrade_edits_existing_cards_and_keeps_feedback_links(database, sample_
 
         assert await _deliver(database, sample_data, channel) == 1
         assert "#1 · Data Scientist" in original.embeds[0].description
-        assert "Work alignment 4/5 · Resume fit 5/5" in original.embeds[0].description
+        assert "Work alignment 8/10 · Resume fit 9/10" in original.embeds[0].description
         assert "Removed from today's shortlist" in superseded.embeds[0].description
         new = channel.posts[-1]
         assert "#2 · Business and Finance" in new.embeds[0].description

@@ -1,3 +1,3 @@
 # ML engineer
 
-Give a 4 or 5 when the work includes building or evaluating models, training pipelines, research tooling, or experiments with measurable quality targets. Give a 3 when the ML scope is uncertain. Score roles dominated by infrastructure maintenance without model or evaluation work below 4. Use `other` for research titles outside ML.
+Use 6/10 for an acceptable role with uncertain ML scope. Recurring work on model quality can reach 7/10. Building, evaluating, or experimenting on models can earn 8–10 when central to the job and to the candidate's goals. Routine infrastructure maintenance scores lower. Use `other` for research titles outside ML.

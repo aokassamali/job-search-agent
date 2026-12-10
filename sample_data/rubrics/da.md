@@ -1,3 +1,3 @@
 # Data analyst
 
-Give a 4 or 5 when the posting includes decision-making responsibilities such as designing experiments, analyzing product behavior, or recommending actions from data. Give a 3 when decision-making is possible but unspecified. Score recurring dashboard maintenance and reporting-only work below 4.
+Use 6/10 for a viable analytics bridge with limited ownership. Recurring analysis informing product decisions can reach 7/10. Roles that design experiments, analyze product behavior, and act on results can earn 8–10 according to how central that work is. Routine reporting or dashboard maintenance scores lower.

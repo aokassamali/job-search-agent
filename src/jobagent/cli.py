@@ -199,11 +199,19 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
     for pick in selection.picks:
         print(f"  {pick.rank}. {pick.company} — {pick.title} [{pick.track.upper()}]")
         if pick.work_alignment is None:
-            print(f"      Saved fit {pick.fit}/5")
+            print(f"      Saved fit {pick.fit}/10")
         else:
-            print(f"      Work alignment {pick.work_alignment}/5 · Resume fit {pick.fit}/5")
+            print(f"      Work alignment {pick.work_alignment}/10 · Resume fit {pick.fit}/10")
         print(f"      {pick.location or 'Location missing'}, {pick.ats}, {pick.effort} effort")
         print(f"      {pick.reason}")
         for quote in pick.evidence:
             print(f"      “{quote}”")
         print(f"      {pick.url}")
+    if selection.shortfall is not None:
+        counts = selection.shortfall
+        print(
+            f"  Other recent scores in your tracks and locations below the cutoffs "
+            f"(work {counts.minimum_work_alignment}/10, fit {counts.minimum_resume_fit}/10)\n"
+            f"    Fit only {counts.below_fit_only} · Work alignment only {counts.below_alignment_only} "
+            f"· Both {counts.below_both}"
+        )

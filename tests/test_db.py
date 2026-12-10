@@ -155,14 +155,39 @@ def test_cli_migrates_legacy_scores_picks_and_feedback(database, postings):
     assert [job.id for job in read_stored_jobs(database) if not job.already_seen] == [unshown]
 
     assert save_job_score(database, unshown, "fixture-model", {
-        "fit": 4, "work_alignment": 3, "track": "biz", "years_required": None, "work_mode": None,
+        "fit": 8, "work_alignment": 6, "track": "biz", "years_required": None, "work_mode": None,
         "reason": "Verified business experience.", "evidence": ["Build financial models"], "flags": [],
     })
     with connect_db(database, read_only=True) as connection:
         assert connection.execute(
             "SELECT score_revision, track, fit, work_alignment FROM job_scores WHERE job_id = ? ORDER BY score_revision",
             (unshown,),
-        ).fetchall() == [(0, "da", 4, None), (SCORE_REVISION, "biz", 4, 3)]
+        ).fetchall() == [(0, "da", 4, None), (SCORE_REVISION, "biz", 8, 6)]
+
+
+def test_schema_four_keeps_both_generations_of_a_delivered_rank(database, postings):
+    with connect_db(database) as db:
+        first, second = (_insert_job(db, posting) for posting in postings[:2])
+        # Schema 4 can hold two cards for one day's rank after a scorer upgrade.
+        for revision, job_id, message in [(0, first, "100"), (1, second, "101")]:
+            db.execute("""
+                INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id, score_revision)
+                VALUES (?, '2026-12-10', 'da', 1, ?, ?)
+            """, (job_id, message, revision))
+            db.execute("""
+                INSERT INTO job_scores (job_id, model, track, fit, work_alignment, reason, evidence, score_revision)
+                VALUES (?, 'fixture-model', 'da', 4, 3, 'Old score', '[]', ?)
+            """, (job_id, revision))
+        db.execute("INSERT INTO feedback (job_id, action) VALUES (?, 'applied')", (first,))
+        db.execute("PRAGMA user_version = 4")
+    assert main(["--data-dir", str(database.parent), "status"]) == 0
+    assert [j.id for j in read_stored_jobs(database, pick_date="2026-12-10") if not j.already_seen] == [second]
+    with connect_db(database, read_only=True) as db:
+        assert db.execute("SELECT score_revision, discord_message_id FROM picks ORDER BY score_revision").fetchall() == [
+            (0, "100"), (1, "101"),
+        ]
+        assert db.execute("SELECT fit, work_alignment FROM job_scores").fetchall() == [(4, 3), (4, 3)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_feedback_requires_a_job_and_deduplicates_discord_retries(database, postings):
@@ -179,7 +204,7 @@ def test_feedback_requires_a_job_and_deduplicates_discord_retries(database, post
     assert database_counts(database)["feedback"] == 2
 
 
-@pytest.mark.parametrize(("fit", "evidence"), [(6, "[]"), (4, "{}")])
+@pytest.mark.parametrize(("fit", "evidence"), [(11, "[]"), (0, "[]"), (8, "{}")])
 def test_score_requires_a_fit_in_range_and_an_array_of_evidence(database, postings, fit, evidence):
     with connect_db(database) as connection:
         job_id = _insert_job(connection, postings[0])

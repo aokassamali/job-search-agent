@@ -5,7 +5,7 @@ import json
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import StoredJob, connect_db, save_jobs
+from jobagent.db import SCORE_REVISION, StoredJob, connect_db, save_jobs
 from jobagent.pipeline.filters import application_effort, evaluate_job, filter_database, load_filter_policy
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.normalize import Job
@@ -235,8 +235,8 @@ def test_existing_scores_picks_and_feedback_exclude_jobs_from_triage(database, p
         connection.execute(
             """
             INSERT INTO job_scores (job_id, model, track, fit, work_alignment, reason, evidence, score_revision)
-            VALUES (1, 'fixture-model', 'da', 4, 3, 'Product experiments', '[]', 1)
-            """,
+            VALUES (1, 'fixture-model', 'da', 8, 6, 'Product experiments', '[]', ?)
+            """, (SCORE_REVISION,),
         )
         connection.execute("INSERT INTO picks (job_id, pick_date, track, rank) VALUES (2, '2026-12-08', 'da', 1)")
         connection.execute("INSERT INTO feedback (job_id, action) VALUES (3, 'skip')")

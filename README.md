@@ -42,16 +42,20 @@ curl -fsS http://127.0.0.1:8080/health
 curl -fsS http://127.0.0.1:8080/v1/models
 ```
 
-Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Give each accomplishment its own unique ID and describe its scope, including independent project work. Include the experience, research, education, and skills you want scored. The local model sees every resume entry and the full stored posting when assessing qualifications. Optional `goals` guide the work alignment assessment. An optional `experience_years_upper_bound` caps fit at 3 when a stated minimum exceeds the total experience documented by the resume. You can add private copies of the track rubrics under `data/rubrics/`.
+Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Give each accomplishment its own unique ID and describe its scope, including independent project work. The local model sees every resume entry and the full stored posting when assessing qualifications. Optional `goals` guide work alignment. You can add private copies of the track rubrics under `data/rubrics/`.
+
+The search uses `selection.maximum_required_experience_years` as an upper bound, with a default of 5. A lower `experience_years_upper_bound` in the private profile takes precedence. At a ceiling of five, a mandatory six-year minimum caps fit at 7/10, seven years at 6/10, and eight years at 5/10. A five-year requirement still gets the usual resume review. An explicitly preferred number of years does not trigger this cap.
 
 ```sh
 uv run --locked jobagent triage
 uv run --locked jobagent status
 ```
 
-Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh previously scored roles that are still eligible and unshown, for example after updating your resume. Each replacement requires a valid new score. Triage assesses work alignment from duties and goals, then compares core requirements with the resume. Additional checks for proposed strong matches compare each requirement with the cited resume text and review the match in the context of the role's duties. Partial or missing evidence for a core requirement caps fit at 3. A clearly required doctorate without a documented doctorate caps fit at 2. The shortlist links a requirement to the resume evidence cited for it. The raw structured assessments and retry errors are written to `data/traces/`.
+Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh eligible, unshown roles after updating your resume. Triage scores work alignment from the duties and your goals on a 1–10 scale. A 6 represents an acceptable bridge, a 7 involves recurring quantitative decisions, and 8–10 reflect increasing ownership of your preferred work.
 
-The agent upgrades existing databases automatically. After a scoring change, run `jobagent triage` and then `jobagent select`. Triage revisits eligible jobs scored under the old rules, including today's saved picks that have no feedback. Selection fills today's ranks from current scores. The database keeps earlier scores, past picks, feedback, and Discord message links.
+Resume fit uses a separate 1–10 scale. A 6 is a stretch with a material gap. A 7 can reflect a one-year experience shortfall or one partially supported requirement alongside demonstrated work that exceeds another requirement. An 8 means the evidence supports each assessed core requirement at the scope of the role. A 9 or 10 requires evidence above that scope on one or at least two requirements, respectively. A missing mandatory doctorate caps fit at 3. The CLI shows a short explanation and posting evidence. Detailed checks and retry errors go to `data/traces/`.
+
+The agent upgrades existing databases automatically. After a scoring change, run `jobagent triage` and then `jobagent select`. Triage revisits eligible jobs scored under the old rules, including today's saved picks that have no feedback. Selection fills today's ranks from fresh ten-point scores. The database keeps earlier five-point scores as history alongside past picks, feedback, and Discord message links.
 
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 
@@ -63,9 +67,9 @@ Stop `llama-server` with Ctrl+C when triage finishes to release the model's memo
 uv run --locked jobagent select
 ```
 
-`select` saves up to three picks overall. The default floors are work alignment 3 and resume fit 4. The agent sorts by the average of those two scores, then higher resume fit, lower application effort, fresher postings, and target companies. Rerunning selection under the same scoring rules preserves today's ranks. Unshown scores are eligible for 14 days from scoring.
+`select` saves up to three picks overall. The default floors are work alignment 6/10 and resume fit 8/10. The agent sorts by the average of those two scores, then higher resume fit, lower application effort, fresher postings, and target companies. Rerunning selection under the same scoring rules preserves today's ranks. Unshown scores are eligible for 14 days from scoring. The supplied config declares `selection.score_scale` as 10. Custom configs from the five-point version retain their equivalent cutoffs.
 
-Use `select --json` to read the ordered picks. The list is empty when no posting clears both floors.
+When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
 ## Deliver to Discord
 
