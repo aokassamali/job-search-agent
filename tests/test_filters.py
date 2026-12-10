@@ -85,17 +85,22 @@ def test_max_age_prefers_publication_then_discovery(stored_job, policy, publishe
 @pytest.mark.parametrize(
     ("location", "description", "expected"),
     [
-        ("London, UK | New York City, NY | San Francisco, CA", "", "bay_area"),
-        ("New York, NY, San José, California", "", "bay_area"),
-        ("SF Bay Area (Hybrid)", "", "bay_area"),
-        ("Palo Alto", "", "bay_area"),
-        ("Oakland, United States", "", "bay_area"),
-        ("Dublin, CA", "", "bay_area"),
+        ("London, UK | New York City, NY | San Francisco, CA", "", "within_radius"),
+        ("New York, NY, San José, California", "", "within_radius"),
+        ("SF Bay Area (Hybrid)", "", "uncertain"),
+        ("Palo Alto", "", "uncertain"),
+        ("Oakland, United States", "", "uncertain"),
+        ("San Francisco", "", "within_radius"),
+        ("Dublin, CA", "", "within_radius"),
+        ("Stockton, CA", "", "within_radius"),
+        ("Santa Rosa, CA", "", "outside"),
+        ("Sacramento, CA", "", "outside"),
         ("Dublin, Ireland", "", "outside"),
         ("Richmond, VA", "", "outside"),
         ("Remote U.S.; Remote - Canada", "", "us_remote"),
         ("Remote-Friendly, United States", "", "us_remote"),
         ("Remote - Canada", "", "outside"),
+        ("Remote US (excluding California)", "", "outside"),
         ("Remote-Friendly (Travel Required) | Canada", "", "outside"),
         ("Vancouver, WA (Remote)", "", "us_remote"),
         ("Portland, OR (Remote) | London, UK", "", "us_remote"),
@@ -114,14 +119,20 @@ def test_location_options(location, description, expected):
     assert classify_location(location, description) == expected
 
 
-def test_uncertain_location_keeps_a_candidate_for_triage(stored_job, policy):
+def test_uncertain_location_requires_a_qualifying_location_before_triage(stored_job, policy):
     outside = replace(stored_job, posting=replace(stored_job.posting, location="London, UK"))
     unclear = replace(stored_job, posting=replace(stored_job.posting, location="Remote"))
 
     assert evaluate_job(outside, policy, cutoff=CUTOFF).reason == "outside_location"
     decision = evaluate_job(unclear, policy, cutoff=CUTOFF)
-    assert decision.eligible
+    assert decision.reason == "uncertain_location"
     assert decision.location_status == "uncertain"
+
+
+def test_default_age_is_21_days_and_radius_is_50_miles(policy):
+    assert policy.max_age_days == 21
+    assert policy.radius_miles == 50
+    assert classify_location("San Francisco, CA", "", radius_miles=15) == "outside"
 
 
 @pytest.mark.parametrize(

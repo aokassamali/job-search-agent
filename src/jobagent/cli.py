@@ -10,12 +10,13 @@ import httpx
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, database_counts, initialize_db
 from jobagent.pipeline.fetch import ingest_boards
 from jobagent.pipeline.filters import filter_database, load_filter_policy
+from jobagent.pipeline.triage import triage_database
+from jobagent.providers.local import LocalModelError
 from jobagent.sources.boards import load_boards
 from jobagent.sources.common import PublicBoardClient
 
 
 _PLANNED_COMMANDS = {
-    "triage": (3, "Score eligible postings with the local model"),
     "select": (4, "Save the daily picks"),
     "post": (5, "Deliver saved picks to Discord"),
     "run": (6, "Run the scheduled pipeline once"),
@@ -46,6 +47,10 @@ def main(argv: list[str] | None = None) -> int:
     filter_parser = commands.add_parser("filter", help="Check eligibility and label application effort")
     filter_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Filter configuration")
     filter_parser.add_argument("--json", action="store_true", help="Include each posting's filter decision as JSON")
+    triage_parser = commands.add_parser("triage", help="Score eligible postings against a resume profile")
+    triage_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Triage configuration")
+    triage_parser.add_argument("--profile", type=Path, help="Resume profile (default: master_resume.yaml in the data directory)")
+    triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of unscored postings to process")
     for command, (milestone, description) in _PLANNED_COMMANDS.items():
         planned_help = f"{description} (planned for milestone {milestone})"
         commands.add_parser(command, help=planned_help, description=planned_help)
@@ -73,14 +78,29 @@ def main(argv: list[str] | None = None) -> int:
             _filter(db_path, args.config, json_output=args.json)
             return 0
 
+        if args.command == "triage":
+            profile = args.profile or args.data_dir / "master_resume.yaml"
+            summary = triage_database(db_path, args.config, profile, limit=args.limit)
+            for job_id, error in summary.failed:
+                print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
+            print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
+            return int(bool(summary.failed))
+
         counts = database_counts(db_path)
         print(f"Database schema v{SCHEMA_VERSION} at {db_path}")
         for table, count in counts.items():
             print(f"  {table:<12} {count}")
-    except (OSError, sqlite3.Error, DatabaseSchemaError, ValueError) as error:
+    except (OSError, sqlite3.Error, DatabaseSchemaError, LocalModelError, ValueError) as error:
         print(f"jobagent could not {args.command} {db_path}. {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _positive_int(value: str) -> int:
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("Enter a positive integer.")
+    return count
 
 
 def _fetch(db_path: Path, board_config: Path | None) -> int:

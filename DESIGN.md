@@ -10,6 +10,8 @@ Company career boards are the first sources. Fetch adapters use the public Green
 
 The code filters clear misses and records ATS effort. A local model returns a track, work mode, fit score, reason, and quotes. The pipeline checks the quotes against the stored text. The daily shortlist takes at most one role per track at fit 4 or higher and breaks ties by application effort, freshness, and target-company status. Saved picks and Discord feedback survive a restart.
 
+The location screen uses straight-line distance from the Census ZIP Code Tabulation Area 94539 reference point. California place coordinates come from the 2025 Gazetteer Files. San Francisco uses City Hall as a mainland reference point. [Census Gazetteer Files](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2025.html) · [San Francisco City Hall coordinates](https://en.wikipedia.org/wiki/San_Francisco_City_Hall)
+
 Discord delivers the picks and accepts Applied, Skip, or Later from the owner. A separate status channel reports source and triage health. Applications, free-text application answers, and outbound recruiter communication remain manual.
 
 ## Milestones

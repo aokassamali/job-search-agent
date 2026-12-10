@@ -23,3 +23,12 @@
 - The final live run screened 883 unique postings from the five starter boards. Two Anthropic listings and one Wealthfront listing passed, all in MLE. The age cutoff rejected 765 and the title queries rejected 115.
 - A repeat fetch into a milestone 1 database filled 755 missing publication dates and added zero rows. Job IDs and discovery times were preserved. All 882 listings shared by the two databases received the same eligibility decisions, and repeated filter runs left both databases unchanged.
 - The next checkpoint is local-model triage. Run `jobagent filter --json` to review location assumptions or inspect why a posting was excluded.
+
+## Milestone 3
+
+- Set the default age window to 21 days. Eligibility now requires US remote or a listed place within 50 straight-line miles of the Fremont 94539 reference point.
+- Added local structured triage using up to ten resume facts and the matching track rubrics. Stored scores carry literal posting evidence. The model is constrained to supplied quotes and resume IDs, and an invalid response is retried once.
+- The test suite passed all 97 cases, including 20 fixture responses and a fabricated quote that was rejected before saving a score.
+- The five live feeds returned 883 unique listings. Five reached triage and all five produced valid scores on the first attempt using a local Qwen2.5 3B model and the private resume profile. Two MLE listings scored 4. The other three were classified outside the allowed track.
+- The same server produced 20 valid scores from 20 fictional postings on the first attempt. The live batch took 103 seconds and the fictional batch took 88 seconds with two CPU slots. A second triage run on either database queued zero jobs.
+- The next checkpoint turns scored candidates into daily picks. The owner's WSL installation needs a running local model server and a private profile in `data/master_resume.yaml`.

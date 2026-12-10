@@ -5,11 +5,14 @@
     "post_at": "07:00"
   },
   "selection": {
-    "posting_max_age_days": 7,
+    "posting_max_age_days": 21,
     "unshown_retention_days": 14,
     "minimum_fit": 4,
     "max_daily_picks": 3,
     "max_picks_per_track": 1
+  },
+  "location": {
+    "radius_miles": 50
   },
   "tracks": {
     "da": {

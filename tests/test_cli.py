@@ -37,6 +37,6 @@ def test_status_does_not_create_a_missing_database(tmp_path, capsys):
 def test_planned_command_exits_without_creating_state(tmp_path, capsys):
     runtime_dir = tmp_path / "missing"
 
-    assert main(["--data-dir", str(runtime_dir), "triage"]) == 2
-    assert "planned for milestone 3" in capsys.readouterr().err
+    assert main(["--data-dir", str(runtime_dir), "select"]) == 2
+    assert "planned for milestone 4" in capsys.readouterr().err
     assert not runtime_dir.exists()

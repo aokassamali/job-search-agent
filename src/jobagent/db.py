@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+import json
 from pathlib import Path
 import sqlite3
 
@@ -167,6 +168,24 @@ def read_stored_jobs(path: Path) -> Iterator[StoredJob]:
             first_seen_at = fields.pop("first_seen_at")
             already_seen = bool(fields.pop("already_seen"))
             yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen)
+
+
+def save_job_score(path: Path, job_id: int, model: str, score: dict) -> bool:
+    with connect_db(path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO job_scores (
+                job_id, model, track, fit, years_required, work_mode, reason, evidence, flags
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (job_id, model) DO NOTHING
+            """,
+            (
+                job_id, model, score["track"], score["fit"], score["years_required"],
+                score["work_mode"], score["reason"], json.dumps(score["evidence"]),
+                json.dumps(score["flags"]),
+            ),
+        )
+        return cursor.rowcount == 1
 
 
 def _check_schema(connection: sqlite3.Connection) -> None:

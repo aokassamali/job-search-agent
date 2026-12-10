@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
+from math import isfinite
 from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
@@ -25,12 +26,14 @@ class TrackRule:
     name: str
     matches: TitleMatcher
     denied_terms: tuple[str, ...]
+    rubric: str
 
 
 @dataclass(frozen=True)
 class FilterPolicy:
     max_age_days: int
     tracks: tuple[TrackRule, ...]
+    radius_miles: float = 50
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,10 @@ def load_filter_policy(path: Path) -> FilterPolicy:
     age = config["selection"].get("posting_max_age_days")
     if type(age) is not int or age < 1:
         raise ValueError("selection.posting_max_age_days must be a positive integer")
+    location = config.get("location", {})
+    radius = location.get("radius_miles", 50) if isinstance(location, dict) else None
+    if type(radius) not in (int, float) or not isfinite(radius) or radius <= 0:
+        raise ValueError("location.radius_miles must be a positive number")
     tracks = config.get("tracks")
     if not isinstance(tracks, dict) or set(tracks) != {"da", "ds", "mle"}:
         raise ValueError("tracks must define da, ds, and mle")
@@ -74,8 +81,11 @@ def load_filter_policy(path: Path) -> FilterPolicy:
             matcher = compile_query(query)
         except ValueError as error:
             raise ValueError(f"Track {name} title_query is invalid. {error}") from error
-        rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms))))
-    return FilterPolicy(age, tuple(rules))
+        rubric = track.get("rubric", f"rubrics/{name}.md")
+        if not isinstance(rubric, str) or not rubric or Path(rubric).is_absolute() or ".." in Path(rubric).parts:
+            raise ValueError(f"Track {name} rubric must be a relative path.")
+        rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms)), rubric))
+    return FilterPolicy(age, tuple(rules), radius)
 
 
 def filter_database(path: Path, policy: FilterPolicy, *, now: datetime | None = None) -> list[EligibilityDecision]:
@@ -101,8 +111,13 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
     if not tracks:
         return EligibilityDecision(job, ats, effort, "title_denied")
 
-    location_status = classify_location(posting.location, posting.raw_text)
-    reason = "outside_location" if location_status == "outside" else "eligible"
+    location_status = classify_location(posting.location, posting.raw_text, policy.radius_miles)
+    reason = {
+        "outside": "outside_location",
+        "uncertain": "uncertain_location",
+        "within_radius": "eligible",
+        "us_remote": "eligible",
+    }[location_status]
     return EligibilityDecision(job, ats, effort, reason, tracks, location_status)
 
 
