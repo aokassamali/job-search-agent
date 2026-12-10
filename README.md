@@ -49,6 +49,8 @@ uv run --locked jobagent status
 
 Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Triage validates quotes against the role excerpt and resume IDs against the profile, then retries an invalid response once. A score of 4 or 5 requires a direct qualifications match. A 5 also requires multiple distinct pieces of evidence from the posting and the profile. The saved explanation uses the cited resume fact. Model calls and rejection reasons are written to `data/traces/`.
 
+Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
+
 Stop `llama-server` with Ctrl+C when triage finishes to release the model's memory. Discord reads the saved picks and feedback from SQLite.
 
 ## Save the daily shortlist

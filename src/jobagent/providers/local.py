@@ -63,6 +63,7 @@ class LocalModel:
             ],
             "temperature": 0,
             "max_tokens": 384,
+            "reasoning_effort": "none",
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": "job_triage", "strict": True, "schema": schema},
@@ -70,11 +71,19 @@ class LocalModel:
         }
         data = _request(self.client, "POST", f"{self.base_url}/chat/completions", json=payload)
         try:
-            choice = data["choices"][0]
-            content = choice["message"]["content"]
+            message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as error:
             raise LocalModelError("The local server returned an invalid completion.") from error
+        if not isinstance(message, dict):
+            raise LocalModelError("The local server returned an invalid completion.")
+        content = message.get("content")
         if not isinstance(content, str) or not content.strip():
+            reasoning = message.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning.strip():
+                raise LocalModelError(
+                    "The local model returned reasoning without a JSON answer. "
+                    "Restart llama-server with --reasoning off and retry triage."
+                )
             raise LocalModelError("The local server returned an empty completion.")
         return content
 

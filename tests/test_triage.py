@@ -7,7 +7,7 @@ import pytest
 from jobagent.cli import main
 from jobagent.db import connect_db, database_counts, save_jobs
 from jobagent.pipeline.normalize import Job
-from jobagent.providers.local import local_base_url
+from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
 
 
 def _mock_local_model(monkeypatch, answer):
@@ -22,6 +22,7 @@ def _mock_local_model(monkeypatch, answer):
         payload = json.loads(request.content)
         assert payload["model"] == "fixture-local"
         assert "tools" not in payload
+        assert payload["reasoning_effort"] == "none"
         schema = payload["response_format"]["json_schema"]
         assert schema["strict"] is True
         track, other = schema["schema"]["anyOf"]
@@ -134,6 +135,20 @@ def test_location_filter_precedes_any_model_call(database, postings, sample_data
     assert main(_args(database, sample_data)) == 0
     assert requests == []
     assert database_counts(database)["job_scores"] == 0
+
+
+def test_reasoning_only_completion_explains_how_to_retry():
+    def respond(request):
+        assert json.loads(request.content)["reasoning_effort"] == "none"
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "length",
+            "message": {"content": "", "reasoning_content": "Fixture reasoning"},
+        }]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        model = LocalModel(client, "http://127.0.0.1:8080/v1", "fixture-local")
+        with pytest.raises(LocalModelError, match="Restart llama-server with --reasoning off"):
+            model.complete("Fixture posting", {"type": "object"})
 
 
 def test_transferable_score_uses_only_known_resume_facts(database, postings, sample_data, monkeypatch):

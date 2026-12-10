@@ -49,3 +49,9 @@
 - Verified with 127 passing tests and the wheel build. Tests simulate Discord login and API responses, exercise the installed client's serialization, and check the button flows and repeat delivery. Live setup can be checked with the owner's server using the [setup guide](discord.md).
 - Reproduced the local model connection error with a disposable database, then started Qwen2.5 3B in llama.cpp and scored one fixture successfully. Selection ran after the server was stopped.
 - The next checkpoint schedules delivery, adds startup catch-up and health reporting, and manages the local model around triage.
+
+### Qwen3.5 compatibility fix
+
+- Reproduced the empty response on Qwen3.5 4B Q6_K with llama.cpp build 13132. The previous request spent its 384-token budget on reasoning and returned an empty answer. Requesting reasoning effort `none` let the same posting produce a valid structured score.
+- Added a diagnostic for a server that returns reasoning without an answer. All 128 tests passed, and the earlier Qwen2.5 3B setup still scored a fixture successfully.
+- Replayed the six eligible postings from the five-board snapshot with Qwen3.5 4B. All six scores saved, and the highest score was 3/5, leaving all daily slots empty.
