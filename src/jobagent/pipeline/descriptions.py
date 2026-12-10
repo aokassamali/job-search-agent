@@ -32,8 +32,28 @@ _BOILERPLATE = re.compile(
     re.IGNORECASE,
 )
 _PREFERRED_HEADING = re.compile(
-    r"(?im)^(?:preferred (?:qualifications|experience|skills)|nice to have|"
+    r"(?im)^[ \t]*(?:preferred (?:qualifications|experience|skills)|nice to haves?|"
     r"strong candidates may also have experience with)\s*:?\s*$",
+)
+_REQUIRED_HEADING = re.compile(
+    r"(?im)^[ \t]*(?:(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|"
+    r"what you(?:['’]ll| will) (?:bring|need)|you may be a good fit if(?: you)?)\s*:?\s*$",
+)
+_AFTER_QUALIFICATIONS = re.compile(
+    r"(?im)^[ \t]*(?:representative projects|about (?:us|the company)|"
+    r"(?:estimated )?(?:annual )?(?:salary|compensation)(?: range)?)\b",
+)
+_OPTIONAL_CRITERION = re.compile(
+    r"^(?:preferred|optional|bonus)\b|\b(?:preferred|desirable|is a (?:plus|bonus))\s*[.!]?$",
+    re.IGNORECASE,
+)
+_DOCTORATE = r"(?:ph\.?d\.?|doctorate|doctoral degree)"
+_DOCTORATE_REQUIREMENT = re.compile(
+    rf"^(?:(?:an?|completed|required|must have|must hold)\s+)*{_DOCTORATE}\b", re.IGNORECASE,
+)
+_DEGREE_ALTERNATIVE = re.compile(
+    r"\b(?:equivalent|preferred|desirable|a plus|or (?:an? )?(?:master|bachelor|m\.?s\b|b\.?s\b|experience))",
+    re.IGNORECASE,
 )
 _EXPERIENCE_MINIMUM = re.compile(
     r"(?im)^[ \t]*(?:[-•][ \t]*)?(?:have[ \t]+)?"
@@ -80,6 +100,32 @@ def experience_minimum(role: str) -> int | None:
         ),
         default=None,
     )
+
+
+def qualification_inputs(role: str) -> tuple[list[str], str]:
+    """Return explicit qualifications and the role text that precedes qualifications and preferences."""
+    required = _REQUIRED_HEADING.search(role)
+    preferred = _PREFERRED_HEADING.search(role)
+    if required is None:
+        return [], role[:preferred.start()] if preferred else role
+    section = role[required.end():]
+    ends = (_PREFERRED_HEADING.search(section), _AFTER_QUALIFICATIONS.search(section))
+    section = section[:min((end.start() for end in ends if end), default=len(section))]
+    criteria = [line.strip(" \t-•") for line in section.splitlines()]
+    return [line for line in criteria if line and not _OPTIONAL_CRITERION.search(line)], role[:required.start()]
+
+
+def doctorate_requirement(required: list[str]) -> str | None:
+    return next((
+        line for line in required
+        if _DOCTORATE_REQUIREMENT.match(line) and not _DEGREE_ALTERNATIVE.search(line)
+    ), None)
+
+
+def documents_doctorate(fact: str) -> bool:
+    return bool(re.search(
+        rf"\b{_DOCTORATE}\b(?!\.?\s+(?:student|candidate|program|in progress)\b)", fact, re.IGNORECASE,
+    ))
 
 
 def matches_duties(duties: tuple[str, ...], terms: tuple[str, ...]) -> bool:

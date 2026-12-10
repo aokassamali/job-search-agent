@@ -42,16 +42,16 @@ curl -fsS http://127.0.0.1:8080/health
 curl -fsS http://127.0.0.1:8080/v1/models
 ```
 
-Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Include the experience, research, education, and skills you want scored. Triage sends every resume entry and the full stored posting to the model. It uses resume IDs to ground strong matches. Optional `goals` guide how it weighs the job's duties and career value. An optional `experience_years_upper_bound` caps fit at 3 when a stated minimum exceeds the total experience documented by the resume. You can add private copies of the track rubrics under `data/rubrics/`.
+Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Give each accomplishment its own unique ID and describe its scope, including independent project work. Include the experience, research, education, and skills you want scored. The local model sees every resume entry and the full stored posting when assessing qualifications. Optional `goals` guide the work alignment assessment. An optional `experience_years_upper_bound` caps fit at 3 when a stated minimum exceeds the total experience documented by the resume. You can add private copies of the track rubrics under `data/rubrics/`.
 
 ```sh
 uv run --locked jobagent triage
 uv run --locked jobagent status
 ```
 
-Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh previously scored roles that are still eligible and unshown, for example after updating your resume. Each replacement requires a valid new score. Triage grades work alignment from the duties and goals, and grades resume fit from the documented work and required qualifications. Resume fit of 4 or 5 requires evidence of core qualifications. Triage validates the job quotes and resume IDs, then retries an invalid response once. Model calls and rejection reasons are written to `data/traces/`.
+Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh previously scored roles that are still eligible and unshown, for example after updating your resume. Each replacement requires a valid new score. Triage assesses work alignment from duties and goals, then compares core requirements with the resume. Additional checks for proposed strong matches compare each requirement with the cited resume text and review the match in the context of the role's duties. Partial or missing evidence for a core requirement caps fit at 3. A clearly required doctorate without a documented doctorate caps fit at 2. The shortlist links a requirement to the resume evidence cited for it. The raw structured assessments and retry errors are written to `data/traces/`.
 
-On upgrade, the agent migrates the local database to schema 2. Existing picks, feedback, and Discord message IDs are carried forward. Eligible scores from the previous schema enter the next triage pass with the new rubric.
+On upgrade, the agent migrates the local database to schema 3. The next triage pass reevaluates eligible unshown postings with older scores. Previously saved picks keep their scores, ranks, feedback, and Discord message IDs.
 
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 

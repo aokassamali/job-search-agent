@@ -6,7 +6,7 @@ import json
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import connect_db, database_counts, save_job_score, save_jobs
+from jobagent.db import connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import select_daily
 
@@ -125,6 +125,27 @@ def test_select_uses_latest_score_instead_of_old_fit(database, sample_data, add_
     _score(database, downgraded, "second-model", "da", 3, NOW)
     result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
     assert result.picks == ()
+
+
+def test_v2_scores_wait_for_retriage_before_entering_the_shortlist(database, sample_data, add_score):
+    shown = add_score("Data Analyst Already Shown", fit=5)
+    pending = add_score("Data Analyst Still Pending", fit=5)
+    config = sample_data.parent / "config.yaml"
+    with connect_db(database) as connection:
+        connection.execute("INSERT INTO picks VALUES (?, '2026-12-08', 'da', 1, '100')", (shown,))
+        connection.execute("INSERT INTO feedback (job_id, action) VALUES (?, 'later')", (shown,))
+        connection.execute("ALTER TABLE job_scores DROP COLUMN score_revision")
+        connection.execute("PRAGMA user_version = 2")
+
+    assert main(["--data-dir", str(database.parent), "status"]) == 0
+    assert select_daily(database, config, set(), now=NOW).picks == ()
+    assert [job.id for job in read_stored_jobs(database) if not job.already_seen] == [pending]
+    _score(database, pending, "fixture-model", "da", 4, NOW)
+    picks = select_daily(database, config, set(), now=NOW).picks
+    assert [(pick.job_id, pick.fit) for pick in picks] == [(pending, 4)]
+    with connect_db(database, read_only=True) as connection:
+        assert connection.execute("SELECT discord_message_id FROM picks WHERE job_id = ?", (shown,)).fetchone() == ("100",)
+        assert connection.execute("SELECT action FROM feedback WHERE job_id = ?", (shown,)).fetchone() == ("later",)
 
 
 def test_select_keeps_saved_track_after_another_model_score(database, sample_data, add_score):

@@ -8,7 +8,8 @@ import sqlite3
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+SCORE_REVISION = 1
 
 _SCORES_SCHEMA = """
     CREATE TABLE job_scores (
@@ -17,6 +18,7 @@ _SCORES_SCHEMA = """
         track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle', 'biz', 'other')),
         fit INTEGER NOT NULL CHECK (fit BETWEEN 1 AND 5),
         work_alignment INTEGER CHECK (work_alignment BETWEEN 1 AND 5),
+        score_revision INTEGER NOT NULL DEFAULT 0 CHECK (score_revision >= 0),
         years_required REAL CHECK (years_required >= 0),
         work_mode TEXT CHECK (work_mode IN ('remote', 'hybrid', 'onsite')),
         reason TEXT NOT NULL,
@@ -116,6 +118,10 @@ def initialize_db(path: Path) -> None:
                 connection.execute(statement)
         elif version == 1:
             _upgrade_ranked_picks(connection)
+        elif version == 2:
+            connection.execute("""
+                ALTER TABLE job_scores ADD COLUMN score_revision INTEGER NOT NULL DEFAULT 0 CHECK (score_revision >= 0)
+            """)
         else:
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -124,7 +130,7 @@ def initialize_db(path: Path) -> None:
 def upgrade_db_if_needed(path: Path) -> None:
     with connect_db(path, read_only=True) as connection:
         version = _schema_version(connection)
-    if version == 1:
+    if version in (1, 2):
         initialize_db(path)
 
 
@@ -191,14 +197,14 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False) -> Iterator[St
             """
             SELECT jobs.*,
                    (? AND EXISTS(
-                       SELECT 1 FROM job_scores WHERE job_id = jobs.id AND work_alignment IS NOT NULL
+                       SELECT 1 FROM job_scores WHERE job_id = jobs.id AND score_revision = ?
                    ))
                    OR EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id)
                    OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
             FROM jobs
             ORDER BY jobs.id
             """,
-            (not include_scored,),
+            (not include_scored, SCORE_REVISION),
         )
         for row in rows:
             fields = dict(row)
@@ -220,9 +226,9 @@ def save_job_score(
         cursor = connection.execute(
             """
             INSERT INTO job_scores (
-                job_id, model, track, fit, work_alignment, years_required, work_mode, reason, evidence, flags
+                job_id, model, track, fit, work_alignment, years_required, work_mode, reason, evidence, flags, score_revision
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE NOT ? OR (
                 NOT EXISTS (SELECT 1 FROM picks WHERE job_id = ?)
                 AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = ?)
@@ -236,16 +242,16 @@ def save_job_score(
                 reason = excluded.reason,
                 evidence = excluded.evidence,
                 flags = excluded.flags,
+                score_revision = excluded.score_revision,
                 scored_at = excluded.scored_at
-            WHERE (? OR (job_scores.work_alignment IS NULL AND excluded.work_alignment IS NOT NULL))
+            WHERE (? OR job_scores.score_revision < excluded.score_revision)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = job_scores.job_id)
               AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = job_scores.job_id)
             """,
             (
                 job_id, model, score["track"], score["fit"], score.get("work_alignment"), score["years_required"],
                 score["work_mode"], score["reason"], json.dumps(score["evidence"]),
-                json.dumps(score["flags"]),
-                refresh_unshown, job_id, job_id, refresh_unshown,
+                json.dumps(score["flags"]), SCORE_REVISION, refresh_unshown, job_id, job_id, refresh_unshown,
             ),
         )
         return cursor.rowcount == 1

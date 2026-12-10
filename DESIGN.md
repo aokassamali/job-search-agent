@@ -8,7 +8,7 @@ The target is a personal WSL2 Ubuntu installation on a GPU-equipped Windows PC. 
 
 Company career boards are the first sources. Fetch adapters use the public Greenhouse, Lever, and Ashby APIs and normalize postings into a shared record. The hiring.cafe connector is a later v0 source. Each adapter can fail independently. Missing posted dates are allowed in storage because a feed may supply only an update time or no date.
 
-The code filters clear misses and records ATS effort. Titles and duties both guide discovery. A local model grades work alignment from the job duties and goals, and resume fit from evidence of core work and required qualifications. The pipeline validates role quotes and resume IDs. Material gaps in core qualifications cap the resume fit score.
+The code filters clear misses and records ATS effort. Titles and duties both guide discovery. A local model assesses work alignment from the job duties and goals. It compares core qualifications with specific resume facts and checks the proposed strongest matches against the exact evidence before deriving resume fit. Preferred qualifications inform the role's scope. Material gaps in core qualifications cap the resume fit score.
 
 The daily shortlist ranks openings by the average of work alignment and resume fit. The default floors are alignment 3 and fit 4. Equal averages favor stronger resume evidence, lower application effort, freshness, and target companies. Unshown scores stay eligible for 14 days. Saved picks survive a restart and hold their rank for the configured local day.
 

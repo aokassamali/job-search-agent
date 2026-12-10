@@ -35,7 +35,7 @@ def test_initialization_preserves_existing_state(database, postings):
         "runs": 0,
     }
     with connect_db(database, read_only=True) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
 
 
 def test_concurrent_initializations_create_one_schema(tmp_path):
@@ -49,13 +49,13 @@ def test_concurrent_initializations_create_one_schema(tmp_path):
 def test_initialization_rejects_a_newer_schema(tmp_path):
     path = tmp_path / "newer.db"
     with connect_db(path) as connection:
-        connection.execute("PRAGMA user_version = 3")
+        connection.execute("PRAGMA user_version = 4")
 
-    with pytest.raises(DatabaseSchemaError, match="found 3"):
+    with pytest.raises(DatabaseSchemaError, match="found 4"):
         initialize_db(path)
 
     with connect_db(path, read_only=True) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
 
 
 def test_initialization_rolls_back_if_schema_creation_fails(tmp_path):

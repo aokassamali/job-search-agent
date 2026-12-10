@@ -234,8 +234,8 @@ def test_existing_scores_picks_and_feedback_exclude_jobs_from_triage(database, p
         connection.execute("UPDATE jobs SET first_seen_at = '2026-12-08T00:00:00Z'")
         connection.execute(
             """
-            INSERT INTO job_scores (job_id, model, track, fit, work_alignment, reason, evidence)
-            VALUES (1, 'fixture-model', 'da', 4, 3, 'Product experiments', '[]')
+            INSERT INTO job_scores (job_id, model, track, fit, work_alignment, reason, evidence, score_revision)
+            VALUES (1, 'fixture-model', 'da', 4, 3, 'Product experiments', '[]', 1)
             """,
         )
         connection.execute("INSERT INTO picks VALUES (2, '2026-12-08', 'da', 1, '100')")

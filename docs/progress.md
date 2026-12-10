@@ -68,3 +68,11 @@
 - Schema 2 migrates old scores and dated picks and carries forward job IDs, Discord message IDs, and feedback. Eligible unshown jobs with a legacy score enter triage using the new rubric.
 - Expanded discovery to finance, strategy, and business operations. The 30-day intake and the Chime, Affirm, and Faire feeds produced a live snapshot of 1,276 unique listings and 16 eligible candidates across five employers. Nine candidates matched business and finance discovery. A repeat fetch added one new listing and skipped all previously seen rows.
 - The tests cover both score floors, several picks from one track, resuming Discord delivery, and migration of historical scores and feedback. All 141 tests passed. Qwen3.5 4B saved both scores on four live business and finance postings. Each scored below the resume fit floor. A fictional associate-level role matched to the profile scored 5/5 for work alignment and 4/5 for resume fit and reached the ranked shortlist.
+
+### Qualification evidence and fit calibration
+
+- Replayed the committed scorer on three public postings flagged during shortlist review. It reused unrelated resume facts and returned a strong fit score even while explicitly flagging an unmet degree requirement.
+- Split work alignment from qualification assessment. Proposed strong fits now get separate evidence and scope checks against the exact resume entries. A required doctorate without a documented match caps fit at 2. Adjacent business work can clear the work alignment floor with a 3.
+- Schema 3 keeps older scores as history and queues eligible, unshown roles for a fresh assessment before selection. Saved picks and feedback keep their links.
+- The end-to-end replay with Qwen3.5 4B scored all five cases successfully. The three flagged postings fell below the resume fit floor. Two fictional controls with documented pricing and associate-level finance work both reached the shortlist.
+- All 147 tests and the wheel build passed. The migration also passed on a copy of the baseline replay database. A larger review set should measure both inappropriate picks and credible matches that the scorer misses.

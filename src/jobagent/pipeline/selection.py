@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from jobagent.db import check_schema, connect_db
+from jobagent.db import SCORE_REVISION, check_schema, connect_db
 from jobagent.pipeline.filters import Effort, application_effort, load_filter_policy, posting_timestamp
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.titles import words
@@ -19,7 +19,7 @@ _SCORED_JOBS = """
                    PARTITION BY job_id ORDER BY julianday(scored_at) DESC, rowid DESC
                ) AS score_order
         FROM job_scores
-        WHERE work_alignment IS NOT NULL
+        WHERE work_alignment IS NOT NULL AND score_revision = ?
     )
     SELECT jobs.*, score.track, score.fit, score.work_alignment,
            score.work_mode, score.reason, score.evidence
@@ -107,7 +107,7 @@ def select_daily(
                   AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id)
                   AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
                 """,
-                (min_fit, min_alignment, cutoff),
+                (SCORE_REVISION, min_fit, min_alignment, cutoff),
             )
             for row in sorted(candidates, key=lambda item: _rank_key(item, target_names)):
                 if row["track"] not in tracks:
