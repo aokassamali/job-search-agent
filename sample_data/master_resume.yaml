@@ -1,0 +1,17 @@
+{
+  "candidate": "Example candidate",
+  "bullets": [
+    {
+      "id": "example-exp-01",
+      "role": "Data scientist",
+      "organization": "Example Research Studio",
+      "text": "Designed product experiments and built a monitoring report for experiment quality."
+    },
+    {
+      "id": "example-ml-01",
+      "role": "ML project contributor",
+      "organization": "Example Research Studio",
+      "text": "Built a Python evaluation harness and compared retrieval models on a labeled test set."
+    }
+  ]
+}

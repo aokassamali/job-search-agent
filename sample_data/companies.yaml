@@ -1,0 +1,9 @@
+{
+  "companies": [
+    {"name": "Rainline Analytics", "ats": "greenhouse", "board": "example-rainline"},
+    {"name": "Tern Metrics", "ats": "greenhouse", "board": "example-tern"},
+    {"name": "Aster Forecasting", "ats": "lever", "board": "example-aster"},
+    {"name": "Lumen Ecology", "ats": "lever", "board": "example-lumen"},
+    {"name": "Halcyon Research", "ats": "ashby", "board": "example-halcyon"}
+  ]
+}

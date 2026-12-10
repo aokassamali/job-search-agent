@@ -1,0 +1,57 @@
+[
+  {
+    "source": "greenhouse",
+    "company": "Rainline Analytics",
+    "title": "Product Analyst",
+    "location": "Remote, United States",
+    "url": "https://rainline.example/jobs/1",
+    "ats": "greenhouse",
+    "posted_at": null,
+    "raw_text": "Design controlled experiments and analyze activation funnels.",
+    "dedupe_key": "rainline analytics|product analyst|remote united states"
+  },
+  {
+    "source": "greenhouse",
+    "company": "Tern Metrics",
+    "title": "Data Analyst",
+    "location": "San Francisco, CA",
+    "url": "https://tern.example/jobs/2",
+    "ats": "greenhouse",
+    "posted_at": null,
+    "raw_text": "Refresh existing dashboards and circulate prewritten weekly summaries.",
+    "dedupe_key": "tern metrics|data analyst|san francisco ca"
+  },
+  {
+    "source": "lever",
+    "company": "Aster Forecasting",
+    "title": "Data Scientist",
+    "location": "Oakland, CA",
+    "url": "https://aster.example/jobs/3",
+    "ats": "lever",
+    "posted_at": null,
+    "raw_text": "Build demand forecasts and validate them against out-of-sample baselines.",
+    "dedupe_key": "aster forecasting|data scientist|oakland ca"
+  },
+  {
+    "source": "lever",
+    "company": "Lumen Ecology",
+    "title": "Research Scientist",
+    "location": "San Francisco, CA",
+    "url": "https://lumen.example/jobs/4",
+    "ats": "lever",
+    "posted_at": null,
+    "raw_text": "Conduct field studies of estuary bird populations and maintain survey records.",
+    "dedupe_key": "lumen ecology|research scientist|san francisco ca"
+  },
+  {
+    "source": "ashby",
+    "company": "Halcyon Research",
+    "title": "Research Engineer",
+    "location": "Remote, United States",
+    "url": "https://halcyon.example/jobs/5",
+    "ats": "ashby",
+    "posted_at": null,
+    "raw_text": "Build evaluation pipelines for language models and design benchmark ablations.",
+    "dedupe_key": "halcyon research|research engineer|remote united states"
+  }
+]

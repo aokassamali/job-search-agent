@@ -1,0 +1,38 @@
+{
+  "schedule": {
+    "timezone": "America/Los_Angeles",
+    "nightly_at": "02:00",
+    "post_at": "07:00"
+  },
+  "selection": {
+    "posting_max_age_days": 7,
+    "unshown_retention_days": 14,
+    "minimum_fit": 4,
+    "max_daily_picks": 3,
+    "max_picks_per_track": 1
+  },
+  "tracks": {
+    "da": {
+      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"operations analyst\"",
+      "deny_title_terms": ["intern", "director"],
+      "rubric": "rubrics/da.md"
+    },
+    "ds": {
+      "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\"",
+      "deny_title_terms": ["intern", "director"],
+      "rubric": "rubrics/ds.md"
+    },
+    "mle": {
+      "title_query": "\"machine learning engineer\" OR \"ml engineer\" OR \"ai/ml engineer\" OR \"ai / ml engineer\" OR \"ai engineer\" OR \"applied ai engineer\" OR \"senior ai engineer\" OR \"generative ai engineer\" OR \"agentic ai engineer\" OR \"research engineer\" OR \"ai research engineer\" OR \"senior machine learning engineer\" OR \"machine learning scientist\" OR \"machine learning researcher\" OR \"llm model developer\" OR \"large language model architect\" OR \"research scientist\" OR \"ai research scientist\" OR \"member of technical staff\" OR (\"software engineer\" AND (\"machine learning\" OR \"AI\" OR \"Deep Learning\" OR \"AI/ML\"))",
+      "deny_title_terms": ["intern", "director"],
+      "rubric": "rubrics/mle.md"
+    }
+  },
+  "providers": {
+    "triage": {
+      "backend": "local",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "parallel_slots": 2
+    }
+  }
+}

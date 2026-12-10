@@ -1,0 +1,6 @@
+url,action,track
+https://rainline.example/jobs/1,apply,da
+https://tern.example/jobs/2,skip,da
+https://aster.example/jobs/3,apply,ds
+https://lumen.example/jobs/4,skip,other
+https://halcyon.example/jobs/5,apply,mle
