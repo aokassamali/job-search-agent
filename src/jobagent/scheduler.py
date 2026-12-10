@@ -1,0 +1,305 @@
+"""Reconcile the latest scheduled night against its durable SQLite checkpoints."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
+import json
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from jobagent.db import SCORE_REVISION, connect_db
+from jobagent.pipeline.fetch import fetch_boards
+from jobagent.pipeline.filters import schedule_timezone
+from jobagent.pipeline.selection import select_daily
+from jobagent.pipeline.triage import triage_database
+from jobagent.providers.server import model_server
+from jobagent.sources.boards import Board
+
+
+RETRY = timedelta(minutes=15)
+
+
+@dataclass(frozen=True)
+class Schedule:
+    zone: ZoneInfo
+    nightly: time
+    post: time
+
+    @classmethod
+    def load(cls, path: Path):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        zone = schedule_timezone(config)
+        settings = config.get("schedule", {})
+        try:
+            nightly, post = (
+                datetime.strptime(settings.get(key, default), "%H:%M").time()
+                for key, default in (("nightly_at", "02:00"), ("post_at", "07:00"))
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError("Use HH:MM for schedule.nightly_at and schedule.post_at.") from error
+        if nightly >= post:
+            raise ValueError("schedule.post_at must be later than schedule.nightly_at on the same day.")
+        return cls(zone, nightly, post)
+
+    def cycle(self, now: datetime) -> date:
+        local = now.astimezone(self.zone)
+        today = local.date()
+        # Compare instants to keep a repeated local hour from going backwards.
+        start = datetime.combine(today, self.nightly, self.zone).astimezone(UTC)
+        return today if now.astimezone(UTC) >= start else today - timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class Result:
+    status: str = "succeeded"
+    counts: dict = field(default_factory=dict)
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class Stage(Result):
+    started: str = ""
+    finished: str | None = None
+
+    def retry_due(self, now: datetime) -> bool:
+        if self.status == "succeeded":
+            return False
+        return self.finished is None or now - datetime.fromisoformat(self.finished) >= RETRY
+
+
+def read_stages(db: Path, day: date) -> dict[str, Stage]:
+    with connect_db(db, read_only=True) as conn:
+        rows = conn.execute(
+            "SELECT kind, status, counts, error, started_at, finished_at FROM runs WHERE run_date = ?",
+            (day.isoformat(),),
+        )
+        return {kind: Stage(status, json.loads(counts), error, start, end)
+                for kind, status, counts, error, start, end in rows}
+
+
+@contextmanager
+def scheduler_lock(db: Path):
+    # On WSL/Linux the kernel releases this lock even after SIGKILL.
+    import fcntl
+
+    with db.with_suffix(".scheduler.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("The scheduler is already running for this database. Use jobagent status.") from error
+        yield
+
+
+class Night:
+    def __init__(self, db: Path, day: date, clock: Callable[[], datetime]):
+        self.db, self.day, self.clock = db, day, clock
+        self.stages = read_stages(db, day)
+
+    def save(self, name: str, result: Result) -> Stage:
+        old = self.stages.get(name)
+        stamp = self.clock().astimezone(UTC).isoformat()
+        stage = Stage(result.status, result.counts, result.error, old.started if old else stamp,
+                      None if result.status == "running" else stamp)
+        with connect_db(self.db) as conn:
+            conn.execute("""
+                INSERT INTO runs (kind, run_date, started_at, finished_at, status, counts, error)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(kind, run_date) DO UPDATE SET
+                    finished_at=excluded.finished_at, status=excluded.status, counts=excluded.counts, error=excluded.error
+            """, (name, self.day.isoformat(), stage.started, stage.finished, stage.status,
+                  json.dumps(stage.counts), stage.error))
+        self.stages[name] = stage
+        return stage
+
+    async def step(self, name: str, action: Callable[[dict], Awaitable[Result]], *, refresh=False) -> Stage:
+        old = self.stages.get(name)
+        if old and not refresh and not old.retry_due(self.clock()):
+            return old
+        counts = old.counts if old else {}
+        self.save(name, Result("running", counts))
+        try:
+            result = await action(counts)
+        except Exception as error:
+            # A failed external operation stays retryable. Process cancellation leaves "running".
+            result = Result("failed", self.stages[name].counts, str(error) or type(error).__name__)
+        return self.save(name, result)
+
+
+class Pipeline:
+    def __init__(self, db: Path, config: Path, boards: list[Board], profile: Path):
+        self.db, self.config, self.boards, self.profile = db, config, boards, profile
+        self.schedule = Schedule.load(config)
+
+    async def fetch(self, counts: dict) -> Result:
+        sources = {}
+        pending = []
+        for board in self.boards:
+            key = f"{board.ats}/{board.slug}"
+            saved = counts.get("sources", {}).get(key)
+            if saved and saved["ok"]:
+                sources[key] = saved
+            else:
+                pending.append(board)
+        for result in await asyncio.to_thread(fetch_boards, self.db, pending):
+            board = result.board
+            sources[f"{board.ats}/{board.slug}"] = {
+                "name": board.name, "ok": result.error is None, "fetched": result.fetched,
+                "inserted": result.inserted, "malformed": result.malformed, "error": result.error,
+            }
+        ok = sum(source["ok"] for source in sources.values())
+        status = "succeeded" if ok == len(self.boards) else "partial" if ok else "failed"
+        errors = [f"{s['name']} ({s['error']})" for s in sources.values() if not s["ok"]]
+        return Result(status, {"sources": sources, "ok": ok}, ", ".join(errors) or None)
+
+    def score_count(self) -> int:
+        with connect_db(self.db, read_only=True) as conn:
+            return conn.execute("SELECT COUNT(*) FROM job_scores WHERE score_revision=?", (SCORE_REVISION,)).fetchone()[0]
+
+    async def triage(self, night: Night, previous: dict, sources: int, as_of: datetime) -> Result:
+        baseline = previous.get("baseline")
+        if baseline is None:
+            baseline = self.score_count()
+        counts = {**previous, "sources": sources, "baseline": baseline}
+        night.save("triage", Result("running", counts))
+
+        def record_calls(calls, invalid):
+            night.save("triage", Result("running", {
+                **counts, "calls": previous.get("calls", 0) + calls, "invalid": previous.get("invalid", 0) + invalid,
+            }))
+
+        run = await asyncio.to_thread(triage_database, self.db, self.config, self.profile,
+                                      now=as_of, server=model_server, report_calls=record_calls)
+        counts.update(scored=self.score_count() - baseline, pending=len(run.failed),
+                      calls=previous.get("calls", 0) + run.calls, invalid=previous.get("invalid", 0) + run.invalid)
+        return Result("partial" if run.failed else "succeeded", counts,
+                      f"{len(run.failed)} postings still need a score" if run.failed else None)
+
+    async def select(self, as_of: datetime, complete: bool) -> Result:
+        selection = await asyncio.to_thread(select_daily, self.db, self.config, {b.name for b in self.boards}, now=as_of)
+        count = len(selection.picks)
+        if not count and not complete:
+            return Result("partial", {"picks": 0}, "Waiting for complete coverage before posting an empty day")
+        return Result(counts={"picks": count})
+
+    async def tick(self, deliver, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
+        now = clock()
+        schedule = self.schedule
+        day = schedule.cycle(now)
+        recovered = await self.post_saved_before(day, deliver, report, clock)
+        night = Night(self.db, day, clock)
+        if night.stages.get("post", Stage("pending")).status != "succeeded":
+            # Before the next night starts, a pending digest retains its original local date.
+            as_of = min(now, datetime.combine(day, time.max, schedule.zone).astimezone(UTC))
+            morning = datetime.combine(day, schedule.post, schedule.zone).astimezone(UTC)
+            fetch = await night.step("fetch", self.fetch)
+            sources = fetch.counts.get("ok", 0)
+            if sources:
+                prior = night.stages.get("triage")
+                triaged = await night.step("triage", lambda prev: self.triage(night, prev, sources, as_of),
+                                            refresh=bool(prior and prior.counts.get("sources", 0) < sources))
+                complete = fetch.status == triaged.status == "succeeded"
+                if complete or (clock() >= morning and triaged.status in {"partial", "succeeded"}):
+                    prior = night.stages.get("select")
+                    selected = await night.step("select", lambda _: self.select(as_of, complete),
+                                                refresh=bool(complete and prior and prior.status == "partial"))
+                    if selected.status == "succeeded" and clock() >= morning and schedule.cycle(clock()) == day:
+                        async def post(previous):
+                            sent = await deliver(as_of)
+                            return Result(counts={"sent": sent, "picks": selected.counts["picks"]})
+
+                        await night.step("post", post)
+
+        await update_health(night, schedule, report)
+        return recovered and all(stage.status == "succeeded" for stage in night.stages.values())
+
+    async def post_saved_before(self, today, deliver, report, clock):
+        # Reserving a daily rank excludes it from future selection. Recover real saved
+        # picks under their own date even when the next night began during downtime.
+        with connect_db(self.db, read_only=True) as conn:
+            pending = conn.execute("""
+                SELECT p.pick_date, COUNT(*) FROM picks AS p
+                JOIN runs AS s ON s.run_date=p.pick_date AND s.kind='select'
+                LEFT JOIN runs AS d ON d.run_date=p.pick_date AND d.kind='post'
+                WHERE p.pick_date < ? AND p.score_revision=? AND COALESCE(d.status, '') != 'succeeded'
+                GROUP BY p.pick_date ORDER BY p.pick_date
+            """, (today.isoformat(), SCORE_REVISION)).fetchall()
+        for stamp, count in pending:
+            day = date.fromisoformat(stamp)
+            night = Night(self.db, day, clock)
+            if night.stages["select"].status != "succeeded":
+                night.save("select", Result(counts={"picks": count}))
+
+            async def post(previous):
+                sent = await deliver(datetime.combine(day, time.max, self.schedule.zone))
+                return Result(counts={"sent": sent, "picks": count})
+
+            result = await night.step("post", post)
+            await update_health(night, self.schedule, report)
+            if result.status != "succeeded":
+                return False
+        return True
+
+
+async def update_health(night: Night, schedule: Schedule, report):
+    summary = health_line(night, schedule)
+    health = night.stages.get("health")
+    changed = health is None or health.counts.get("summary") != summary
+    if changed:
+        night.save("health", Result(counts={"summary": summary}))
+        print(summary, flush=True)
+    if report is not None:
+        async def board(previous):
+            message = await report(night.day, summary, previous.get("message"))
+            return Result(counts={"summary": summary, "message": message})
+
+        prior = night.stages.get("board")
+        # Recover if the process stopped between saving health and updating Discord.
+        unsent = prior and prior.status == "succeeded" and prior.counts.get("summary") != summary
+        await night.step("board", board, refresh=changed or unsent)
+
+
+def health_line(night: Night, schedule: Schedule) -> str:
+    stages = night.stages
+    fetch = stages["fetch"]
+    sources = fetch.counts.get("sources", {})
+    summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} boards",
+               f"{sum(s['fetched'] for s in sources.values())} openings"]
+    triage = stages.get("triage")
+    if triage:
+        counts = triage.counts
+        summary.append(f"{counts.get('scored', 0)} newly scored")
+        invalid, calls = counts.get("invalid", 0), counts.get("calls", 0)
+        if invalid * 10 > calls:
+            summary.append(f"{invalid}/{calls} model replies failed JSON validation")
+    selected = stages.get("select")
+    if selected and selected.status == "succeeded":
+        count = selected.counts["picks"]
+        summary.append(f"{count} pick(s)" if count else "no qualifying picks")
+    for name in ("fetch", "triage", "select", "post"):
+        stage = stages.get(name)
+        if stage and stage.error:
+            summary.append(f"{name} {stage.status} · {' '.join(stage.error.split())[:240]}")
+    zero = {key for key, source in sources.items() if source["ok"] and not source["fetched"]}
+    for offset in (1, 2):
+        if not zero:
+            break
+        previous = read_stages(night.db, night.day - timedelta(days=offset)).get("fetch")
+        history = previous.counts.get("sources", {}) if previous else {}
+        zero &= {key for key, source in history.items() if source["ok"] and not source["fetched"]}
+    if zero:
+        summary.append("zero openings 3 days running at " + ", ".join(sources[key]["name"] for key in sorted(zero)))
+    start = datetime.fromisoformat(fetch.started)
+    scheduled = datetime.combine(night.day, schedule.nightly, schedule.zone).astimezone(UTC)
+    if start - scheduled >= RETRY:
+        summary.append(f"missed nightly start · caught up at {start.astimezone(schedule.zone):%H:%M %Z}")
+    with connect_db(night.db, read_only=True) as conn:
+        previous_day = conn.execute("SELECT MAX(run_date) FROM runs WHERE kind='fetch' AND run_date < ?",
+                                    (night.day.isoformat(),)).fetchone()[0]
+    if previous_day:
+        missed = (night.day - date.fromisoformat(previous_day)).days - 1
+        if missed:
+            summary.append(f"{missed} earlier nightly start(s) missed")
+    if stages.get("post", Stage("pending")).status == "succeeded":
+        summary.append("daily delivered")
+    return " · ".join(summary)

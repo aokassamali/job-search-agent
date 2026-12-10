@@ -1,0 +1,13 @@
+[Unit]
+Description=Job search scheduler and Discord feedback
+
+[Service]
+Type=simple
+ExecStart="%h/.local/share/jobagent/start"
+Restart=on-failure
+RestartSec=20
+KillMode=control-group
+UMask=0077
+
+[Install]
+WantedBy=default.target

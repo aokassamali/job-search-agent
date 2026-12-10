@@ -18,6 +18,8 @@ Discord delivers the picks and accepts Applied, Skip, or Later from the owner. A
 
 The bot keeps a Gateway connection open for button interactions. It stores the Discord message ID on each pick and checks recent bot-authored messages when recovering an interrupted delivery. Feedback requires the configured owner and channel and is recorded against the saved message ID.
 
+APScheduler checks the latest due local night once per minute and on startup. SQLite checkpoints fetch, triage, selection, delivery, and health. The process recovers saved, undelivered picks under their original dates. After multiple nights away it searches the latest due night once. A systemd user service and a Windows logon task keep the agent available while the owner is signed in. The [WSL scheduling guide](docs/scheduling.md) describes installation and recovery.
+
 ## Milestones
 
 | Milestone | Scope | Checkpoint |

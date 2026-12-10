@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from jobagent.db import connect_db, save_discord_feedback, save_job_score, save_jobs
-from jobagent.discord_bot import DiscordSettings, JobAgentBot, PickActions, deliver_daily, load_discord_settings
+from jobagent.discord_bot import DiscordSettings, JobAgentBot, PickActions, deliver_daily, deliver_health, load_discord_settings
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import read_daily_picks, select_daily
 
@@ -67,9 +67,9 @@ class FakeChannel:
         self.posts = []
         self.nonces = {}
 
-    async def history(self, *, limit):
-        assert limit == 100
-        for message in reversed(self.posts[-limit:]):
+    async def history(self, *, limit, after, oldest_first):
+        assert limit is None and after.tzinfo is not None and not oldest_first
+        for message in reversed(self.posts):
             yield message
 
     async def fetch_message(self, message_id):
@@ -365,6 +365,22 @@ def test_invalid_discord_id_and_token_redaction():
     assert SETTINGS.token not in repr(load_discord_settings(environ))
     with pytest.raises(ValueError, match="DISCORD_DAILY_CHANNEL_ID"):
         load_discord_settings({**environ, "DISCORD_DAILY_CHANNEL_ID": "#daily"})
+    assert load_discord_settings({**environ, "DISCORD_BOARD_CHANNEL_ID": "104"}).board_channel_id == 104
+
+
+def test_health_edits_the_same_report_after_an_outage_or_lost_message_link():
+    async def run():
+        channel = FakeChannel()
+        stamp = NOW.date().isoformat()
+        linked = await deliver_health(channel, stamp, "one board offline", None, BOT_ID)
+        # Other traffic can push the original out of the most recent hundred.
+        channel.posts.extend(FakeMessage(2000 + i, channel.posts[0].embeds[0], author=123) for i in range(110))
+        recovered = await deliver_health(channel, stamp, "all boards checked", None, BOT_ID)
+        assert recovered == linked and channel.posts[0].edits == 1
+        assert await deliver_health(channel, stamp, "all boards checked", linked, BOT_ID) == linked
+        assert len(channel.posts) == 111 and channel.posts[0].edits == 1
+
+    asyncio.run(run())
 
 
 def test_discord_login_serializes_buttons_and_deduplication_nonce(database, sample_data, add_pick, monkeypatch):

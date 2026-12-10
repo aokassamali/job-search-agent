@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -95,6 +96,8 @@ class TriageRun:
     queued: int
     scored: int
     failed: tuple[tuple[int, str], ...]
+    calls: int = 0
+    invalid: int = 0
 
 
 @dataclass(frozen=True)
@@ -136,9 +139,12 @@ def triage_database(
     *,
     limit: int | None = None,
     rescore: bool = False,
+    now: datetime | None = None,
+    server: Callable[[TriageSettings], AbstractContextManager] | None = None,
+    report_calls: Callable[[int, int], None] | None = None,
 ) -> TriageRun:
     policy = load_filter_policy(config_path)
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     pick_date = policy.pick_date(now)
     candidates = [
         candidate for candidate in filter_database(db_path, policy, now=now, include_scored=rescore)
@@ -161,7 +167,11 @@ def triage_database(
     trace_path = trace_dir / f"{datetime.now(UTC).date().isoformat()}.jsonl"
     scored = 0
     failed = []
-    with httpx.Client(timeout=120, trust_env=False, follow_redirects=False) as client:
+    calls = invalid = 0
+    with (
+        server(settings) if server else nullcontext(),
+        httpx.Client(timeout=120, trust_env=False, follow_redirects=False) as client,
+    ):
         model = LocalModel.connect(client, settings.base_url, settings.model)
         with ThreadPoolExecutor(max_workers=settings.parallel_slots) as pool:
             work = {
@@ -172,16 +182,20 @@ def triage_database(
                 for future in as_completed(work):
                     job = work[future].job
                     score, attempts = future.result()
+                    calls += len(attempts)
+                    invalid += sum(attempt["invalid_response"] for attempt in attempts)
                     for attempt in attempts:
                         trace.write(json.dumps(attempt, ensure_ascii=False) + "\n")
                     trace.flush()
+                    if report_calls:
+                        report_calls(calls, invalid)
                     if score is None:
                         failed.append((job.id, attempts[-1]["error"]))
                     else:
                         scored += save_job_score(
                             db_path, job.id, model.model, score, refresh_unshown=rescore, pick_date=pick_date,
                         )
-    return TriageRun(len(candidates), scored, tuple(sorted(failed)))
+    return TriageRun(len(candidates), scored, tuple(sorted(failed)), calls, invalid)
 
 
 def _load_settings(config_path: Path) -> TriageSettings:
@@ -417,6 +431,7 @@ def _assess[Assessment: BaseModel](
         output = None
         assessment = None
         error = None
+        invalid_response = False
         try:
             output = model.complete(request, schema, max_tokens=max_tokens)
             parsed = output_type.model_validate_json(output)
@@ -424,6 +439,7 @@ def _assess[Assessment: BaseModel](
             assessment = parsed
         except ValidationError:
             error = "Completion did not match the triage schema."
+            invalid_response = True
         except (LocalModelError, ValueError) as problem:
             error = str(problem)
         attempts.append({
@@ -435,6 +451,7 @@ def _assess[Assessment: BaseModel](
             "latency_ms": round((monotonic() - started) * 1000),
             "output": output,
             "error": error,
+            "invalid_response": invalid_response,
         })
         if assessment is not None:
             return assessment, attempts

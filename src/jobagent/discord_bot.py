@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
 from hashlib import blake2s
 import os
 from pathlib import Path
@@ -33,15 +34,18 @@ class DiscordSettings:
     token: str = field(repr=False)
     owner_id: int
     channel_id: int
+    board_channel_id: int | None = None
 
 
 def load_discord_settings(environ: Mapping[str, str]) -> DiscordSettings:
     token = environ.get("DISCORD_BOT_TOKEN", "").strip()
     if not token:
         raise ValueError("Set DISCORD_BOT_TOKEN in .env and run with uv run --env-file .env.")
-    return DiscordSettings(
-        token, _discord_id(environ, "DISCORD_OWNER_ID"), _discord_id(environ, "DISCORD_DAILY_CHANNEL_ID"),
-    )
+    daily = _discord_id(environ, "DISCORD_DAILY_CHANNEL_ID")
+    board = _discord_id(environ, "DISCORD_BOARD_CHANNEL_ID") if environ.get("DISCORD_BOARD_CHANNEL_ID", "").strip() else None
+    if board == daily:
+        raise ValueError("Use a separate status channel for DISCORD_BOARD_CHANNEL_ID or leave it empty.")
+    return DiscordSettings(token, _discord_id(environ, "DISCORD_OWNER_ID"), daily, board)
 
 
 def _discord_id(environ: Mapping[str, str], key: str) -> int:
@@ -74,26 +78,73 @@ class JobAgentBot(discord.Client):
         self,
         db_path: Path,
         settings: DiscordSettings,
-        selection: DailySelection,
-        delivered: dict[int, str],
+        selection: DailySelection | None = None,
+        delivered: dict[int, str] | None = None,
     ) -> None:
         super().__init__(intents=discord.Intents(guilds=True), allowed_mentions=_NO_MENTIONS)
         self.db_path = db_path
         self.settings = settings
         self.selection = selection
-        self.delivered = delivered
+        self.delivered = delivered or {}
 
     async def setup_hook(self) -> None:
         if self.application and self.application.interactions_endpoint_url:
             raise ValueError("Clear Interactions Endpoint URL in the Discord Developer Portal to receive button clicks.")
         self.add_view(PickActions(self.db_path, self.settings))
-        channel = await self.fetch_channel(self.settings.channel_id)
+        if self.selection is not None:
+            sent = await self.send_selection(self.selection, self.delivered)
+            print(f"Discord sent {sent} new picks for {self.selection.date}. Keep this command running for feedback.", flush=True)
+
+    async def text_channel(self, channel_id: int) -> discord.TextChannel:
+        channel = await self.fetch_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.type != discord.ChannelType.text:
-            raise ValueError("DISCORD_DAILY_CHANNEL_ID must be a server text channel.")
+            raise ValueError("Use a regular Discord server text channel for agent delivery.")
+        return channel
+
+    async def send_selection(self, selection: DailySelection, delivered: dict[int, str]) -> int:
+        channel = await self.text_channel(self.settings.channel_id)
         if self.user is None:
             raise ValueError("Discord did not report the bot identity.")
-        sent = await deliver_daily(channel, self.db_path, self.settings, self.selection, self.delivered, self.user.id)
-        print(f"Discord sent {sent} new picks for {self.selection.date}. Keep this command running for feedback.", flush=True)
+        return await deliver_daily(channel, self.db_path, self.settings, selection, delivered, self.user.id)
+
+    async def send_health(self, day, summary: str, linked: str | None) -> str:
+        if self.settings.board_channel_id is None or self.user is None:
+            raise ValueError("A status channel and a logged-in bot are required to report health.")
+        channel = await self.text_channel(self.settings.board_channel_id)
+        return await deliver_health(channel, day.isoformat(), summary, linked, self.user.id)
+
+
+async def deliver_health(channel, day: str, summary: str, linked: str | None, bot_id: int) -> str:
+    marker = f"Job Agent · {day} · Run health"
+    embed = discord.Embed(description=summary[:4000]).set_footer(text=marker)
+
+    def matches(message):
+        return message.author.id == bot_id and message.embeds and message.embeds[0].footer.text == marker
+
+    previous = None
+    if linked:
+        try:
+            previous = await channel.fetch_message(int(linked))
+        except discord.NotFound:
+            pass
+    if previous is None or not matches(previous):
+        previous = None
+        async for message in _history_since_day(channel, day):
+            if matches(message):
+                previous = message
+                break
+    if previous is None:
+        previous = await channel.send(embed=embed, nonce=_nonce(channel.id, marker), allowed_mentions=_NO_MENTIONS)
+    elif previous.embeds[0].description != embed.description:
+        await previous.edit(embed=embed, allowed_mentions=_NO_MENTIONS)
+    return str(previous.id)
+
+
+def _history_since_day(channel, day: str):
+    # Include every possible local midnight for this date. A crash can leave a sent
+    # message's ID uncommitted beyond Discord's short nonce-deduplication window.
+    start = datetime.combine(date.fromisoformat(day), time.min, UTC) - timedelta(days=1)
+    return channel.history(limit=None, after=start, oldest_first=False)
 
 
 async def deliver_daily(
@@ -117,7 +168,7 @@ async def deliver_daily(
     summary_key = f"Job Agent · {selection.date} · Daily slots"
     keys = {*current, *superseded, summary_key}
     recent = {}
-    async for message in channel.history(limit=100):
+    async for message in _history_since_day(channel, selection.date):
         if message.author.id == bot_id and message.embeds:
             marker = message.embeds[0].footer.text
             if marker in keys:

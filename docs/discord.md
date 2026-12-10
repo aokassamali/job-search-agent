@@ -42,4 +42,6 @@ Leave the bot command running while using the buttons. You can stop the model se
 
 Each pick has **Applied**, **Skip**, and **Later** buttons. Choose a reason after clicking Skip. If you choose **Other**, enter a note. The confirmation is only visible to you. `uv run --locked jobagent status` shows the feedback row count. Only the configured owner can record feedback in the configured channel.
 
-Stop the bot with Ctrl+C. After a scoring update, rerun `triage` and `select`, then restart `post`. It updates existing cards for today's retained picks, marks superseded cards, and posts new picks. Feedback on an earlier card stays linked to its original job. The next milestone adds automatic scheduling and startup catch-up.
+Stop the manual bot with Ctrl+C before installing the scheduled service. For a manual scoring update, rerun `triage` and `select`, then restart `post`. It updates existing cards for today's retained picks, marks superseded cards, and posts new picks. Feedback on an earlier card stays linked to its original job.
+
+The scheduled service listens for button clicks around the clock while the PC is running. For health reports, create a second private text channel such as `#board`, give the bot the same four channel permissions, and put its numeric ID in `DISCORD_BOARD_CHANNEL_ID` in `.env`. Leaving the value blank keeps health reports local. See the [WSL scheduling guide](scheduling.md).

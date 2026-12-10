@@ -74,9 +74,9 @@ def test_fetch_cli_normalizes_five_boards_and_is_repeatable(
         return real_client(transport=httpx.MockTransport(respond), **kwargs)
 
     real_client = httpx.Client
-    monkeypatch.setattr("jobagent.cli.httpx.Client", client_factory)
+    monkeypatch.setattr("jobagent.pipeline.fetch.httpx.Client", client_factory)
     monkeypatch.setattr(
-        "jobagent.cli.PublicBoardClient",
+        "jobagent.pipeline.fetch.PublicBoardClient",
         lambda client: PublicBoardClient(client, interval_seconds=0),
     )
     args = ["--data-dir", str(tmp_path), "fetch", "--boards", str(board_config)]

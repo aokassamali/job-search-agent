@@ -1,0 +1,286 @@
+import asyncio
+from dataclasses import replace
+from datetime import UTC, date, datetime, time, timedelta
+import json
+import multiprocessing
+import os
+import signal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
+
+import discord
+import pytest
+
+from jobagent.cli import main
+from jobagent.db import connect_db, database_counts, save_discord_feedback, save_job_score, save_jobs
+from jobagent.discord_bot import DiscordSettings, deliver_daily
+from jobagent.pipeline.fetch import FetchResult
+from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.selection import read_daily_picks
+from jobagent.pipeline.triage import TriageRun
+from jobagent.scheduler import Pipeline, Schedule, read_stages, scheduler_lock
+from jobagent.sources.boards import Board
+
+
+ZONE = ZoneInfo("America/Los_Angeles")
+DAY = date(2026, 12, 10)
+BOARDS = [Board("Example A", "lever", "a"), Board("Example B", "ashby", "b")]
+
+
+def at(hour, minute=0, day=DAY):
+    return datetime.combine(day, time(hour, minute), ZONE).astimezone(UTC)
+
+
+@pytest.fixture
+def pipeline(database, sample_data):
+    return Pipeline(database, sample_data.parent / "config.yaml", BOARDS, sample_data / "master_resume.yaml")
+
+
+def tick(pipeline, when, deliver, report=None):
+    return asyncio.run(pipeline.tick(deliver, report, clock=lambda: when))
+
+
+def test_night_morning_catchup_and_no_duplicate_empty_digest(pipeline, monkeypatch, capsys):
+    batches = []
+
+    def fetch(db, boards):
+        batches.append(boards)
+        return [FetchResult(b) for b in boards]
+
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    monkeypatch.setenv("JOBAGENT_MODEL_PATH", "/unused/fixture.gguf")
+    monkeypatch.setattr("jobagent.providers.server.subprocess.Popen", lambda *a, **k: pytest.fail("empty queue started a model"))
+    deliver, report = AsyncMock(return_value=0), AsyncMock(return_value="123")
+    assert tick(pipeline, at(2), deliver, report)
+    deliver.assert_not_called()
+    assert "no qualifying picks" in report.await_args.args[1]
+    assert tick(pipeline, at(6, 59), deliver, report)
+    assert report.await_count == 1
+    assert tick(pipeline, at(11), deliver, report)
+    assert tick(pipeline, at(12), deliver, report)
+    assert deliver.await_count == 1 and len(batches) == 1
+    assert report.await_count == 2 and report.await_args.args[2] == "123"
+    assert main(["--data-dir", str(pipeline.db.parent), "status"]) == 0
+    assert "daily delivered" in capsys.readouterr().out
+    # Several nights offline coalesce to the latest due night.
+    assert tick(pipeline, at(9, day=DAY + timedelta(days=4)), deliver, report)
+    assert len(batches) == 2 and deliver.await_count == 2
+    assert not read_stages(pipeline.db, DAY + timedelta(days=3))
+    assert "missed nightly start" in report.await_args.args[1]
+    assert "3 earlier nightly start(s) missed" in report.await_args.args[1]
+
+
+def test_pending_previous_digest_before_next_night_keeps_its_date(pipeline, monkeypatch):
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    deliver = AsyncMock(return_value=0)
+    assert tick(pipeline, at(3), deliver)
+    assert tick(pipeline, at(1, day=DAY + timedelta(days=1)), deliver)
+    assert deliver.await_args.args[0].astimezone(ZONE).date() == DAY
+    assert read_stages(pipeline.db, DAY)["post"].status == "succeeded"
+
+
+def test_reserved_positive_picks_survive_multiday_outage_without_missing_ranks(pipeline, postings, monkeypatch):
+    day = datetime.now(ZONE).date()
+    save_jobs(pipeline.db, [Job(**postings[0])])
+    save_job_score(pipeline.db, 1, "fixture", {
+        "track": "da", "work_mode": "remote", "years_required": None, "fit": 8, "work_alignment": 7,
+        "reason": "Product analysis", "evidence": ["Analyze metrics"], "flags": [],
+    })
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    deliver = AsyncMock(return_value=1)
+    assert tick(pipeline, at(2, day=day), deliver)
+    assert read_stages(pipeline.db, day)["select"].counts["picks"] == 1
+    later = day + timedelta(days=3)
+    assert tick(pipeline, at(8, day=later), deliver)
+    assert tick(pipeline, at(9, day=later), deliver)
+    assert [call.args[0].astimezone(ZONE).date() for call in deliver.await_args_list] == [day, later]
+    assert "daily delivered" in read_stages(pipeline.db, day)["health"].counts["summary"]
+    assert not read_stages(pipeline.db, day + timedelta(days=1))
+
+
+def test_failed_feed_retries_only_that_feed_and_prevents_false_empty(pipeline, monkeypatch):
+    batches = []
+
+    def fetch(db, boards):
+        batches.append(boards)
+        return [FetchResult(b, error="HTTP 503" if b == BOARDS[1] and len(batches) == 1 else None) for b in boards]
+
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    deliver = AsyncMock(return_value=0)
+    assert not tick(pipeline, at(9), deliver)
+    assert not tick(pipeline, at(9, 1), deliver)
+    deliver.assert_not_called()
+    assert "Example B (HTTP 503)" in read_stages(pipeline.db, DAY)["health"].counts["summary"]
+    assert tick(pipeline, at(9, 15), deliver)
+    assert batches == [BOARDS, BOARDS[1:]]
+    assert deliver.await_count == 1
+
+
+def test_all_sources_down_or_model_down_are_not_an_empty_digest(pipeline, postings, monkeypatch):
+    attempts = []
+    save_jobs(pipeline.db, [Job(**p) for p in postings[:2]])
+
+    def fetch(db, boards):
+        attempts.append(boards)
+        return [FetchResult(b, error="HTTP 503" if len(attempts) == 1 else None) for b in boards]
+
+    queued = iter([OSError("model unavailable"), TriageRun(2, 1, ((2, "invalid"),), 5, 2), TriageRun(1, 1, (), 2, 0)])
+
+    def triage(*args, **kwargs):
+        result = next(queued)
+        if isinstance(result, Exception):
+            raise result
+        save_job_score(pipeline.db, 1 if result.failed else 2, "fixture", {
+            "track": "da", "work_mode": None, "years_required": None, "fit": 5, "work_alignment": 7,
+            "reason": "Missing experience", "evidence": ["Analyze metrics"], "flags": [],
+        })
+        return result
+
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    monkeypatch.setattr("jobagent.scheduler.triage_database", triage)
+    deliver = AsyncMock(return_value=0)
+    for minute in (0, 15, 30):
+        assert not tick(pipeline, at(8, minute), deliver)
+        deliver.assert_not_called()
+    assert "2/5 model replies failed JSON validation" in read_stages(pipeline.db, DAY)["health"].counts["summary"]
+    assert tick(pipeline, at(8, 45), deliver)
+    assert deliver.await_count == 1
+    triage = read_stages(pipeline.db, DAY)["triage"]
+    assert (triage.counts["scored"], triage.counts["calls"], triage.counts["invalid"]) == (2, 7, 2)
+
+
+def test_unavailable_discord_preserves_completed_night_and_retries_health_separately(pipeline, monkeypatch):
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    deliver = AsyncMock(side_effect=[OSError("offline"), 0])
+    report = AsyncMock(side_effect=[OSError("no access"), "123"])
+    assert not tick(pipeline, at(8), deliver, report)
+    assert not tick(pipeline, at(8, 1), deliver, report)
+    assert tick(pipeline, at(8, 15), deliver, report)
+    stages = read_stages(pipeline.db, DAY)
+    assert stages["triage"].started == at(8).isoformat()
+    assert stages["board"].counts["message"] == "123"
+    assert deliver.await_count == report.await_count == 2
+
+
+def test_zero_feed_alert_needs_three_consecutive_successful_days(pipeline, monkeypatch):
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b, i) for i, b in enumerate(boards)])
+    deliver = AsyncMock(return_value=0)
+    for delta in (0, 2, 3, 4):
+        day = DAY + timedelta(days=delta)
+        assert tick(pipeline, at(2, day=day), deliver)
+        summary = read_stages(pipeline.db, day)["health"].counts["summary"]
+        assert ("zero openings 3 days running at Example A" in summary) == (delta == 4)
+        assert "Example B" not in summary
+
+
+def test_spring_gap_and_fall_repeated_hour_use_one_cycle(pipeline, monkeypatch):
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    deliver = AsyncMock(return_value=0)
+    spring = date(2026, 3, 8)
+    assert pipeline.schedule.cycle(at(1, 59, spring)) == spring - timedelta(days=1)
+    assert pipeline.schedule.cycle(at(3, day=spring)) == spring
+    assert tick(pipeline, at(3, day=spring), deliver)
+    assert "missed nightly" not in read_stages(pipeline.db, spring)["health"].counts["summary"]
+    fall = date(2026, 11, 1)
+    pipeline.schedule = Schedule(ZONE, time(1, 30), time(7))
+    for hour, minute in ((8, 30), (9, 0), (9, 30)):
+        now = datetime(2026, 11, 1, hour, minute, tzinfo=UTC)
+        assert pipeline.schedule.cycle(now) == fall
+        assert tick(pipeline, now, deliver)
+    assert read_stages(pipeline.db, fall)["fetch"].started == "2026-11-01T08:30:00+00:00"
+    deliver.assert_not_called()
+
+
+def test_scheduler_lock_excludes_overlapping_service_and_one_shot(pipeline):
+    with scheduler_lock(pipeline.db):
+        with pytest.raises(ValueError, match="already running"), scheduler_lock(pipeline.db):
+            pytest.fail("overlapping owners")
+    with scheduler_lock(pipeline.db):
+        pass
+
+
+@pytest.mark.parametrize("kill_stage", ["triage", "post"])
+def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
+    pipeline, postings, monkeypatch, tmp_path, kill_stage,
+):
+    # The date follows the SQLite clock used to timestamp newly saved scores.
+    day = datetime.now(ZONE).date()
+    now = at(9, day=day)
+    records = [replace(Job(**p), posted_at=day.isoformat()) for p in postings[:2]]
+    fetch_log, remote = tmp_path / "fetch-log", tmp_path / "discord.json"
+    remote.write_text("[]")
+    monkeypatch.delenv("JOBAGENT_MODEL_PATH", raising=False)
+
+    def fetch(db, boards):
+        with fetch_log.open("a") as stream:
+            stream.write("fetch\n")
+        save_jobs(db, records)
+        return [FetchResult(b, 1) for b in boards]
+
+    def score(model, candidate, profile, rubrics):
+        return {"track": "da", "fit": 9, "work_alignment": 8, "work_mode": "remote", "years_required": None,
+                "reason": "Product metrics", "evidence": ["Analyze metrics"], "flags": []}, [{"invalid_response": False}]
+
+    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    monkeypatch.setattr("jobagent.pipeline.triage.LocalModel.connect", lambda *a: SimpleNamespace(model="fixture"))
+    monkeypatch.setattr("jobagent.pipeline.triage._score_job", score)
+
+    class Channel:
+        id = 102
+
+        def message(self, number, data):
+            return SimpleNamespace(id=100 + number, author=SimpleNamespace(id=103), embeds=[discord.Embed.from_dict(data)])
+
+        async def history(self, *, limit, after, oldest_first):
+            for number, data in reversed(list(enumerate(json.loads(remote.read_text())))):
+                yield self.message(number, data)
+
+        async def fetch_message(self, message_id):
+            return self.message(message_id - 100, json.loads(remote.read_text())[message_id - 100])
+
+        async def send(self, *, embed, **kwargs):
+            inbox = json.loads(remote.read_text())
+            inbox.append(embed.to_dict())
+            remote.write_text(json.dumps(inbox))
+            return self.message(len(inbox) - 1, inbox[-1])
+
+    def worker(crash):
+        if crash and kill_stage == "triage":
+            def save_and_kill(*args, **kwargs):
+                save_job_score(*args, **kwargs)
+                os.kill(os.getpid(), signal.SIGKILL)
+            monkeypatch.setattr("jobagent.pipeline.triage.save_job_score", save_and_kill)
+        if crash and kill_stage == "post":
+            monkeypatch.setattr("jobagent.discord_bot.link_pick_message", lambda *a: os.kill(os.getpid(), signal.SIGKILL))
+
+        async def deliver(as_of):
+            picks, linked = read_daily_picks(pipeline.db, pipeline.config, now=as_of)
+            return await deliver_daily(Channel(), pipeline.db, DiscordSettings("fixture", 101, 102), picks, linked, 103)
+
+        with scheduler_lock(pipeline.db):
+            assert tick(pipeline, now, deliver)
+
+    child = multiprocessing.get_context("fork").Process(target=worker, args=(True,))
+    child.start()
+    child.join(10)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("scheduled worker did not reach the crash checkpoint")
+    assert child.exitcode == -signal.SIGKILL
+    assert read_stages(pipeline.db, day)[kill_stage].status == "running"
+    if kill_stage == "triage":
+        assert database_counts(pipeline.db)["job_scores"] == 1
+    worker(False)
+    assert len(json.loads(remote.read_text())) == 2
+    assert save_discord_feedback(pipeline.db, message_id="100", interaction_id="456", action="later") == ("later", True)
+    worker(False)
+    assert save_discord_feedback(pipeline.db, message_id="100", interaction_id="456", action="later") == ("later", False)
+    assert fetch_log.read_text().splitlines() == ["fetch"]
+    counts = database_counts(pipeline.db)
+    assert [counts[k] for k in ("jobs", "job_scores", "picks", "feedback")] == [2, 2, 2, 1]
+    triaged = read_stages(pipeline.db, day)["triage"].counts
+    assert (triaged["scored"], triaged["calls"]) == (2, 2)
+    with connect_db(pipeline.db) as conn:
+        assert conn.execute("SELECT rank, discord_message_id FROM picks ORDER BY rank").fetchall() == [(1, "100"), (2, "101")]

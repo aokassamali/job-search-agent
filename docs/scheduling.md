@@ -1,0 +1,50 @@
+# Run the agent automatically in WSL2
+
+The Ubuntu service checks the company boards, scores new eligible jobs at 02:00 Pacific, and selects up to three. At 07:00 it delivers the result to Discord and continues listening for feedback. A complete run with no qualifying roles sends one empty-day summary. The schedule follows the local clock in `config.yaml`.
+
+## Install once
+
+Use the Ubuntu clone that already has your private profile, working llama.cpp executable, and Discord `.env`. Stop any manual `jobagent post` process with Ctrl+C. To have the service release the GPU after scoring, stop your manually started `llama-server` too.
+
+```sh
+cd ~/job-search-agent
+git pull --ff-only
+uv run --locked python ops/install-wsl.py --model "$HOME/models/Qwen3.5-4B-Q6_K.gguf"
+systemctl --user is-active jobagent.service
+uv run --locked jobagent status
+```
+
+Use the path to your own GGUF. The installer finds the executable on the Ubuntu PATH. If you launch it by full path, add `--llama-server /absolute/path/to/llama-server` to the install command. An installation without `--model` uses the local server provided at `providers.triage.base_url`. The chat and status messages stay in your configured Discord server.
+
+The installer enables a systemd service for your Linux user and registers a Windows task named `Job Search Agent (<distribution>)` for your Windows sign-in. The task holds a foreground WSL client open after terminal windows close. The service checks for due work as soon as it starts. Sleep and power-off pause execution. On a reboot the Windows task runs at sign-in. The installation uses the existing user accounts. [Microsoft WSL systemd guide](https://learn.microsoft.com/en-us/windows/wsl/systemd) · [WSL instance lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/)
+
+If the installer reports that the user service manager is unavailable, check `systemctl --user status` in Ubuntu. For a distribution with systemd disabled, add `systemd=true` under `[boot]` in `/etc/wsl.conf`. Save any work in other WSL sessions, run `wsl --shutdown` in Windows PowerShell, reopen Ubuntu, and rerun the installer. [Microsoft setup instructions](https://learn.microsoft.com/en-us/windows/wsl/systemd)
+
+## What happens after downtime
+
+- The scheduler records each stage in SQLite. After a restart it reuses completed fetches, scores, ranks, and Discord message links. A second service for the same database exits with a message.
+- When several nights were missed, the scheduler fetches the latest due night once. It also delivers any older **already saved picks** under their original dates. Before the next nightly time, the previous night's digest is still due.
+- Failed boards and unfinished scores retry at 15-minute intervals until a digest is sent or a new nightly cycle is due. At delivery time, a partial run can send qualifying picks from the work that finished. An empty list waits for successful source coverage and triage. An unavailable Discord channel retries from the saved selection.
+- With a managed GGUF the agent starts llama.cpp only when eligible jobs need scoring. Each configured parallel slot gets 8,192 context tokens. The service stops its own model process when the batch ends or fails. If another server already occupies the configured endpoint, the agent uses that server and its owner controls its lifetime.
+
+## Check health
+
+```sh
+uv run --locked jobagent status
+journalctl --user -u jobagent.service -n 40 --no-pager
+```
+
+Status shows each stage for the latest scheduled night. The health line includes board coverage, openings fetched, new scores and picks. It flags a late start of 15 minutes or more, three consecutive successful calendar-day fetches with zero results from a board, a JSON validation failure rate above 10% of recorded triage replies, and an empty shortlist. If the service is offline, it reports the missed start on recovery.
+
+Health also goes to Discord when `DISCORD_BOARD_CHANNEL_ID` is set. The bot edits the same daily status message as a failure clears or the picks are delivered. Your existing daily channel and owner ID are sufficient for delivery and feedback. [Discord setup](discord.md)
+
+## Service controls
+
+```sh
+systemctl --user stop jobagent.service
+systemctl --user start jobagent.service
+```
+
+To run in a terminal, stop the service and use `uv run --locked --env-file .env jobagent serve`. For a single check, use `uv run --locked --env-file .env jobagent run`. Both obey the scheduled times. For managed inference in either foreground command, set `JOBAGENT_MODEL_PATH` and optionally `JOBAGENT_LLAMA_SERVER` in the terminal or `.env`. Restart the service after editing its environment or pulling a code update. Run `uv sync --locked` first when dependencies change.
+
+To remove automatic startup, end and delete the `Job Search Agent (<distribution>)` task in Windows Task Scheduler, then run `systemctl --user disable --now jobagent.service` in Ubuntu. Your SQLite history remains available.

@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from jobagent.db import initialize_db, save_jobs
 from jobagent.pipeline.normalize import normalize_posting
 from jobagent.sources import ashby, greenhouse, lever
@@ -22,6 +24,11 @@ class FetchResult:
     @property
     def duplicates(self) -> int:
         return self.fetched - self.inserted - self.malformed
+
+
+def fetch_boards(db_path: Path, boards: list[Board]) -> list[FetchResult]:
+    with httpx.Client(timeout=15.0) as client:
+        return ingest_boards(db_path, boards, PublicBoardClient(client))
 
 
 def ingest_boards(db_path: Path, boards: list[Board], client: PublicBoardClient) -> list[FetchResult]:

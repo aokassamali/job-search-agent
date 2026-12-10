@@ -6,21 +6,19 @@ from pathlib import Path
 import sqlite3
 import sys
 
-import httpx
-
-from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, database_counts, initialize_db, upgrade_db_if_needed
+from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, connect_db, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
-from jobagent.pipeline.fetch import ingest_boards
+from jobagent.pipeline.fetch import fetch_boards
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
+from jobagent.scheduler import Pipeline
+from jobagent.service import run_service
 from jobagent.sources.boards import load_boards
-from jobagent.sources.common import PublicBoardClient
 
 
 _PLANNED_COMMANDS = {
-    "run": (6, "Run the scheduled pipeline once"),
     "eval": (11, "Compare ranking quality on labeled examples"),
 }
 
@@ -59,6 +57,11 @@ def main(argv: list[str] | None = None) -> int:
     select_parser.add_argument("--json", action="store_true", help="Print the daily slots as JSON")
     post_parser = commands.add_parser("post", help="Send saved picks to Discord and listen for feedback")
     post_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
+    for name, help_text in (("run", "Catch up work due now and exit"), ("serve", "Schedule runs and listen for Discord feedback")):
+        scheduled = commands.add_parser(name, help=help_text)
+        scheduled.add_argument("--config", type=Path, default=Path("config.yaml"))
+        scheduled.add_argument("--boards", type=Path, help="Company board configuration")
+        scheduled.add_argument("--profile", type=Path, help="Resume profile used for triage")
     for command, (milestone, description) in _PLANNED_COMMANDS.items():
         planned_help = f"{description} (planned for milestone {milestone})"
         commands.add_parser(command, help=planned_help, description=planned_help)
@@ -77,6 +80,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "fetch":
             return _fetch(db_path, args.boards)
+
+        if args.command in {"run", "serve"}:
+            initialize_db(db_path)
+            pipeline = Pipeline(db_path, args.config, load_boards(_board_config(db_path, args.boards)),
+                                args.profile or args.data_dir / "master_resume.yaml")
+            return int(not run_service(pipeline, once=args.command == "run"))
 
         if not db_path.is_file():
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
@@ -109,6 +118,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Database schema v{SCHEMA_VERSION} at {db_path}")
         for table, count in counts.items():
             print(f"  {table:<12} {count}")
+        with connect_db(db_path, read_only=True) as conn:
+            latest = conn.execute("SELECT MAX(run_date) FROM runs WHERE kind='fetch'").fetchone()[0]
+            if latest:
+                print(f"Scheduled run for {latest}")
+                rows = conn.execute(
+                    "SELECT kind, status, counts, error FROM runs WHERE run_date=? ORDER BY id", (latest,),
+                )
+                for kind, status, details, error in rows:
+                    if kind == "health":
+                        print(f"  {json.loads(details)['summary']}")
+                    else:
+                        print(f"  {kind:<8} {status}" + (f" · {error}" if error else ""))
     except (OSError, sqlite3.Error, DatabaseSchemaError, LocalModelError, ValueError) as error:
         print(f"jobagent could not {args.command} {db_path}. {error}", file=sys.stderr)
         return 1
@@ -131,8 +152,7 @@ def _board_config(db_path: Path, override: Path | None) -> Path:
 
 def _fetch(db_path: Path, board_config: Path | None) -> int:
     boards = load_boards(_board_config(db_path, board_config))
-    with httpx.Client(timeout=15.0) as client:
-        results = ingest_boards(db_path, boards, PublicBoardClient(client))
+    results = fetch_boards(db_path, boards)
 
     for result in results:
         name = f"{result.board.name} ({result.board.ats})"

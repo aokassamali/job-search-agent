@@ -4,7 +4,19 @@ A local job-search pipeline that ranks up to three jobs a day by work alignment 
 
 ## Current checkpoint
 
-Milestone 5 posts the ranked shortlist to Discord and records feedback from its buttons. The default employer feeds are listed in [sample_data/public_boards.yaml](sample_data/public_boards.yaml).
+Milestone 6 automates the nightly search and morning Discord delivery. The owner can leave the terminals closed and use the buttons in Discord. The default employer feeds are listed in [sample_data/public_boards.yaml](sample_data/public_boards.yaml).
+
+## Automate an existing WSL setup
+
+Stop the manual `jobagent post` process with Ctrl+C. From your Ubuntu clone, pull the update and install the scheduler with your GGUF path.
+
+```sh
+git pull --ff-only
+uv run --locked python ops/install-wsl.py --model "$HOME/models/Qwen3.5-4B-Q6_K.gguf"
+systemctl --user is-active jobagent.service
+```
+
+The service uses your existing profile and Discord settings. It fetches and scores at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
 
 ## Run from a local clone
 
@@ -27,7 +39,7 @@ uv run --locked jobagent filter
 
 ## Score with a local model
 
-Start a llama.cpp server with a local instruct GGUF and keep its terminal open while triage runs. The configured API is `http://127.0.0.1:8080/v1`. The server reports the default model through `/v1/models`.
+For manual triage, start a llama.cpp server with a local instruct GGUF and keep its terminal open while triage runs. The configured API is `http://127.0.0.1:8080/v1`. The server reports the default model through `/v1/models`.
 
 ```sh
 llama-server -m /path/to/instruct-model.gguf -ngl 99 -c 16384 -np 2 --host 127.0.0.1 --port 8080
@@ -97,6 +109,6 @@ uv run --locked jobagent --data-dir "$demo_dir" select
 
 A repeat fetch inserts zero rows when the live boards return the same listings. If a new role appears between the requests, the agent can insert it as a new posting.
 
-`config.yaml` also records the planned Pacific schedule and local-model backend. HiringCafe's read-only search connector is planned for milestone 7.
+`config.yaml` sets the Pacific schedule and local-model backend. The hiring.cafe read-only search connector is planned for milestone 7.
 
 See [DESIGN.md](DESIGN.md) for the scope and milestone sequence and [docs/progress.md](docs/progress.md) for checkpoint results.
