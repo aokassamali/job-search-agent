@@ -1,0 +1,289 @@
+import asyncio
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from hashlib import blake2s
+import os
+from pathlib import Path
+import re
+import sqlite3
+
+import discord
+
+from jobagent.db import link_pick_message, save_discord_feedback
+from jobagent.pipeline.selection import DailySelection, Pick, read_daily_picks
+
+
+_TRACK_NAMES = {"da": "Data Analyst", "ds": "Data Scientist", "mle": "ML Engineer"}
+_SKIP_REASONS = {
+    "too_senior": "Too senior",
+    "too_junior": "Too junior",
+    "wrong_work": "Wrong kind of work",
+    "company": "Company",
+    "location": "Location",
+    "pay": "Pay",
+    "other": "Other",
+}
+_ACTION_LABELS = {"applied": "Applied", "skip": "Skipped", "later": "Later"}
+_NO_MENTIONS = discord.AllowedMentions.none()
+
+
+@dataclass(frozen=True)
+class DiscordSettings:
+    token: str = field(repr=False)
+    owner_id: int
+    channel_id: int
+
+
+def load_discord_settings(environ: Mapping[str, str]) -> DiscordSettings:
+    token = environ.get("DISCORD_BOT_TOKEN", "").strip()
+    if not token:
+        raise ValueError("Set DISCORD_BOT_TOKEN in .env and run with uv run --env-file .env.")
+    return DiscordSettings(
+        token, _discord_id(environ, "DISCORD_OWNER_ID"), _discord_id(environ, "DISCORD_DAILY_CHANNEL_ID"),
+    )
+
+
+def _discord_id(environ: Mapping[str, str], key: str) -> int:
+    value = environ.get(key, "").strip()
+    if not re.fullmatch(r"[0-9]{1,20}", value) or not 0 < int(value) < 2**64:
+        raise ValueError(f"Set {key} to the numeric ID copied from Discord.")
+    return int(value)
+
+
+def run_discord(db_path: Path, config_path: Path) -> None:
+    settings = load_discord_settings(os.environ)
+    selection, delivered = read_daily_picks(db_path, config_path)
+    bot = JobAgentBot(db_path, settings, selection, delivered)
+    try:
+        bot.run(settings.token)
+    except discord.LoginFailure as error:
+        raise ValueError("Discord rejected the bot token. Check DISCORD_BOT_TOKEN in .env.") from error
+    except discord.Forbidden as error:
+        raise ValueError(
+            "Give the bot View Channel, Send Messages, Embed Links, and Read Message History in the daily channel.",
+        ) from error
+    except discord.NotFound as error:
+        raise ValueError("Discord could not find the daily channel. Check DISCORD_DAILY_CHANNEL_ID.") from error
+    except discord.DiscordException as error:
+        raise ValueError(f"Discord connection or delivery failed. {error}") from error
+
+
+class JobAgentBot(discord.Client):
+    def __init__(
+        self,
+        db_path: Path,
+        settings: DiscordSettings,
+        selection: DailySelection,
+        delivered: dict[int, str],
+    ) -> None:
+        super().__init__(intents=discord.Intents(guilds=True), allowed_mentions=_NO_MENTIONS)
+        self.db_path = db_path
+        self.settings = settings
+        self.selection = selection
+        self.delivered = delivered
+
+    async def setup_hook(self) -> None:
+        if self.application and self.application.interactions_endpoint_url:
+            raise ValueError("Clear Interactions Endpoint URL in the Discord Developer Portal to receive button clicks.")
+        self.add_view(PickActions(self.db_path, self.settings))
+        channel = await self.fetch_channel(self.settings.channel_id)
+        if not isinstance(channel, discord.TextChannel) or channel.type != discord.ChannelType.text:
+            raise ValueError("DISCORD_DAILY_CHANNEL_ID must be a server text channel.")
+        if self.user is None:
+            raise ValueError("Discord did not report the bot identity.")
+        sent = await deliver_daily(channel, self.db_path, self.settings, self.selection, self.delivered, self.user.id)
+        print(f"Discord sent {sent} new picks for {self.selection.date}. Keep this command running for feedback.", flush=True)
+
+
+async def deliver_daily(
+    channel: discord.TextChannel,
+    db_path: Path,
+    settings: DiscordSettings,
+    selection: DailySelection,
+    delivered: dict[int, str],
+    bot_id: int,
+) -> int:
+    if channel.id != settings.channel_id:
+        raise ValueError("Discord delivery requires the configured daily channel.")
+    pending = {
+        f"Job Agent · {selection.date} · Job {pick.job_id}": pick
+        for pick in selection.picks.values()
+        if pick is not None and pick.job_id not in delivered
+    }
+    summary_key = f"Job Agent · {selection.date} · Daily slots"
+    keys = {*pending, summary_key}
+    recent = {}
+    async for message in channel.history(limit=100):
+        if message.author.id == bot_id and message.embeds:
+            marker = message.embeds[0].footer.text
+            if marker in keys:
+                recent.setdefault(marker, message)
+
+    sent = 0
+    for marker, pick in pending.items():
+        message = recent.get(marker)
+        if message is None or message.embeds[0].url != pick.url:
+            message = await channel.send(
+                embed=_pick_embed(pick, marker),
+                view=PickActions(db_path, settings),
+                nonce=_nonce(channel.id, f"{marker} {pick.url}"),
+                allowed_mentions=_NO_MENTIONS,
+            )
+            sent += 1
+        await asyncio.to_thread(link_pick_message, db_path, pick.job_id, str(message.id))
+
+    missing = [
+        f"{_TRACK_NAMES[track]} · No pick saved"
+        for track, pick in selection.picks.items() if pick is None
+    ]
+    summary = discord.Embed(
+        title=f"Daily shortlist · {selection.date}",
+        description="\n".join(missing) if missing else "All three tracks have a pick.",
+    ).set_footer(text=summary_key)
+    previous_summary = recent.get(summary_key)
+    if previous_summary is not None:
+        if previous_summary.embeds[0].description != summary.description:
+            await previous_summary.edit(embed=summary, allowed_mentions=_NO_MENTIONS)
+    elif missing:
+        await channel.send(embed=summary, nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
+    return sent
+
+
+def _nonce(channel_id: int, marker: str) -> str:
+    return blake2s(f"{channel_id} {marker}".encode(), digest_size=12).hexdigest()
+
+
+def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
+    mode = f" · {pick.work_mode.title()}" if pick.work_mode else ""
+    quotes = [f"“{_display(quote, 250)}”" for quote in pick.evidence[:2]]
+    return discord.Embed(
+        title=f"{_display(pick.company, 80)} · {_display(pick.title, 170)}",
+        url=pick.url,
+        description="\n".join([
+            f"**{_TRACK_NAMES[pick.track]}** · Fit {pick.fit}/5",
+            f"{_display(pick.location or 'Location unavailable', 250)}{mode}",
+            f"{_display(pick.ats.title(), 40)} · {pick.effort.title()} effort",
+            "",
+            _display(pick.reason, 300),
+            *quotes,
+        ]),
+    ).set_footer(text=marker)
+
+
+def _display(value: str, limit: int) -> str:
+    text = discord.utils.escape_markdown(discord.utils.escape_mentions(" ".join(value.split())))
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+async def _owner_only(interaction: discord.Interaction, settings: DiscordSettings) -> bool:
+    if interaction.user.id == settings.owner_id and interaction.channel_id == settings.channel_id:
+        return True
+    await interaction.response.send_message("This feedback is reserved for the job agent owner.", ephemeral=True)
+    return False
+
+
+class PickActions(discord.ui.View):
+    def __init__(self, db_path: Path, settings: DiscordSettings) -> None:
+        super().__init__(timeout=None)
+        self.db_path = db_path
+        self.settings = settings
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await _owner_only(interaction, self.settings):
+            return False
+        if interaction.message is not None:
+            return True
+        await interaction.response.send_message("Open the buttons on a saved pick message.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Applied", style=discord.ButtonStyle.success, custom_id="jobagent:applied")
+    async def applied(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await _record(interaction, self.db_path, interaction.message.id, "applied")
+
+    @discord.ui.button(label="Skip", style=discord.ButtonStyle.secondary, custom_id="jobagent:skip")
+    async def skip(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_message(
+            "Choose a skip reason.",
+            view=SkipReasons(self.db_path, self.settings, interaction.message.id),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Later", style=discord.ButtonStyle.primary, custom_id="jobagent:later")
+    async def later(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await _record(interaction, self.db_path, interaction.message.id, "later")
+
+
+class SkipReasons(discord.ui.View):
+    def __init__(self, db_path: Path, settings: DiscordSettings, message_id: int) -> None:
+        super().__init__(timeout=180)
+        self.db_path = db_path
+        self.settings = settings
+        self.message_id = message_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await _owner_only(interaction, self.settings)
+
+    @discord.ui.select(
+        placeholder="Reason for skipping",
+        options=[discord.SelectOption(label=label, value=key) for key, label in _SKIP_REASONS.items()],
+    )
+    async def choose(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
+        reason = select.values[0]
+        if reason == "other":
+            await interaction.response.send_modal(SkipNote(self.db_path, self.settings, self.message_id))
+        elif reason in _SKIP_REASONS:
+            await _record(interaction, self.db_path, self.message_id, "skip", reason=reason)
+        else:
+            await interaction.response.send_message("Choose one of the listed skip reasons.", ephemeral=True)
+
+
+class SkipNote(discord.ui.Modal, title="Other skip reason"):
+    note = discord.ui.TextInput(label="Reason", style=discord.TextStyle.paragraph, max_length=500)
+
+    def __init__(self, db_path: Path, settings: DiscordSettings, message_id: int) -> None:
+        super().__init__(timeout=180)
+        self.db_path = db_path
+        self.settings = settings
+        self.message_id = message_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await _owner_only(interaction, self.settings)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        note = self.note.value.strip()
+        if not note:
+            await interaction.response.send_message("Enter a reason to skip this pick.", ephemeral=True)
+            return
+        await _record(interaction, self.db_path, self.message_id, "skip", reason="other", note=note[:500])
+
+
+async def _record(
+    interaction: discord.Interaction,
+    db_path: Path,
+    message_id: int,
+    action: str,
+    *,
+    reason: str | None = None,
+    note: str | None = None,
+) -> None:
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        result = await asyncio.to_thread(
+            save_discord_feedback,
+            db_path,
+            message_id=str(message_id),
+            interaction_id=str(interaction.id),
+            action=action,
+            reason=reason,
+            note=note,
+        )
+    except sqlite3.Error:
+        await interaction.edit_original_response(content="The job database could not save feedback. Please try again.")
+        raise
+    if result is None:
+        reply = "This message is not linked to a saved daily pick."
+    else:
+        recorded, created = result
+        label = _ACTION_LABELS[recorded]
+        reply = f"Saved as {label}." if created else f"Already recorded as {label}."
+    await interaction.edit_original_response(content=reply)

@@ -1,0 +1,357 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from jobagent.db import connect_db, save_discord_feedback, save_job_score, save_jobs
+from jobagent.discord_bot import DiscordSettings, JobAgentBot, PickActions, deliver_daily, load_discord_settings
+from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.selection import read_daily_picks, select_daily
+
+
+NOW = datetime(2026, 12, 10, 3, tzinfo=UTC)
+SETTINGS = DiscordSettings("fixture-token", owner_id=101, channel_id=102)
+BOT_ID = 103
+
+
+@pytest.fixture
+def add_pick(database, postings, sample_data):
+    config = sample_data.parent / "config.yaml"
+
+    def add(track):
+        job = replace(
+            Job(**postings[0]),
+            title=f"Example {track} role @everyone",
+            location="San Francisco, CA",
+            url=f"https://example.com/{track}",
+            dedupe_key=track,
+        )
+        assert save_jobs(database, [job]) == 1
+        with connect_db(database) as connection:
+            job_id, = connection.execute("SELECT id FROM jobs WHERE dedupe_key = ?", (track,)).fetchone()
+        assert save_job_score(database, job_id, "fixture-model", {
+            "track": track, "fit": 4, "years_required": None, "work_mode": "hybrid",
+            "reason": "Experience in product experiments.",
+            "evidence": ["Design controlled experiments", "Evaluate activation", "Work with product"],
+            "flags": [],
+        })
+        select_daily(database, config, set(), now=NOW)
+        return job_id
+
+    return add
+
+
+class FakeMessage:
+    def __init__(self, message_id, embed, *, view=None, author=BOT_ID):
+        self.id = message_id
+        self.author = SimpleNamespace(id=author)
+        self.embeds = [embed]
+        self.view = view
+
+    async def edit(self, *, embed, allowed_mentions):
+        assert allowed_mentions.to_dict() == {"parse": []}
+        self.embeds = [embed]
+
+
+class FakeChannel:
+    id = SETTINGS.channel_id
+
+    def __init__(self):
+        self.posts = []
+        self.nonces = {}
+
+    async def history(self, *, limit):
+        assert limit == 100
+        for message in reversed(self.posts[-limit:]):
+            yield message
+
+    async def send(self, *, embed, nonce, allowed_mentions, view=None):
+        assert len(nonce) <= 25
+        assert allowed_mentions.to_dict() == {"parse": []}
+        if nonce in self.nonces:
+            return self.nonces[nonce]
+        message = FakeMessage(1000 + len(self.posts), embed, view=view)
+        self.nonces[nonce] = message
+        self.posts.append(message)
+        return message
+
+
+class FakeInteraction:
+    def __init__(self, interaction_id, message, *, user_id=SETTINGS.owner_id, channel_id=SETTINGS.channel_id):
+        self.id = interaction_id
+        self.message = message
+        self.user = SimpleNamespace(id=user_id)
+        self.channel_id = channel_id
+        self.response = self
+        self.reply = None
+        self.view = None
+        self.modal = None
+        self.deferred = False
+
+    async def send_message(self, content, *, ephemeral, view=None):
+        assert ephemeral
+        self.reply = content
+        self.view = view
+
+    async def send_modal(self, modal):
+        self.modal = modal
+
+    async def defer(self, *, ephemeral, thinking):
+        assert ephemeral and thinking
+        self.deferred = True
+
+    async def edit_original_response(self, *, content):
+        assert self.deferred
+        self.reply = content
+
+
+async def _deliver(database, sample_data, channel):
+    selection, delivered = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+    return await deliver_daily(channel, database, SETTINGS, selection, delivered, BOT_ID)
+
+
+async def _click(view, label, interaction):
+    if await view.interaction_check(interaction):
+        button = next(item for item in view.children if item.label == label)
+        await button.callback(interaction)
+
+
+async def _choose(view, value, interaction):
+    if await view.interaction_check(interaction):
+        select = view.children[0]
+        select._values = [value]
+        await select.callback(interaction)
+
+
+def _feedback(database):
+    with connect_db(database, read_only=True) as connection:
+        return connection.execute(
+            "SELECT action, reason, note, discord_interaction_id FROM feedback ORDER BY id",
+        ).fetchall()
+
+
+def test_delivery_links_picks_and_updates_empty_slots(database, sample_data, add_pick):
+    picked = add_pick("da")
+    channel = FakeChannel()
+
+    async def run():
+        assert await _deliver(database, sample_data, channel) == 1
+        post, summary = channel.posts
+        embed = post.embeds[0]
+        assert embed.url == "https://example.com/da"
+        assert "@everyone" not in embed.title
+        for text in ("Data Analyst", "4/5", "San Francisco, CA · Hybrid", "Low effort", "Design controlled experiments"):
+            assert text in embed.description
+        assert "Work with product" not in embed.description
+        assert [button.label for button in post.view.children] == ["Applied", "Skip", "Later"]
+        assert post.view.is_persistent()
+        assert "Data Scientist · No pick saved" in summary.embeds[0].description
+        _, ids = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+        assert ids == {picked: str(post.id)}
+        assert await _deliver(database, sample_data, channel) == 0
+        assert len(channel.posts) == 2
+
+        add_pick("ds")
+        assert await _deliver(database, sample_data, channel) == 1
+        assert len(channel.posts) == 3
+        assert summary.embeds[0].description == "ML Engineer · No pick saved"
+
+    asyncio.run(run())
+
+
+def test_empty_day_posts_one_summary_on_reruns(database, sample_data):
+    channel = FakeChannel()
+
+    async def run():
+        assert await _deliver(database, sample_data, channel) == 0
+        assert await _deliver(database, sample_data, channel) == 0
+        notice, = channel.posts
+        assert notice.view is None
+        assert notice.embeds[0].description.count("No pick saved") == 3
+
+    asyncio.run(run())
+
+
+def test_restart_recovers_message_sent_before_database_write(database, sample_data, add_pick, monkeypatch):
+    job_id = add_pick("da")
+    channel = FakeChannel()
+
+    def interrupted(*_):
+        raise OSError("Fixture interrupted after Discord accepted a message")
+
+    async def run():
+        with monkeypatch.context() as patch:
+            patch.setattr("jobagent.discord_bot.link_pick_message", interrupted)
+            with pytest.raises(OSError, match="interrupted"):
+                await _deliver(database, sample_data, channel)
+        posted, = channel.posts
+        channel.posts.append(FakeMessage(9999, posted.embeds[0], author=999))
+        assert await _deliver(database, sample_data, channel) == 0
+        _, ids = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+        assert ids == {job_id: str(posted.id)}
+        assert len(channel.posts) == 3
+
+    asyncio.run(run())
+
+
+def test_skip_button_menu_replay_records_one_feedback_row(database, sample_data, add_pick):
+    add_pick("da")
+    channel = FakeChannel()
+
+    async def run():
+        assert await _deliver(database, sample_data, channel) == 1
+        post = channel.posts[0]
+        reconnected = PickActions(database, SETTINGS)
+        opened = FakeInteraction(201, post)
+        await _click(reconnected, "Skip", opened)
+        assert opened.reply == "Choose a skip reason."
+        assert _feedback(database) == []
+        menu_message = SimpleNamespace(id=9999)
+        first = FakeInteraction(202, menu_message)
+        await _choose(opened.view, "wrong_work", first)
+        assert first.reply == "Saved as Skipped."
+        for interaction_id in (202, 203):
+            repeated = FakeInteraction(interaction_id, menu_message)
+            await _choose(opened.view, "pay", repeated)
+            assert repeated.reply == "Already recorded as Skipped."
+        assert _feedback(database) == [("skip", "wrong_work", None, "202")]
+        assert select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW).picks["da"] is None
+        assert await _deliver(database, sample_data, channel) == 0
+        assert len(channel.posts) == 2
+
+    asyncio.run(run())
+
+
+def test_skip_other_checks_owner_and_saves_trimmed_note(database, sample_data, add_pick):
+    add_pick("da")
+    channel = FakeChannel()
+
+    async def run():
+        await _deliver(database, sample_data, channel)
+        post = channel.posts[0]
+        opened = FakeInteraction(201, post)
+        await _click(post.view, "Skip", opened)
+        selected = FakeInteraction(202, None)
+        await _choose(opened.view, "other", selected)
+        modal = selected.modal
+        assert modal is not None and _feedback(database) == []
+        outsider = FakeInteraction(203, None, user_id=777)
+        assert not await modal.interaction_check(outsider)
+        assert _feedback(database) == []
+        note = FakeInteraction(204, None)
+        modal.note._value = "  Prefer deeper experiments.  "
+        assert await modal.interaction_check(note)
+        await modal.on_submit(note)
+        assert note.reply == "Saved as Skipped."
+        assert _feedback(database) == [("skip", "other", "Prefer deeper experiments.", "204")]
+
+    asyncio.run(run())
+
+
+def test_later_then_applied_and_reject_wrong_channel_or_message(database, sample_data, add_pick):
+    add_pick("da")
+    channel = FakeChannel()
+
+    async def run():
+        await _deliver(database, sample_data, channel)
+        post = channel.posts[0]
+        for denied in (
+            FakeInteraction(201, post, user_id=888),
+            FakeInteraction(202, post, channel_id=888),
+        ):
+            await _click(post.view, "Applied", denied)
+            assert "reserved" in denied.reply
+        foreign = FakeInteraction(203, SimpleNamespace(id=888))
+        await _click(post.view, "Later", foreign)
+        assert "saved daily pick" in foreign.reply
+        assert _feedback(database) == []
+
+        for action, interaction_id, expected in (
+            ("Later", 204, "Saved as Later."),
+            ("Later", 205, "Already recorded as Later."),
+            ("Applied", 206, "Saved as Applied."),
+            ("Later", 207, "Already recorded as Applied."),
+        ):
+            interaction = FakeInteraction(interaction_id, post)
+            await _click(post.view, action, interaction)
+            assert interaction.reply == expected
+        assert _feedback(database) == [("later", None, None, "204"), ("applied", None, None, "206")]
+
+    asyncio.run(run())
+
+
+def test_concurrent_feedback_only_writes_one_terminal_action(database, sample_data, add_pick):
+    add_pick("da")
+    channel = FakeChannel()
+    asyncio.run(_deliver(database, sample_data, channel))
+
+    def skip(interaction_id):
+        return save_discord_feedback(
+            database, message_id=str(channel.posts[0].id), interaction_id=str(interaction_id),
+            action="skip", reason="company",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(skip, (201, 202)))
+    assert sorted(replies) == [("skip", False), ("skip", True)]
+    assert len(_feedback(database)) == 1
+
+
+def test_invalid_discord_id_and_token_redaction():
+    environ = {
+        "DISCORD_BOT_TOKEN": SETTINGS.token,
+        "DISCORD_OWNER_ID": str(SETTINGS.owner_id),
+        "DISCORD_DAILY_CHANNEL_ID": str(SETTINGS.channel_id),
+    }
+    assert load_discord_settings(environ) == SETTINGS
+    assert SETTINGS.token not in repr(load_discord_settings(environ))
+    with pytest.raises(ValueError, match="DISCORD_DAILY_CHANNEL_ID"):
+        load_discord_settings({**environ, "DISCORD_DAILY_CHANNEL_ID": "#daily"})
+
+
+def test_discord_login_serializes_buttons_and_deduplication_nonce(database, sample_data, add_pick, monkeypatch):
+    job_id = add_pick("da")
+    config = sample_data.parent / "config.yaml"
+    selection, delivered = read_daily_picks(database, config, now=NOW)
+    author = {"id": str(BOT_ID), "username": "Fixture Bot", "discriminator": "0", "avatar": None, "bot": True}
+    payloads = []
+
+    async def run():
+        bot = JobAgentBot(database, SETTINGS, selection, delivered)
+        monkeypatch.setattr(bot.http, "static_login", AsyncMock(return_value=author))
+        monkeypatch.setattr(bot, "application_info", AsyncMock(return_value=SimpleNamespace(
+            id=BOT_ID, flags=0, interactions_endpoint_url=None,
+        )))
+        monkeypatch.setattr(bot.http, "get_channel", AsyncMock(return_value={
+            "id": str(SETTINGS.channel_id), "type": 0, "name": "daily", "guild_id": "104", "position": 0,
+            "permission_overwrites": [],
+        }))
+        monkeypatch.setattr(bot.http, "logs_from", AsyncMock(return_value=[]))
+
+        async def send(channel_id, *, params):
+            assert channel_id == SETTINGS.channel_id
+            payload = params.payload
+            payloads.append(payload)
+            return {
+                "id": str(1000 + len(payloads)), "type": 0, "content": "", "author": author,
+                "embeds": payload["embeds"], "components": payload.get("components", []),
+            }
+
+        monkeypatch.setattr(bot.http, "send_message", send)
+        async with bot:
+            await bot.login(SETTINGS.token)
+            assert bot.persistent_views and not bot.intents.message_content
+            assert all(payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse": []} for payload in payloads)
+            pick, summary = payloads
+            assert [button["custom_id"] for button in pick["components"][0]["components"]] == [
+                "jobagent:applied", "jobagent:skip", "jobagent:later",
+            ]
+            assert not summary.get("components")
+            _, ids = read_daily_picks(database, config, now=NOW)
+            assert ids == {job_id: "1001"}
+
+    asyncio.run(run())

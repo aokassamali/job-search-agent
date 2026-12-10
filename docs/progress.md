@@ -41,3 +41,11 @@
 - Replayed the December 9 snapshot of 883 unique postings across the five starter boards. Five title matches and one description match reached triage. The local Qwen2.5 3B model saved all six scores in 92 seconds with two CPU slots. Three MLE listings scored 4, two MLE listings scored 3, and one listing scored 2 in `other`.
 - The replay saved one MLE pick and left the DA and DS slots empty. A second run returned the same picks. A next-day run excluded the prior pick.
 - The next checkpoint is Discord delivery and feedback. A local installation can check slot output with `jobagent select --json` after triage.
+
+## Milestone 5
+
+- Added `jobagent post`. It sends saved picks and an empty-slot notice to the configured Discord channel and listens for Applied, Skip, and Later. Skip collects a reason and prompts for a note when Other is selected.
+- Added owner and channel checks, message ID recovery for interrupted sends, and transactional feedback writes. A retried click leaves one row. Later can be followed by a final Applied or Skip action.
+- Verified with 127 passing tests and the wheel build. Tests simulate Discord login and API responses, exercise the installed client's serialization, and check the button flows and repeat delivery. Live setup can be checked with the owner's server using the [setup guide](discord.md).
+- Reproduced the local model connection error with a disposable database, then started Qwen2.5 3B in llama.cpp and scored one fixture successfully. Selection ran after the server was stopped.
+- The next checkpoint schedules delivery, adds startup catch-up and health reporting, and manages the local model around triage.

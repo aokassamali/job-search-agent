@@ -1,10 +1,10 @@
 [project]
 name = "jobagent"
-version = "0.0.5"
+version = "0.0.6"
 description = "A local, evidence-based shortlist of jobs to review"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["httpx[socks]>=0.28,<1", "pydantic>=2.10,<3"]
+dependencies = ["discord.py>=2.6,<3", "httpx[socks]>=0.28,<1", "pydantic>=2.10,<3"]
 
 [project.scripts]
 jobagent = "jobagent.cli:main"

@@ -188,6 +188,58 @@ def save_job_score(path: Path, job_id: int, model: str, score: dict) -> bool:
         return cursor.rowcount == 1
 
 
+def link_pick_message(path: Path, job_id: int, message_id: str) -> None:
+    with connect_db(path) as connection:
+        linked = connection.execute(
+            """
+            UPDATE picks SET discord_message_id = ?
+            WHERE job_id = ? AND (discord_message_id IS NULL OR discord_message_id = ?)
+            """,
+            (message_id, job_id, message_id),
+        )
+        if not linked.rowcount:
+            raise ValueError(f"Could not link Discord message for saved pick {job_id}.")
+
+
+def save_discord_feedback(
+    path: Path,
+    *,
+    message_id: str,
+    interaction_id: str,
+    action: str,
+    reason: str | None = None,
+    note: str | None = None,
+) -> tuple[str, bool] | None:
+    with connect_db(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        linked = connection.execute(
+            "SELECT job_id FROM picks WHERE discord_message_id = ?", (message_id,),
+        ).fetchone()
+        if linked is None:
+            return None
+        job_id, = linked
+
+        replay = connection.execute(
+            "SELECT action, job_id FROM feedback WHERE discord_interaction_id = ?", (interaction_id,),
+        ).fetchone()
+        if replay is not None:
+            return (replay[0], False) if replay[1] == job_id else None
+        previous = connection.execute(
+            "SELECT action FROM feedback WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,),
+        ).fetchone()
+        if previous is not None and previous[0] in ("applied", "skip", action):
+            return previous[0], False
+
+        connection.execute(
+            """
+            INSERT INTO feedback (job_id, action, reason, note, discord_interaction_id)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (job_id, action, reason, note, interaction_id),
+        )
+        return action, True
+
+
 def check_schema(connection: sqlite3.Connection) -> None:
     version = _schema_version(connection)
     if version != SCHEMA_VERSION:

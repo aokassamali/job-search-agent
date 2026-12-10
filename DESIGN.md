@@ -16,6 +16,8 @@ The location screen uses straight-line distance from the Census ZIP Code Tabulat
 
 Discord delivers the picks and accepts Applied, Skip, or Later from the owner. A separate status channel reports source and triage health. Applications, free-text application answers, and outbound recruiter communication remain manual.
 
+The bot keeps a Gateway connection open for button interactions. It stores the Discord message ID on each pick and checks recent bot-authored messages when recovering an interrupted delivery. Feedback requires the configured owner and channel and is recorded against the saved message ID.
+
 ## Milestones
 
 | Milestone | Scope | Checkpoint |

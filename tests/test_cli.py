@@ -37,6 +37,22 @@ def test_status_does_not_create_a_missing_database(tmp_path, capsys):
 def test_planned_command_exits_without_creating_state(tmp_path, capsys):
     runtime_dir = tmp_path / "missing"
 
-    assert main(["--data-dir", str(runtime_dir), "post"]) == 2
-    assert "planned for milestone 5" in capsys.readouterr().err
+    assert main(["--data-dir", str(runtime_dir), "run"]) == 2
+    assert "planned for milestone 6" in capsys.readouterr().err
     assert not runtime_dir.exists()
+
+
+def test_post_uses_config_and_local_database(database, sample_data, monkeypatch):
+    started = []
+    monkeypatch.setattr("jobagent.cli.run_discord", lambda db, config: started.append((db, config)))
+    config = sample_data.parent / "config.yaml"
+
+    assert main(["--data-dir", str(database.parent), "post", "--config", str(config)]) == 0
+    assert started == [(database, config)]
+
+
+def test_post_with_missing_token_explains_local_setup(database, monkeypatch, capsys):
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+
+    assert main(["--data-dir", str(database.parent), "post"]) == 1
+    assert "Set DISCORD_BOT_TOKEN in .env" in capsys.readouterr().err

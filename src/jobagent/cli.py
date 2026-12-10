@@ -9,6 +9,7 @@ import sys
 import httpx
 
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, database_counts, initialize_db
+from jobagent.discord_bot import run_discord
 from jobagent.pipeline.fetch import ingest_boards
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.selection import DailySelection, select_daily
@@ -19,7 +20,6 @@ from jobagent.sources.common import PublicBoardClient
 
 
 _PLANNED_COMMANDS = {
-    "post": (5, "Deliver saved picks to Discord"),
     "run": (6, "Run the scheduled pipeline once"),
     "eval": (11, "Compare ranking quality on labeled examples"),
 }
@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
     select_parser.add_argument("--json", action="store_true", help="Print the daily slots as JSON")
+    post_parser = commands.add_parser("post", help="Send saved picks to Discord and listen for feedback")
+    post_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     for command, (milestone, description) in _PLANNED_COMMANDS.items():
         planned_help = f"{description} (planned for milestone {milestone})"
         commands.add_parser(command, help=planned_help, description=planned_help)
@@ -95,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
             boards = load_boards(_board_config(db_path, args.boards))
             selection = select_daily(db_path, args.config, {board.name for board in boards})
             _show_picks(selection, json_output=args.json)
+            return 0
+
+        if args.command == "post":
+            run_discord(db_path, args.config)
             return 0
 
         counts = database_counts(db_path)

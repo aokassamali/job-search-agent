@@ -4,7 +4,7 @@ A local job-search pipeline for surfacing up to one data analyst, one data scien
 
 ## Current checkpoint
 
-Milestone 4 saves a daily shortlist from the jobs scored by the local model. The starter boards are Anthropic and StackAdapt on Greenhouse, Wealthfront on Lever, and Modal and Vanta on Ashby.
+Milestone 5 posts the saved shortlist to Discord and records feedback from its buttons. The starter boards are Anthropic and StackAdapt on Greenhouse, Wealthfront on Lever, and Modal and Vanta on Ashby.
 
 ## Run from a local clone
 
@@ -33,6 +33,13 @@ Start a llama.cpp server with a local instruct GGUF and keep its terminal open w
 llama-server -m /path/to/instruct-model.gguf -ngl 99 -c 8192 -np 2 --host 127.0.0.1 --port 8080
 ```
 
+Run the server in the same WSL distribution as the agent. If triage cannot reach `/v1/models`, wait for the model to load and check the address from a second WSL terminal.
+
+```sh
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/v1/models
+```
+
 Place your short resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Put your strongest bullets first. The scorer reads up to ten and uses their IDs to ground strong matches. Optional `goals` guide how it weighs the job's duties and career value. An optional `experience_years_upper_bound` caps fit at 3 when a stated minimum exceeds the total experience documented by the resume. You can add private copies of the track rubrics under `data/rubrics/`.
 
 ```sh
@@ -41,6 +48,8 @@ uv run --locked jobagent status
 ```
 
 Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Triage validates quotes against the role excerpt and resume IDs against the profile, then retries an invalid response once. A score of 4 or 5 requires a direct qualifications match. A 5 also requires multiple distinct pieces of evidence from the posting and the profile. The saved explanation uses the cited resume fact. Model calls and rejection reasons are written to `data/traces/`.
+
+Stop `llama-server` with Ctrl+C when triage finishes to release the model's memory. Discord reads the saved picks and feedback from SQLite.
 
 ## Save the daily shortlist
 
@@ -51,6 +60,18 @@ uv run --locked jobagent select
 `select` saves up to one pick per track with fit 4 or higher. Ties favor lower application effort, fresher postings, and target companies, in that order. It keeps saved slots stable if you run it again on the same day and avoids jobs that already have a pick or feedback. Unshown scores are eligible for 14 days from scoring.
 
 Use `select --json` to read the daily slots, including a null for each empty track.
+
+## Deliver to Discord
+
+Create the bot and set the three local Discord values using the [Discord setup guide](docs/discord.md). After `select`, run the following command from the repo root.
+
+```sh
+uv run --locked --env-file .env jobagent post
+```
+
+`post` sends today's saved picks and listens for feedback until stopped. Applied and Later save immediately. Skip opens a reason picker with a note prompt for Other.
+
+## Board lists and checks
 
 For a local board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers, and board slugs. Use `fetch --boards PATH` to choose a file for one run. The YAML files use JSON syntax so the standard library can read them.
 

@@ -24,6 +24,24 @@ _SCORED_JOBS = """
     FROM jobs
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
 """
+_SAVED_PICKS = """
+    SELECT jobs.*, picks.track, picks.discord_message_id,
+           score.fit, score.work_mode, score.reason, score.evidence
+    FROM picks
+    JOIN jobs ON jobs.id = picks.job_id
+    JOIN job_scores AS score ON score.rowid = (
+        SELECT candidate.rowid
+        FROM job_scores AS candidate
+        WHERE candidate.job_id = picks.job_id AND candidate.track = picks.track
+        ORDER BY julianday(candidate.scored_at) DESC, candidate.rowid DESC
+        LIMIT 1
+    )
+    WHERE picks.pick_date = ?
+      AND (? OR NOT EXISTS (
+          SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id AND action IN ('skip', 'applied')
+      ))
+    ORDER BY picks.rank
+"""
 
 
 @dataclass(frozen=True)
@@ -63,11 +81,7 @@ def select_daily(
     max_picks = _integer_setting(settings, "max_daily_picks", 3, 1, 3)
     _integer_setting(settings, "max_picks_per_track", 1, 1, 1)
     current = now if now is not None else datetime.now(UTC)
-    try:
-        day = current.astimezone(ZoneInfo(config.get("schedule", {}).get("timezone", "America/Los_Angeles")))
-    except (ValueError, TypeError, AttributeError, ZoneInfoNotFoundError) as error:
-        raise ValueError("Set schedule.timezone to a valid timezone.") from error
-    pick_date = day.date().isoformat()
+    pick_date = _pick_date(config, current)
     cutoff = (current - timedelta(days=keep_days)).isoformat()
     target_names = {words(company) for company in target_companies}
     tracks = tuple(track.name for track in policy.tracks)
@@ -107,29 +121,39 @@ def select_daily(
                     )
                     remaining -= 1
 
-        for row in connection.execute(
-            """
-            SELECT jobs.*, picks.track, score.fit, score.work_mode, score.reason, score.evidence
-            FROM picks
-            JOIN jobs ON jobs.id = picks.job_id
-            JOIN job_scores AS score ON score.rowid = (
-                SELECT candidate.rowid
-                FROM job_scores AS candidate
-                WHERE candidate.job_id = picks.job_id AND candidate.track = picks.track
-                ORDER BY julianday(candidate.scored_at) DESC, candidate.rowid DESC
-                LIMIT 1
-            )
-            WHERE picks.pick_date = ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id AND action IN ('skip', 'applied')
-              )
-            ORDER BY picks.rank
-            """,
-            (pick_date,),
-        ):
+        for row in connection.execute(_SAVED_PICKS, (pick_date, False)):
             pick = _as_pick(row)
             slots[pick.track] = pick
     return DailySelection(pick_date, slots)
+
+
+def read_daily_picks(
+    db_path: Path,
+    config_path: Path,
+    *,
+    now: datetime | None = None,
+) -> tuple[DailySelection, dict[int, str]]:
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    pick_date = _pick_date(config, now if now is not None else datetime.now(UTC))
+    picks: dict[str, Pick | None] = dict.fromkeys(track.name for track in load_filter_policy(config_path).tracks)
+    messages = {}
+    with connect_db(db_path, read_only=True) as connection:
+        check_schema(connection)
+        connection.row_factory = sqlite3.Row
+        for row in connection.execute(_SAVED_PICKS, (pick_date, True)):
+            pick = _as_pick(row)
+            picks[pick.track] = pick
+            if row["discord_message_id"] is not None:
+                messages[pick.job_id] = row["discord_message_id"]
+    return DailySelection(pick_date, picks), messages
+
+
+def _pick_date(config: dict, current: datetime) -> str:
+    try:
+        zone = ZoneInfo(config.get("schedule", {}).get("timezone", "America/Los_Angeles"))
+    except (ValueError, TypeError, AttributeError, ZoneInfoNotFoundError) as error:
+        raise ValueError("Set schedule.timezone to a valid timezone.") from error
+    return current.astimezone(zone).date().isoformat()
 
 
 def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:
