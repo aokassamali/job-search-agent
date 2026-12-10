@@ -4,9 +4,19 @@ A local job-search pipeline that ranks up to three jobs a day by work alignment 
 
 ## Current checkpoint
 
-Milestone 6 automates the nightly search and morning Discord delivery. The owner can leave the terminals closed and use the buttons in Discord. The default employer feeds are listed in [sample_data/public_boards.yaml](sample_data/public_boards.yaml).
+Milestone 7 adds HiringCafe discovery to the nightly company-board search. The agent brings full descriptions into SQLite, scores eligible jobs locally, and delivers up to three overall picks to Discord. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
+
+If the service is already active, update it once from the Ubuntu clone. The next scheduled search includes HiringCafe automatically.
+
+```sh
+cd ~/job-search-agent
+git pull --ff-only && uv sync --locked && systemctl --user restart jobagent.service
+systemctl --user is-active jobagent.service
+```
+
+### First installation
 
 Stop the manual `jobagent post` process with Ctrl+C. From your Ubuntu clone, pull the update and install the scheduler with your GGUF path.
 
@@ -28,11 +38,11 @@ uv run --locked jobagent fetch
 uv run --locked jobagent filter
 ```
 
-`fetch` creates `data/agent.db` on the first run. Later runs skip duplicate postings by application URL or normalized company, title, and locations. A repeat fetch can fill a missing publication date for a known URL while keeping its original first-seen time. Each feed reports its results independently, and completed boards persist even if another board fails.
+`fetch` creates `data/agent.db` on the first run. It recognizes repeat listings by URL, normalized company/title/locations, and HiringCafe job ID. Each feed reports its results independently, including any openings it saved before a failure. A matched listing keeps its job ID, first-seen time, scores, picks, and feedback.
 
 `filter` reads the database and prints eligible jobs and rejection counts. Use `filter --json` to inspect each posting's decision or `filter --config PATH` to use a custom policy.
 
-- The 30-day window uses the publication date when available and the first-seen time otherwise. Triage skips jobs with a current score or feedback, along with picks from earlier days.
+- The 30-day window uses the publication date when available and the first-seen time otherwise. A date-only posting qualifies through the entire cutoff day in the configured timezone. Triage skips jobs with a current score or feedback, along with picks from earlier days.
 - Title queries, deny lists, and job duties determine which tracks reach triage. Two configured duty signals can identify a track under an adjacent or generic title. Overlapping matches remain one posting with multiple possible tracks.
 - The location check accepts US-remote options or a listed place within 50 straight-line miles of the Fremont 94539 reference point. A posting needs a qualifying location before it reaches the model.
 - Greenhouse, Lever, and Ashby are low effort. Workday is high effort. Other application systems receive an unknown label.
@@ -93,9 +103,17 @@ uv run --locked --env-file .env jobagent post
 
 `post` sends today's saved picks and listens for feedback until stopped. Applied and Later save immediately. Skip opens a reason picker with a note prompt for Other.
 
+## HiringCafe discovery
+
+Each night the agent searches one plain phrase per track across analytics, data science, ML, and business/finance. Two tracks search US remote and two search within 50 miles of Fremont. Each phrase runs in both locations on successive nights. With the default five phrases per track, one rotation takes ten nights. Edit `tracks.*.discovery_phrases` in `config.yaml` to change the terms.
+
+Each search requests up to five openings, for up to 20 results a night. HiringCafe returns one job per company per query. Local filters check the returned description, location, and publication date before triage. Your resume and scores stay local. Public searches and job details require no account or API key. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
+
+To fetch only HiringCafe now, run `uv run --locked jobagent fetch --source hiringcafe`. This stores descriptions for the next triage. Repeating the same day's search reuses its saved result IDs and fetches only missing details. The budget of 32 HTTP requests per local search day includes the MCP handshake, searches, details, and retries. The client honors the service's rate-limit cooldown across restarts. HiringCafe result links keep their attribution. An opaque link gets unknown application effort until the agent can identify the ATS.
+
 ## Board lists and checks
 
-For a local board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers, and board slugs. Use `fetch --boards PATH` to choose a file for one run. The YAML files use JSON syntax so the standard library can read them.
+For a local board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers, and board slugs. Use `fetch --source boards` for just the configured boards, `fetch --boards PATH` for a specific board list, or `fetch --source all --boards PATH` to combine that list with HiringCafe. The YAML files use JSON syntax so the standard library can read them.
 
 Run `uv run --locked pytest` to test with fictional postings. For a live smoke test that uses a disposable database, run the following commands.
 
@@ -108,7 +126,5 @@ uv run --locked jobagent --data-dir "$demo_dir" select
 ```
 
 A repeat fetch inserts zero rows when the live boards return the same listings. If a new role appears between the requests, the agent can insert it as a new posting.
-
-`config.yaml` sets the Pacific schedule and local-model backend. The hiring.cafe read-only search connector is planned for milestone 7.
 
 See [DESIGN.md](DESIGN.md) for the scope and milestone sequence and [docs/progress.md](docs/progress.md) for checkpoint results.

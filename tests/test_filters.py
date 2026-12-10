@@ -145,6 +145,8 @@ def test_description_fallback_is_based_on_duties(stored_job, policy, title, loca
     [
         ("2026-12-02T11:59:59Z", "2026-12-09T00:00:00Z", "too_old"),
         ("2026-12-02T04:00:00-08:00", "2026-12-09T00:00:00Z", "eligible"),
+        ("2026-12-02", "2026-12-09T00:00:00Z", "eligible"),
+        ("2026-12-01", "2026-12-09T00:00:00Z", "too_old"),
         (None, "2026-12-02T11:59:59Z", "too_old"),
         (None, "2026-12-02T12:00:00Z", "eligible"),
         ("unavailable", "2026-12-09T00:00:00Z", "eligible"),
@@ -154,6 +156,13 @@ def test_max_age_prefers_publication_then_discovery(stored_job, policy, publishe
     job = replace(stored_job, posting=replace(stored_job.posting, posted_at=published), first_seen_at=seen)
 
     assert evaluate_job(job, policy, cutoff=CUTOFF).reason == reason
+
+
+def test_publication_day_uses_the_configured_local_day_at_the_cutoff(stored_job, policy):
+    # December 3 at 06:00 UTC is still December 2 in California.
+    cutoff = datetime(2026, 12, 3, 6, tzinfo=UTC)
+    job = replace(stored_job, posting=replace(stored_job.posting, posted_at="2026-12-02"))
+    assert evaluate_job(job, policy, cutoff=cutoff).eligible
 
 
 @pytest.mark.parametrize(

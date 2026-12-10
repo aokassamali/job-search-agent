@@ -10,12 +10,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from jobagent.db import SCORE_REVISION, connect_db
-from jobagent.pipeline.fetch import fetch_boards
+from jobagent.pipeline.fetch import fetch_sources
 from jobagent.pipeline.filters import schedule_timezone
 from jobagent.pipeline.selection import select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
 from jobagent.sources.boards import Board
+from jobagent.sources.hiringcafe_mcp import searches_for
 
 
 RETRY = timedelta(minutes=15)
@@ -131,24 +132,26 @@ class Pipeline:
         self.db, self.config, self.boards, self.profile = db, config, boards, profile
         self.schedule = Schedule.load(config)
 
-    async def fetch(self, counts: dict) -> Result:
+    async def fetch(self, counts: dict, day: date) -> Result:
         sources = {}
         pending = []
-        for board in self.boards:
-            key = f"{board.ats}/{board.slug}"
-            saved = counts.get("sources", {}).get(key)
+        feeds = [*self.boards, *searches_for(self.config, day)]
+        for feed in feeds:
+            saved = counts.get("sources", {}).get(feed.key)
             if saved and saved["ok"]:
-                sources[key] = saved
+                sources[feed.key] = saved
             else:
-                pending.append(board)
-        for result in await asyncio.to_thread(fetch_boards, self.db, pending):
-            board = result.board
-            sources[f"{board.ats}/{board.slug}"] = {
-                "name": board.name, "ok": result.error is None, "fetched": result.fetched,
-                "inserted": result.inserted, "malformed": result.malformed, "error": result.error,
+                pending.append(feed)
+        for result in await asyncio.to_thread(fetch_sources, self.db, pending):
+            feed = result.board
+            previous = counts.get("sources", {}).get(feed.key, {})
+            sources[feed.key] = {
+                "name": feed.name, "ok": result.error is None, "fetched": result.fetched,
+                "inserted": previous.get("inserted", 0) + result.inserted, "malformed": result.malformed,
+                "unavailable": result.unavailable, "error": result.error,
             }
         ok = sum(source["ok"] for source in sources.values())
-        status = "succeeded" if ok == len(self.boards) else "partial" if ok else "failed"
+        status = "succeeded" if ok == len(feeds) else "partial" if ok else "failed"
         errors = [f"{s['name']} ({s['error']})" for s in sources.values() if not s["ok"]]
         return Result(status, {"sources": sources, "ok": ok}, ", ".join(errors) or None)
 
@@ -156,11 +159,11 @@ class Pipeline:
         with connect_db(self.db, read_only=True) as conn:
             return conn.execute("SELECT COUNT(*) FROM job_scores WHERE score_revision=?", (SCORE_REVISION,)).fetchone()[0]
 
-    async def triage(self, night: Night, previous: dict, sources: int, as_of: datetime) -> Result:
+    async def triage(self, night: Night, previous: dict, sources: int, inserted: int, as_of: datetime) -> Result:
         baseline = previous.get("baseline")
         if baseline is None:
             baseline = self.score_count()
-        counts = {**previous, "sources": sources, "baseline": baseline}
+        counts = {**previous, "sources": sources, "inserted": inserted, "baseline": baseline}
         night.save("triage", Result("running", counts))
 
         def record_calls(calls, invalid):
@@ -192,12 +195,14 @@ class Pipeline:
             # Before the next night starts, a pending digest retains its original local date.
             as_of = min(now, datetime.combine(day, time.max, schedule.zone).astimezone(UTC))
             morning = datetime.combine(day, schedule.post, schedule.zone).astimezone(UTC)
-            fetch = await night.step("fetch", self.fetch)
+            fetch = await night.step("fetch", lambda counts: self.fetch(counts, day))
             sources = fetch.counts.get("ok", 0)
-            if sources:
+            inserted = sum(s["inserted"] for s in fetch.counts.get("sources", {}).values())
+            if sources or inserted:
                 prior = night.stages.get("triage")
-                triaged = await night.step("triage", lambda prev: self.triage(night, prev, sources, as_of),
-                                            refresh=bool(prior and prior.counts.get("sources", 0) < sources))
+                new_work = prior and (sources > prior.counts.get("sources", 0) or inserted > prior.counts.get("inserted", 0))
+                triaged = await night.step("triage", lambda prev: self.triage(night, prev, sources, inserted, as_of),
+                                            refresh=bool(new_work))
                 complete = fetch.status == triaged.status == "succeeded"
                 if complete or (clock() >= morning and triaged.status in {"partial", "succeeded"}):
                     prior = night.stages.get("select")
@@ -263,8 +268,11 @@ def health_line(night: Night, schedule: Schedule) -> str:
     stages = night.stages
     fetch = stages["fetch"]
     sources = fetch.counts.get("sources", {})
-    summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} boards",
+    summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} sources",
                f"{sum(s['fetched'] for s in sources.values())} openings"]
+    cafe = [s for key, s in sources.items() if key.startswith("hiringcafe/")]
+    if cafe:
+        summary.append(f"HiringCafe {sum(s['inserted'] for s in cafe)} new from {sum(s['fetched'] for s in cafe)} results")
     triage = stages.get("triage")
     if triage:
         counts = triage.counts

@@ -129,9 +129,15 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
     if job.already_seen:
         return EligibilityDecision(job, ats, effort, "already_seen")
 
-    date = posting_timestamp(posting.posted_at, job.first_seen_at)
-    if date is not None and date < cutoff:
-        return EligibilityDecision(job, ats, effort, "too_old")
+    published = posting_timestamp(posting.posted_at, job.first_seen_at)
+    if published is not None:
+        if posting.posted_at == published.date().isoformat():
+            # A source supplying only a calendar date cannot establish an hour-level miss.
+            expired = published.date() < cutoff.astimezone(policy.timezone).date()
+        else:
+            expired = published < cutoff
+        if expired:
+            return EligibilityDecision(job, ats, effort, "too_old")
 
     title = f" {words(posting.title)} "
     title_matches = {track.name for track in policy.tracks if track.matches(title)}
@@ -187,6 +193,8 @@ def _timestamp(value: str | None) -> datetime | None:
     if value:
         try:
             date = datetime.fromisoformat(value)
+            if value == date.date().isoformat():
+                return date.replace(tzinfo=UTC)
             return date if date.tzinfo is not None else None
         except ValueError:
             pass

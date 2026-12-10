@@ -10,6 +10,10 @@ class Board:
     ats: str
     slug: str
 
+    @property
+    def key(self) -> str:
+        return f"{self.ats}/{self.slug}"
+
 
 def load_boards(path: Path) -> list[Board]:
     config = json.loads(path.read_text(encoding="utf-8"))

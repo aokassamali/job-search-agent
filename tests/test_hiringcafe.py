@@ -1,0 +1,346 @@
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from email.utils import format_datetime
+import json
+
+import httpx
+import pytest
+
+from jobagent.cli import main
+from jobagent.db import (
+    SCHEMA_VERSION, connect_db, database_counts, initialize_db, read_stored_jobs,
+    save_hiringcafe_job, save_job_score, save_jobs,
+)
+from jobagent.pipeline.fetch import ingest_search
+from jobagent.pipeline.locations import location_identity
+from jobagent.pipeline.normalize import Job, normalize_job, normalize_posting
+from jobagent.sources.boards import Board
+from jobagent.sources.common import BoardFetchError, RawPosting
+from jobagent.sources.hiringcafe_mcp import (
+    ENDPOINT, MAX_REQUESTS_PER_DAY, HiringCafeClient, Search, detail_posting, search_ids, searches_for,
+)
+
+
+DAY = date(2026, 12, 10)
+SEARCH = Search(DAY, "da", "data analyst", True, 30, 50, 5)
+BODY = "Use SQL to analyze experiments.\n\n## Requirements\nDocument experimental results."
+
+
+def content(body):
+    return {"content": [{"type": "text", "text": body}]}
+
+
+def search_page(*ids):
+    sections = [
+        f"### [Data Analyst](https://hiringcafe.com/job/{key})\n**Employer**\n- **Job ID:** {key}\n\nSnippet."
+        for key in ids
+    ]
+    return content(f"## HiringCafe job results (showing {len(ids)} of 1,025+ matches)\n\n" + "\n\n---\n".join(sections))
+
+
+def detail(key, *, title="Data Analyst", company="Example", location="United States",
+           workplace="Remote", apply=None, body=BODY):
+    link = f"https://hiringcafe.com/job/{key}?utm_source=claude"
+    return content(f"# [{title}]({link})\n**{company}**\n\n- **Location:** {location}\n"
+                   f"- **Workplace:** {workplace}\n- **Posted:** 2026-12-09\n- **Job ID:** {key}\n"
+                   f"- **View & apply:** {apply or link}\n\n## Requirements summary\nShort summary.\n\n"
+                   f"## Full description\n{body}")
+
+
+class Server:
+    def __init__(self, tool):
+        self.tool = tool
+        self.methods = []
+        self.calls = []
+
+    def respond(self, request):
+        assert str(request.url) == ENDPOINT and request.method == "POST"
+        assert "authorization" not in request.headers
+        assert "jobagent" in request.headers["User-Agent"] and "application/json" in request.headers["Accept"]
+        rpc = json.loads(request.content)
+        method = rpc["method"]
+        assert rpc["jsonrpc"] == "2.0"
+        self.methods.append(method)
+        if method == "initialize":
+            assert rpc["id"] == 1 and rpc["params"]["capabilities"] == {}
+            result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
+        else:
+            assert request.headers["Mcp-Session-Id"] == "test-session"
+            assert request.headers["MCP-Protocol-Version"] == "2025-06-18"
+            if method == "notifications/initialized":
+                assert "id" not in rpc
+                return httpx.Response(202)
+            assert method == "tools/call"
+            name, args = rpc["params"]["name"], rpc["params"]["arguments"]
+            assert name in {"search_jobs", "get_job_details"}
+            self.calls.append((name, args))
+            result = self.tool(name, args)
+            if isinstance(result, httpx.Response):
+                return result
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rpc["id"], "result": result},
+                              headers={"Mcp-Session-Id": "test-session"})
+
+
+def request_count(db):
+    with connect_db(db, read_only=True) as conn:
+        return conn.execute("SELECT COALESCE(SUM(requests), 0) FROM hiringcafe_runs").fetchone()[0]
+
+
+def test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy(sample_data, tmp_path):
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    path = tmp_path / "config.yaml"
+    config["selection"]["posting_max_age_days"] = 21
+    config["location"]["radius_miles"] = 45
+    config["hiringcafe"]["results_per_track"] = 3
+    path.write_text(json.dumps(config))
+    coverage = defaultdict(set)
+    for offset in range(10):
+        day = DAY + timedelta(days=offset)
+        batch = searches_for(path, day)
+        assert len(batch) == 4 and sum(s.remote for s in batch) == 2
+        for s in batch:
+            scope = {"location": "United States", "workplace_types": ["Remote"]} if s.remote else {
+                "location": "Fremont, CA", "radius_miles": 45,
+            }
+            assert s.arguments() == {"search": s.phrase, **scope, "posted_within_days": 21, "limit": 3}
+            coverage[s.track].add((s.phrase, s.remote))
+    for track, settings in config["tracks"].items():
+        assert coverage[track] == {(p, remote) for p in settings["discovery_phrases"] for remote in (False, True)}
+    config["hiringcafe"]["results_per_track"] = 6
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="results_per_track"):
+        searches_for(path)
+    del config["hiringcafe"]
+    path.write_text(json.dumps(config))
+    assert searches_for(path) == []
+
+
+def test_cli_fetches_both_sources_and_repeats_without_network_for_known_cafe_jobs(
+    sample_data, database, monkeypatch, capsys,
+):
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    for name in config["tracks"]:
+        config["tracks"][name]["discovery_phrases"] = [name]
+    path = database.with_name("config.yaml")
+    path.write_text(json.dumps(config))
+    boards = database.with_name("companies.yaml")
+    boards.write_text(json.dumps({"companies": [{"name": "Example", "ats": "lever", "board": "example"}]}))
+
+    def tool(name, args):
+        if name == "search_jobs":
+            return search_page("shared", args["search"])
+        assert set(args) == {"job_id"}
+        key = args["job_id"]
+        if key == "shared":
+            return detail(key, location="San Francisco, California, United States", workplace="Hybrid")
+        link = "https://jobs.lever.co/another/job" if key == "da" else None
+        return detail(key, company=f"Employer {key}", apply=link)
+
+    server = Server(tool)
+    def respond(request):
+        if request.url.host == "api.lever.co":
+            return httpx.Response(200, json=[{"text": "Data Analyst", "hostedUrl": "https://jobs.lever.co/example/1",
+                                              "categories": {"location": "San Francisco, CA"}, "descriptionPlain": "First copy."}])
+        return server.respond(request)
+
+    client_class = httpx.Client
+    monkeypatch.setattr("jobagent.pipeline.fetch.httpx.Client",
+                        lambda **kw: client_class(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr("jobagent.pipeline.fetch.HiringCafeClient", lambda *args: HiringCafeClient(*args, interval=0))
+    args = ["--data-dir", str(database.parent), "fetch", "--config", str(path)]
+    assert main(args) == 0
+    assert "Total inserted 5, duplicates 4, failed sources 0" in capsys.readouterr().out
+    with connect_db(database, read_only=True) as conn:
+        rows = conn.execute("SELECT company,raw_text,ats,location,url,posted_at FROM jobs ORDER BY id").fetchall()
+        assert rows[0][0:5] == ("Example", "First copy.", "lever", "San Francisco, CA", "https://jobs.lever.co/example/1")
+        assert rows[0][5] == "2026-12-09"
+        assert len(rows) == 5 and conn.execute("SELECT COUNT(*) FROM hiringcafe_jobs").fetchone() == (5,)
+        assert all(body == BODY and loc == "Remote, United States" for _, body, _, loc, _, _ in rows[1:])
+        assert {ats for _, _, ats, _, _, _ in rows[1:]} == {None, "lever"}
+        assert any("utm_source=claude" in row[4] for row in rows)
+    assert request_count(database) == len(server.methods) == 11  # two handshake, four searches, five details
+    assert main([*args, "--source", "hiringcafe"]) == 0
+    assert "Total inserted 0, duplicates 8, failed sources 0" in capsys.readouterr().out
+    assert request_count(database) == len(server.methods) == 11
+
+
+def test_partial_detail_retry_only_requests_unfinished_job_and_keeps_other_searches(database):
+    failed_once = []
+
+    def tool(name, args):
+        if name == "search_jobs":
+            return search_page("good", "retry") if args["search"] == SEARCH.phrase else search_page("sibling")
+        key = args["job_id"]
+        if key == "retry" and not failed_once:
+            failed_once.append(key)
+            return content("Only an incomplete preview.")
+        return detail(key, company=key)
+
+    server = Server(tool)
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        client = HiringCafeClient(http, database, DAY, interval=0)
+        first = ingest_search(database, SEARCH, client)
+        assert first.error and (first.inserted, first.malformed) == (1, 1)
+        sibling = ingest_search(database, replace(SEARCH, track="ds", phrase="data scientist"), client)
+        assert sibling.error is None and sibling.inserted == 1
+        second = ingest_search(database, SEARCH, HiringCafeClient(http, database, DAY, interval=0))
+        assert second.error is None and (second.inserted, second.duplicates) == (1, 1)
+        # The next night performs a new search but can reuse all three stored full postings.
+        next_day = DAY + timedelta(days=1)
+        third = ingest_search(database, replace(SEARCH, day=next_day), HiringCafeClient(http, database, next_day, interval=0))
+        assert third.error is None and (third.inserted, third.duplicates) == (0, 2)
+    assert [a["search"] for n, a in server.calls if n == "search_jobs"] == [SEARCH.phrase, "data scientist", SEARCH.phrase]
+    assert Counter(a["job_id"] for n, a in server.calls if n == "get_job_details") == {"good": 1, "retry": 2, "sibling": 1}
+
+
+def test_explicitly_unavailable_id_can_reappear_later_and_does_not_hold_up_digest(database):
+    def tool(name, args):
+        if name == "search_jobs":
+            return search_page("closed")
+        if len([n for n, _ in server.calls if n == "get_job_details"]) == 1:
+            return {**content('No HiringCafe job found with ID "closed". Job IDs come from search_jobs results.'), "isError": True}
+        return detail("closed")
+
+    server = Server(tool)
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        for _ in range(2):
+            first = ingest_search(database, SEARCH, HiringCafeClient(http, database, DAY, interval=0))
+            assert first.error is None and (first.fetched, first.unavailable, first.duplicates) == (1, 1, 0)
+        assert len(server.methods) == request_count(database) == 4
+        tomorrow = DAY + timedelta(days=1)
+        reopened = ingest_search(database, replace(SEARCH, day=tomorrow), HiringCafeClient(http, database, tomorrow, interval=0))
+        assert reopened.inserted == 1 and reopened.unavailable == 0
+
+
+@pytest.mark.parametrize("failure", ["MCP error", "invalid JSON", "wrong envelope"])
+def test_upstream_failures_are_reported_and_do_not_cache_a_false_empty(database, failure):
+    def tool(name, args):
+        if len(server.calls) > 1:
+            return content("No jobs matched that search on HiringCafe.")
+        if failure == "MCP error":
+            return {**content("Search unavailable."), "isError": True}
+        if failure == "invalid JSON":
+            return httpx.Response(200, text="upstream returned HTML")
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 500, "result": {}})
+
+    server = Server(tool)
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        client = HiringCafeClient(http, database, DAY, interval=0)
+        assert ingest_search(database, SEARCH, client).error
+        assert ingest_search(database, SEARCH, client).error is None
+        assert ingest_search(database, SEARCH, client).fetched == 0
+    assert len(server.calls) == 2
+
+
+@pytest.mark.parametrize("header", ["600", "http-date"])
+def test_rate_limit_persists_across_clients_and_days(database, monkeypatch, header):
+    clock = [datetime(2026, 12, 10, 23, 59, tzinfo=UTC).timestamp()]
+    monkeypatch.setattr("jobagent.sources.hiringcafe_mcp.time.time", lambda: clock[0])
+    until = datetime.fromtimestamp(clock[0] + 600, UTC)
+    value = format_datetime(until, usegmt=True) if header == "http-date" else header
+
+    def tool(name, args):
+        if len(server.calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": value})
+        return content("No jobs matched that search on HiringCafe. Try a broader search.")
+
+    server = Server(tool)
+    tomorrow = DAY + timedelta(days=1)
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        assert "429" in ingest_search(database, SEARCH, HiringCafeClient(http, database, DAY, interval=0)).error
+        clock[0] += 120
+        assert "rate limited" in ingest_search(database, replace(SEARCH, day=tomorrow),
+                                                HiringCafeClient(http, database, tomorrow, interval=0)).error
+        assert request_count(database) == len(server.methods) == 3
+        clock[0] = until.timestamp() + 1
+        result = ingest_search(database, replace(SEARCH, day=tomorrow), HiringCafeClient(http, database, tomorrow, interval=0))
+        assert result.error is None and result.fetched == 0
+        assert request_count(database) == len(server.methods) == 6
+
+
+def test_budget_includes_handshake_and_is_atomic_before_concurrent_network_calls(database):
+    with connect_db(database) as conn:
+        conn.execute("INSERT INTO hiringcafe_runs(run_date,requests) VALUES (?,?)", (DAY.isoformat(), MAX_REQUESTS_PER_DAY - 1))
+    server = Server(lambda *_: pytest.fail("budget must have stopped the search"))
+
+    def fetch(i):
+        with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+            return ingest_search(database, replace(SEARCH, phrase=str(i)), HiringCafeClient(http, database, DAY, interval=0))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert all("budget reached" in result.error for result in pool.map(fetch, range(4)))
+    assert server.methods == ["initialize"] and request_count(database) == MAX_REQUESTS_PER_DAY
+
+
+def test_search_uses_complete_page_and_rejects_truncated_or_inconsistent_cards():
+    cards = {"hiringcafe.com/job-cards": {"returned": 4, "jobs": [{"id": "a"}]}}
+    result = {**search_page("a", "b", "c", "d"), "_meta": cards}
+    assert search_ids(result, 5) == ["a", "b", "c", "d"]
+    assert search_ids(result, 2) == ["a", "b"]
+    assert search_ids(search_page("a", "a", "b"), 5) == ["a", "b"]
+    assert search_ids(content("## HiringCafe job results (showing 1 of 1 match)\n\n### [A](url)\n**C**\n- **Job ID:** a"), 1) == ["a"]
+    with pytest.raises(BoardFetchError, match="incomplete"):
+        search_ids({"_meta": cards}, 5)
+    cards["hiringcafe.com/job-cards"]["returned"] = 1
+    assert search_ids({"_meta": cards}, 5) == ["a"]
+    with pytest.raises(BoardFetchError, match="incomplete"):
+        search_ids({**content("## HiringCafe job results (showing 4 of 5 matches)"), "_meta": cards}, 5)
+
+
+def test_detail_requires_identity_and_full_description_and_preserves_actual_location():
+    _, job = detail_posting(detail("x", location="Toronto or London", workplace="Hybrid"), "x")
+    assert job.locations == ("Toronto", "London") and job.description == BODY
+    assert detail_posting(detail("x", location="", workplace="Remote"), "x")[1].locations == ("Remote",)
+    for item in (detail("wrong"), detail("x", body=""), detail("x", apply="javascript:alert(1)")):
+        with pytest.raises(BoardFetchError):
+            detail_posting(item, "x")
+
+
+@pytest.mark.parametrize("cafe_first", [True, False])
+def test_both_ingest_orders_preserve_identity_scores_and_distinct_regions(database, cafe_first):
+    posting = RawPosting("Data Scientist", "https://jobs.lever.co/example/2", "Original.", ("San Francisco, CA (Hybrid)",))
+    board = normalize_posting(Board("Example", "lever", "example"), posting)
+    company, raw = detail_posting(detail("x", title=posting.title, location="San Francisco, California, United States",
+                                          workplace="Hybrid"), "x")
+    cafe = normalize_job("hiringcafe", company, None, raw)
+    if cafe_first:
+        assert save_hiringcafe_job(database, "x", cafe)
+    else:
+        assert save_jobs(database, [board]) == 1
+    first = next(read_stored_jobs(database))
+    assert save_job_score(database, first.id, "fixture", {"track": "ds", "fit": 8, "work_alignment": 7,
+                          "reason": "Supported.", "evidence": [], "flags": [], "years_required": None, "work_mode": "hybrid"})
+    if cafe_first:
+        assert save_jobs(database, [board]) == 0
+    else:
+        assert not save_hiringcafe_job(database, "x", cafe)
+    matched = next(read_stored_jobs(database))
+    assert matched.id == first.id and matched.already_seen and matched.first_seen_at == first.first_seen_at
+    assert matched.posting.url == first.posting.url and matched.posting.ats == "lever"
+    other = normalize_job("hiringcafe", company, None, replace(raw, locations=("Seattle, WA",), url="https://example.com/wa"))
+    assert save_hiringcafe_job(database, "wa", other)
+    assert database_counts(database)["jobs"] == 2
+    assert location_identity("US; Remote") == location_identity("Remote, United States")
+
+
+def test_v5_upgrade_preserves_jobs_scores_picks_feedback_and_run_history(database, postings):
+    save_jobs(database, [Job(**postings[0])])
+    with connect_db(database) as conn:
+        conn.execute("INSERT INTO job_scores(job_id,model,track,fit,reason,evidence) VALUES (1,'fixture','da',8,'Valid','[]')")
+        conn.execute("INSERT INTO picks(job_id,pick_date,track,rank,discord_message_id) VALUES (1,'2026-12-09','da',1,'99')")
+        conn.execute("INSERT INTO feedback(job_id,action) VALUES (1,'applied')")
+        conn.execute("INSERT INTO runs(kind,run_date,status) VALUES ('post','2026-12-09','succeeded')")
+        conn.execute("DROP TABLE hiringcafe_jobs")
+        conn.execute("DROP TABLE hiringcafe_unavailable")
+        conn.execute("DROP TABLE hiringcafe_runs")
+        conn.execute("DROP INDEX jobs_company_title")
+        conn.execute("PRAGMA user_version=5")
+        before = [conn.execute(f"SELECT * FROM {t}").fetchall() for t in ("jobs", "job_scores", "picks", "feedback", "runs")]
+    initialize_db(database)
+    with connect_db(database, read_only=True) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert before == [conn.execute(f"SELECT * FROM {t}").fetchall() for t in ("jobs", "job_scores", "picks", "feedback", "runs")]
+    assert request_count(database) == 0

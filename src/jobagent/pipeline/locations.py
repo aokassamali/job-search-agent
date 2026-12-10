@@ -135,3 +135,25 @@ def _distance_miles(latitude: float, longitude: float) -> float:
     a = sin((latitude - center_lat) / 2) ** 2
     a += cos(center_lat) * cos(latitude) * sin((longitude - center_lon) / 2) ** 2
     return 2 * 3958.76 * asin(sqrt(min(a, 1)))
+
+
+def location_identity(location: str | None) -> frozenset[str]:
+    """Conservative equivalents for comparing two sources' descriptions of the same role."""
+    places, _ = _california_places()
+    labels = set()
+    for part in _REGION_OPTIONS.split(location or ""):
+        label = words(part)
+        label = re.sub(r"\b(?:united states(?: of america)?|u s a|u s|usa)\b", "us", label)
+        label = re.sub(r"\bcalifornia\b", "ca", label)
+        label = " ".join(re.sub(r"\b(?:hybrid|onsite|on site)\b", " ", label).split())
+        if label in {"remote us", "us remote"}:
+            label = "remote us"
+        elif label.endswith(" us"):
+            label = label.removesuffix(" us")
+        if label in places and all(unique for _, _, unique in places[label]):
+            label += " ca"
+        if label:
+            labels.add(label)
+    if labels == {"us", "remote"}:
+        return frozenset({"remote us"})
+    return frozenset(labels)

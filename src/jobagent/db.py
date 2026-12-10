@@ -5,10 +5,11 @@ import json
 from pathlib import Path
 import sqlite3
 
+from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -88,6 +89,21 @@ _SCHEMA = (
 
 _TABLES = ("jobs", "job_scores", "picks", "feedback", "runs")
 
+_DISCOVERY_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS hiringcafe_jobs (
+        external_id TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id)
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS hiringcafe_runs (
+        run_date TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
+        retry_after REAL NOT NULL DEFAULT 0, searches TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(searches))
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS hiringcafe_unavailable (
+        run_date TEXT NOT NULL REFERENCES hiringcafe_runs(run_date), external_id TEXT NOT NULL,
+        PRIMARY KEY (run_date, external_id)
+    ) STRICT""",
+    "CREATE INDEX IF NOT EXISTS jobs_company_title ON jobs(company COLLATE NOCASE, title COLLATE NOCASE)",
+)
+
 
 class DatabaseSchemaError(RuntimeError):
     """The database schema is incompatible with this version of the agent."""
@@ -119,10 +135,12 @@ def initialize_db(path: Path) -> None:
         if version == 0:
             for statement in _SCHEMA:
                 connection.execute(statement)
-        elif 1 <= version < SCHEMA_VERSION:
+        elif 1 <= version < 5:
             _upgrade_ranked_picks(connection, version)
-        else:
+        elif version != 5:
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
+        for statement in _DISCOVERY_SCHEMA:
+            connection.execute(statement)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -175,22 +193,52 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
     if not jobs:
         return 0
     with connect_db(path) as connection:
-        inserted = connection.executemany(
-            """
-            INSERT INTO jobs (
-                source, company, title, location, url, ats, posted_at, raw_text, dedupe_key
-            ) VALUES (
-                :source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key
-            )
-            ON CONFLICT DO NOTHING
-            """,
-            (asdict(job) for job in jobs),
-        )
-        connection.executemany(
-            "UPDATE jobs SET posted_at = ? WHERE url = ? AND posted_at IS NULL",
-            ((job.posted_at, job.url) for job in jobs if job.posted_at is not None),
-        )
-        return inserted.rowcount
+        connection.execute("BEGIN IMMEDIATE")
+        return sum(_store_job(connection, job)[1] for job in jobs)
+
+
+def _store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
+    row = connection.execute(
+        "SELECT id FROM jobs WHERE url=? OR dedupe_key=? ORDER BY (url=?) DESC, id LIMIT 1",
+        (job.url, job.dedupe_key, job.url),
+    ).fetchone()
+    if row is None and job.location:
+        candidates = connection.execute("""
+            SELECT id, location FROM jobs WHERE company=? COLLATE NOCASE AND title=? COLLATE NOCASE
+            AND (source='hiringcafe') != ?
+        """, (job.company, job.title, int(job.source == "hiringcafe"))).fetchall()
+        if candidates:
+            locations = location_identity(job.location)
+            matches = [i for i, label in candidates if locations and location_identity(label) == locations]
+            if len(matches) == 1:
+                row = (matches[0],)
+    if row:
+        connection.execute("""
+            UPDATE jobs SET posted_at=COALESCE(posted_at, ?), ats=COALESCE(ats, ?)
+            WHERE id=? AND (posted_at IS NULL OR ats IS NULL)
+              AND (url=? OR (source='hiringcafe') != ?)
+        """, (job.posted_at, job.ats, row[0], job.url, int(job.source == "hiringcafe")))
+        return row[0], False
+    cursor = connection.execute("""
+        INSERT INTO jobs (source, company, title, location, url, ats, posted_at, raw_text, dedupe_key)
+        VALUES (:source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key)
+    """, asdict(job))
+    return cursor.lastrowid, True
+
+
+def has_hiringcafe_job(path: Path, external_id: str) -> bool:
+    with connect_db(path, read_only=True) as connection:
+        return connection.execute("SELECT 1 FROM hiringcafe_jobs WHERE external_id=?", (external_id,)).fetchone() is not None
+
+
+def save_hiringcafe_job(path: Path, external_id: str, job: Job) -> bool:
+    with connect_db(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT 1 FROM hiringcafe_jobs WHERE external_id=?", (external_id,)).fetchone():
+            return False
+        job_id, inserted = _store_job(connection, job)
+        connection.execute("INSERT INTO hiringcafe_jobs VALUES (?, ?)", (external_id, job_id))
+        return inserted
 
 
 def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str | None = None) -> Iterator[StoredJob]:

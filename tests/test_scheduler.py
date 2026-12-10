@@ -21,6 +21,7 @@ from jobagent.pipeline.selection import read_daily_picks
 from jobagent.pipeline.triage import TriageRun
 from jobagent.scheduler import Pipeline, Schedule, read_stages, scheduler_lock
 from jobagent.sources.boards import Board
+from jobagent.sources.hiringcafe_mcp import Search
 
 
 ZONE = ZoneInfo("America/Los_Angeles")
@@ -34,7 +35,11 @@ def at(hour, minute=0, day=DAY):
 
 @pytest.fixture
 def pipeline(database, sample_data):
-    return Pipeline(database, sample_data.parent / "config.yaml", BOARDS, sample_data / "master_resume.yaml")
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["hiringcafe"] = {"enabled": False}
+    path = database.with_name("config.yaml")
+    path.write_text(json.dumps(config))
+    return Pipeline(database, path, BOARDS, sample_data / "master_resume.yaml")
 
 
 def tick(pipeline, when, deliver, report=None):
@@ -48,7 +53,7 @@ def test_night_morning_catchup_and_no_duplicate_empty_digest(pipeline, monkeypat
         batches.append(boards)
         return [FetchResult(b) for b in boards]
 
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", fetch)
     monkeypatch.setenv("JOBAGENT_MODEL_PATH", "/unused/fixture.gguf")
     monkeypatch.setattr("jobagent.providers.server.subprocess.Popen", lambda *a, **k: pytest.fail("empty queue started a model"))
     deliver, report = AsyncMock(return_value=0), AsyncMock(return_value="123")
@@ -72,7 +77,7 @@ def test_night_morning_catchup_and_no_duplicate_empty_digest(pipeline, monkeypat
 
 
 def test_pending_previous_digest_before_next_night_keeps_its_date(pipeline, monkeypatch):
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b) for b in boards])
     deliver = AsyncMock(return_value=0)
     assert tick(pipeline, at(3), deliver)
     assert tick(pipeline, at(1, day=DAY + timedelta(days=1)), deliver)
@@ -87,7 +92,7 @@ def test_reserved_positive_picks_survive_multiday_outage_without_missing_ranks(p
         "track": "da", "work_mode": "remote", "years_required": None, "fit": 8, "work_alignment": 7,
         "reason": "Product analysis", "evidence": ["Analyze metrics"], "flags": [],
     })
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b) for b in boards])
     deliver = AsyncMock(return_value=1)
     assert tick(pipeline, at(2, day=day), deliver)
     assert read_stages(pipeline.db, day)["select"].counts["picks"] == 1
@@ -106,7 +111,7 @@ def test_failed_feed_retries_only_that_feed_and_prevents_false_empty(pipeline, m
         batches.append(boards)
         return [FetchResult(b, error="HTTP 503" if b == BOARDS[1] and len(batches) == 1 else None) for b in boards]
 
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", fetch)
     deliver = AsyncMock(return_value=0)
     assert not tick(pipeline, at(9), deliver)
     assert not tick(pipeline, at(9, 1), deliver)
@@ -115,6 +120,50 @@ def test_failed_feed_retries_only_that_feed_and_prevents_false_empty(pipeline, m
     assert tick(pipeline, at(9, 15), deliver)
     assert batches == [BOARDS, BOARDS[1:]]
     assert deliver.await_count == 1
+
+
+def test_scheduled_cafe_tracks_retry_only_failed_work_and_keep_partial_insert_counts(database, sample_data, monkeypatch):
+    pipeline = Pipeline(database, sample_data.parent / "config.yaml", BOARDS, sample_data / "master_resume.yaml")
+    batches = []
+
+    def fetch(db, feeds):
+        batches.append([feed.key for feed in feeds])
+        results = []
+        for feed in feeds:
+            if isinstance(feed, Search):
+                assert feed.day == DAY
+            if feed.key == "hiringcafe/da":
+                error = "missing full description" if len(batches) == 1 else None
+                results.append(FetchResult(feed, fetched=2, inserted=1, malformed=int(bool(error)), error=error))
+            else:
+                results.append(FetchResult(feed))
+        return results
+
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", fetch)
+    deliver = AsyncMock(return_value=0)
+    assert not tick(pipeline, at(9), deliver)
+    stages = read_stages(database, DAY)
+    assert stages["fetch"].status == "partial" and "HiringCafe 1 new from 2 results" in stages["health"].counts["summary"]
+    deliver.assert_not_awaited()
+    assert tick(pipeline, at(9, 15), deliver)
+    assert batches == [[*(b.key for b in BOARDS), "hiringcafe/da", "hiringcafe/ds", "hiringcafe/mle", "hiringcafe/biz"],
+                       ["hiringcafe/da"]]
+    assert "HiringCafe 2 new from 2 results" in read_stages(database, DAY)["health"].counts["summary"]
+    deliver.assert_awaited_once()
+
+
+def test_partial_sources_can_score_saved_details_before_any_feed_completes(database, sample_data, monkeypatch):
+    pipeline = Pipeline(database, sample_data.parent / "config.yaml", [], sample_data / "master_resume.yaml")
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, feeds: [
+        FetchResult(s, fetched=2, inserted=int(s.track == "da"), error="one detail unavailable") for s in feeds
+    ])
+    deliver = AsyncMock(return_value=0)
+    for minute in (0, 15):
+        assert not tick(pipeline, at(9, minute), deliver)
+    stages = read_stages(database, DAY)
+    assert stages["fetch"].counts["ok"] == 0 and stages["triage"].counts["inserted"] == 2
+    assert stages["triage"].status == "succeeded"
+    deliver.assert_not_awaited()
 
 
 def test_all_sources_down_or_model_down_are_not_an_empty_digest(pipeline, postings, monkeypatch):
@@ -137,7 +186,7 @@ def test_all_sources_down_or_model_down_are_not_an_empty_digest(pipeline, postin
         })
         return result
 
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", fetch)
     monkeypatch.setattr("jobagent.scheduler.triage_database", triage)
     deliver = AsyncMock(return_value=0)
     for minute in (0, 15, 30):
@@ -151,7 +200,7 @@ def test_all_sources_down_or_model_down_are_not_an_empty_digest(pipeline, postin
 
 
 def test_unavailable_discord_preserves_completed_night_and_retries_health_separately(pipeline, monkeypatch):
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b) for b in boards])
     deliver = AsyncMock(side_effect=[OSError("offline"), 0])
     report = AsyncMock(side_effect=[OSError("no access"), "123"])
     assert not tick(pipeline, at(8), deliver, report)
@@ -164,7 +213,7 @@ def test_unavailable_discord_preserves_completed_night_and_retries_health_separa
 
 
 def test_zero_feed_alert_needs_three_consecutive_successful_days(pipeline, monkeypatch):
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b, i) for i, b in enumerate(boards)])
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b, i) for i, b in enumerate(boards)])
     deliver = AsyncMock(return_value=0)
     for delta in (0, 2, 3, 4):
         day = DAY + timedelta(days=delta)
@@ -175,7 +224,7 @@ def test_zero_feed_alert_needs_three_consecutive_successful_days(pipeline, monke
 
 
 def test_spring_gap_and_fall_repeated_hour_use_one_cycle(pipeline, monkeypatch):
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", lambda db, boards: [FetchResult(b) for b in boards])
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b) for b in boards])
     deliver = AsyncMock(return_value=0)
     spring = date(2026, 3, 8)
     assert pipeline.schedule.cycle(at(1, 59, spring)) == spring - timedelta(days=1)
@@ -222,7 +271,7 @@ def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
         return {"track": "da", "fit": 9, "work_alignment": 8, "work_mode": "remote", "years_required": None,
                 "reason": "Product metrics", "evidence": ["Analyze metrics"], "flags": []}, [{"invalid_response": False}]
 
-    monkeypatch.setattr("jobagent.scheduler.fetch_boards", fetch)
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", fetch)
     monkeypatch.setattr("jobagent.pipeline.triage.LocalModel.connect", lambda *a: SimpleNamespace(model="fixture"))
     monkeypatch.setattr("jobagent.pipeline.triage._score_job", score)
 

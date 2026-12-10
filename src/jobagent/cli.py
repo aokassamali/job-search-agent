@@ -8,7 +8,7 @@ import sys
 
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, connect_db, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
-from jobagent.pipeline.fetch import fetch_boards
+from jobagent.pipeline.fetch import fetch_sources
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
@@ -16,6 +16,7 @@ from jobagent.providers.local import LocalModelError
 from jobagent.scheduler import Pipeline
 from jobagent.service import run_service
 from jobagent.sources.boards import load_boards
+from jobagent.sources.hiringcafe_mcp import Search, searches_for
 
 
 _PLANNED_COMMANDS = {
@@ -38,6 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
     fetch_parser = commands.add_parser("fetch", help="Fetch and store public job postings")
+    fetch_parser.add_argument("--source", choices=("all", "boards", "hiringcafe"),
+                              help="Default: all configured sources, or boards only when --boards is supplied")
+    fetch_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="HiringCafe search configuration")
     fetch_parser.add_argument(
         "--boards",
         type=Path,
@@ -79,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Database schema v{SCHEMA_VERSION} ready at {db_path}")
             return 0
         if args.command == "fetch":
-            return _fetch(db_path, args.boards)
+            return _fetch(db_path, args.boards, args.config, args.source or ("boards" if args.boards else "all"))
 
         if args.command in {"run", "serve"}:
             initialize_db(db_path)
@@ -150,23 +154,29 @@ def _board_config(db_path: Path, override: Path | None) -> Path:
     return custom if custom.exists() else Path("sample_data/public_boards.yaml")
 
 
-def _fetch(db_path: Path, board_config: Path | None) -> int:
-    boards = load_boards(_board_config(db_path, board_config))
-    results = fetch_boards(db_path, boards)
+def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) -> int:
+    feeds = load_boards(_board_config(db_path, board_config)) if source != "hiringcafe" else []
+    if source != "boards":
+        feeds.extend(searches_for(config))
+    if not feeds:
+        raise ValueError("Enable hiringcafe.enabled in the fetch configuration.")
+    results = fetch_sources(db_path, feeds)
 
     for result in results:
-        name = f"{result.board.name} ({result.board.ats})"
+        name = result.board.name if isinstance(result.board, Search) else f"{result.board.name} ({result.board.ats})"
         if result.error is not None:
-            print(f"{name} failed with {result.error}", file=sys.stderr)
+            print(f"{name} failed with {result.error} · inserted {result.inserted}", file=sys.stderr)
             continue
         print(
             f"{name} fetched {result.fetched}, inserted {result.inserted}, "
-            f"duplicates {result.duplicates}, malformed {result.malformed}",
+            f"duplicates {result.duplicates}, malformed {result.malformed}"
+            + (f", unavailable {result.unavailable}" if result.unavailable else ""),
         )
     inserted = sum(result.inserted for result in results)
     duplicates = sum(result.duplicates for result in results)
     failed = sum(result.error is not None for result in results)
-    print(f"Total inserted {inserted}, duplicates {duplicates}, failed boards {failed}")
+    label = "boards" if source == "boards" else "sources"
+    print(f"Total inserted {inserted}, duplicates {duplicates}, failed {label} {failed}")
     return int(failed > 0)
 
 
