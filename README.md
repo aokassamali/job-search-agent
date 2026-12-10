@@ -1,10 +1,10 @@
 # Job Search Agent
 
-A local job-search pipeline that ranks up to three jobs a day by work alignment and resume fit. It searches data, ML, business operations, strategy, and finance roles. Each pick explains the fit with evidence from the posting. The owner handles application answers and submission.
+A local job-search pipeline that finds up to three recent jobs a day that meet your work alignment and resume fit minimums. It searches data, ML, business operations, strategy, and finance roles. Each pick explains the fit with evidence from the posting. The owner handles application answers and submission.
 
 ## Current checkpoint
 
-Milestone 7 adds HiringCafe discovery to the nightly company-board search. The agent brings full descriptions into SQLite, scores eligible jobs locally, and delivers up to three overall picks to Discord. [Default employer boards](sample_data/public_boards.yaml)
+Milestone 7 searches each title phrase separately on HiringCafe alongside the nightly company boards. SQLite holds the IDs, full postings, scores, and delivery receipts. The agent reviews the newest eligible jobs until three qualify for Discord. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
@@ -73,7 +73,7 @@ uv run --locked jobagent triage
 uv run --locked jobagent status
 ```
 
-Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh eligible, unshown roles after updating your resume. Triage scores work alignment from the duties and your goals on a 1–10 scale. A 6 represents an acceptable bridge, a 7 involves recurring quantitative decisions, and 8–10 reflect increasing ownership of your preferred work.
+Use `--profile PATH` to choose a different profile or `--limit N` to cap one run. Normal triage stops when the daily slots are filled. Use `triage --all` to evaluate the whole unscored queue, or `triage --rescore` to refresh eligible, unshown roles after changing your resume. Triage scores work alignment from the duties and your goals on a 1–10 scale. A 6 represents an acceptable bridge, a 7 involves recurring quantitative decisions, and 8–10 reflect increasing ownership of your preferred work.
 
 Resume fit uses a separate 1–10 scale. A 6 is a stretch with a material gap. A 7 can reflect a one-year experience shortfall or one partially supported requirement alongside demonstrated work that exceeds another requirement. An 8 means the evidence supports each assessed core requirement at the scope of the role. A 9 or 10 requires evidence above that scope on one or at least two requirements, respectively. A missing mandatory doctorate caps fit at 3. The CLI shows a short explanation and posting evidence. Detailed checks and retry errors go to `data/traces/`.
 
@@ -89,7 +89,7 @@ Stop `llama-server` with Ctrl+C when triage finishes to release the model's memo
 uv run --locked jobagent select
 ```
 
-`select` saves up to three picks overall. The default floors are work alignment 6/10 and resume fit 8/10. The agent sorts by the average of those two scores, then higher resume fit, lower application effort, fresher postings, and target companies. Rerunning selection under the same scoring rules preserves today's ranks. Unshown scores are eligible for 14 days from scoring. The supplied config declares `selection.score_scale` as 10. Custom configs from the five-point version retain their equivalent cutoffs.
+`select` saves up to three picks overall. The default floors are work alignment 6/10 and resume fit 8/10. The agent walks from newest posting to oldest, using the local first-seen time when a publication date is missing. A cached qualifying score counts at its place in that order. Ties among already scored jobs favor combined score, resume fit, application effort and target companies. Parallel inference schedules at most as many possible winners as there are open slots. Rerunning selection under the same scoring rules preserves today's ranks. Unshown scores remain available for 14 days from scoring while the posting is within the configured age window. The supplied config declares `selection.score_scale` as 10. Custom configs from the five-point version retain their equivalent cutoffs.
 
 When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
@@ -105,11 +105,11 @@ uv run --locked --env-file .env jobagent post
 
 ## HiringCafe discovery
 
-Each night the agent searches one plain phrase per track across analytics, data science, ML, and business/finance. Two tracks search US remote and two search within 50 miles of Fremont. Each phrase runs in both locations on successive nights. With the default five phrases per track, one rotation takes ten nights. Edit `tracks.*.discovery_phrases` in `config.yaml` to change the terms.
+Each night the agent searches each distinct alternative in the track title queries separately, once for US remote and once within the configured radius of Fremont. With the supplied config that is 69 phrases and 138 searches. Alternatives shared by multiple tracks reuse the same search. A compound rule such as `"software engineer" AND ("machine learning" OR "deep learning")` produces two multiword searches. Additional plain phrases belong in `tracks.*.discovery_phrases`. The local filters still check both titles and duties.
 
-Each search requests up to five openings, for up to 20 results a night. HiringCafe returns one job per company per query. Local filters check the returned description, location, and publication date before triage. Your resume and scores stay local. Public searches and job details require no account or API key. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
+`hiringcafe.results_per_search` defaults to 25. Each result page includes at most one role per employer. SQLite records the returned IDs and publication dates before fetching descriptions. The agent requests up to 40 full descriptions per search day, with the newest postings first. Unread IDs persist between days and age out at the posting cutoff. Your resume and scores stay local. Public search and job details require no account or API key. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
 
-To fetch only HiringCafe now, run `uv run --locked jobagent fetch --source hiringcafe`. This stores descriptions for the next triage. Repeating the same day's search reuses its saved result IDs and fetches only missing details. The budget of 32 HTTP requests per local search day includes the MCP handshake, searches, details, and retries. The client honors the service's rate-limit cooldown across restarts. HiringCafe result links keep their attribution. An opaque link gets unknown application effort until the agent can identify the ATS.
+Run `uv run --locked jobagent fetch --source hiringcafe` for immediate discovery. Its summary shows completed searches, total results, distinct IDs, and how many still need a full description. Repeating a fetch reuses successful searches and stored descriptions. The local ceiling of 240 HTTP requests per search day includes searches, details, handshakes and retries. Provider cooldowns persist across restarts. Following an interrupted sweep, phrases searched least recently go first. HiringCafe links retain their attribution and unknown application systems keep their unknown effort label.
 
 ## Board lists and checks
 

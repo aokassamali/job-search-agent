@@ -1,14 +1,17 @@
 from dataclasses import replace
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
 import json
 
 import httpx
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import SCORE_REVISION, connect_db, database_counts, save_discord_feedback, save_jobs
+from jobagent.db import SCORE_REVISION, connect_db, database_counts, save_discord_feedback, save_job_score, save_jobs
 from jobagent.pipeline.descriptions import experience_minimum, experience_requirement
 from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.selection import select_daily
+from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
 
 
@@ -90,7 +93,7 @@ def test_twenty_fixture_postings_save_valid_scores(database, postings, sample_da
     ]) == 20
     requests = _mock_local_model(monkeypatch)
 
-    assert main(_args(database, sample_data)) == 0
+    assert main([*_args(database, sample_data), "--all"]) == 0
     assert "queued 20, saved 20 scores, failed 0" in capsys.readouterr().out
     assert database_counts(database)["job_scores"] == 20
     with connect_db(database, read_only=True) as connection:
@@ -100,6 +103,74 @@ def test_twenty_fixture_postings_save_valid_scores(database, postings, sample_da
     assert main(_args(database, sample_data)) == 0
     assert "queued 0" in capsys.readouterr().out
     assert len(requests) == 80
+
+
+def test_newest_first_uses_saved_scores_and_carries_unreviewed_jobs_to_tomorrow(database, postings, sample_data, monkeypatch):
+    now = datetime.now(UTC).replace(microsecond=0)
+    config = sample_data.parent / "config.yaml"
+    profile = sample_data / "master_resume.yaml"
+    base = Job(**postings[0])
+    # Oldest inserted first. Job 6 has only a local discovery time.
+    ages = [6, 4, 2, 1, .5, None, .25]
+    for i, days in enumerate(ages, 1):
+        posted = (now - timedelta(days=days)).isoformat() if days is not None else None
+        assert save_jobs(database, [replace(base, posted_at=posted, title=f"Product Analyst {i}",
+                         url=f"https://example.test/{i}", dedupe_key=str(i))]) == 1
+    with connect_db(database) as conn:
+        conn.execute("UPDATE jobs SET first_seen_at=? WHERE id=6", (now.isoformat(),))
+
+    def score(fit, alignment):
+        return dict(track="da", fit=fit, work_alignment=alignment, reason="Fixture.", evidence=[], flags=[],
+                    years_required=None, work_mode="remote")
+
+    assert save_job_score(database, 1, "fixture-local", score(10, 10))
+    assert save_job_score(database, 3, "fixture-local", score(8, 6))
+    _mock_local_model(monkeypatch)
+    reviewed = []
+
+    def grade(model, candidate, profile, rubrics):
+        i = candidate.job.id
+        reviewed.append(i)
+        rating = {5: (7, 10), 7: (10, 5)}.get(i, (8, 6))
+        return score(*rating), [{"invalid_response": False}]
+
+    monkeypatch.setattr("jobagent.pipeline.triage._score_job", grade)
+    first = triage_database(database, config, profile, now=now)
+    assert (first.queued, first.scored) == (4, 4) and set(reviewed) == {4, 5, 6, 7}
+    # Even before the first selection is reserved, neither a restart nor the older open job needs a model.
+    assert triage_database(database, config, database.with_name("missing.yaml"), now=now).queued == 0
+    assert [p.job_id for p in select_daily(database, config, set(), now=now).picks] == [6, 4, 3]
+    assert triage_database(database, config, profile, now=now).queued == 0
+    tomorrow = now + timedelta(days=1)
+    assert triage_database(database, config, profile, now=tomorrow).scored == 1
+    assert [p.job_id for p in select_daily(database, config, set(), now=tomorrow).picks] == [2, 1]
+    assert reviewed.count(2) == 1 and len(reviewed) == 5
+
+
+def test_parallel_review_with_one_open_slot_stops_on_first_passing_job(database, postings, sample_data, monkeypatch):
+    base = Job(**postings[0])
+    assert save_jobs(database, [replace(base, url=f"https://example.test/{i}", dedupe_key=str(i))
+                                for i in range(8)]) == 8
+    _mock_local_model(monkeypatch)
+    config = sample_data.parent / "config.yaml"
+    profile = sample_data / "master_resume.yaml"
+    assert triage_database(database, config, profile, limit=2).scored == 2
+    assert len(select_daily(database, config, set()).picks) == 2
+    assert triage_database(database, config, profile).scored == 1
+    assert len(select_daily(database, config, set()).picks) == 3
+    assert database_counts(database)["job_scores"] == 3
+
+
+def test_concurrent_review_runs_share_the_first_three_scores(database, postings, sample_data, monkeypatch):
+    base = Job(**postings[0])
+    save_jobs(database, [replace(base, url=f"https://example.test/{i}", dedupe_key=str(i)) for i in range(8)])
+    requests = _mock_local_model(monkeypatch)
+    def review(_):
+        return triage_database(database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = list(pool.map(review, range(2)))
+    assert sorted(r.queued for r in runs) == [0, 3] and all(r.shortlist_full for r in runs)
+    assert sum(r["stage"] == "work" for r in requests) == 3
 
 
 def test_normal_triage_and_select_refresh_a_full_saved_shortlist(database, postings, sample_data, monkeypatch, capsys):

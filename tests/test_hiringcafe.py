@@ -13,13 +13,13 @@ from jobagent.db import (
     SCHEMA_VERSION, connect_db, database_counts, initialize_db, read_stored_jobs,
     save_hiringcafe_job, save_job_score, save_jobs,
 )
-from jobagent.pipeline.fetch import ingest_search
+from jobagent.pipeline.fetch import ingest_hiringcafe
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job, normalize_job, normalize_posting
 from jobagent.sources.boards import Board
 from jobagent.sources.common import BoardFetchError, RawPosting
 from jobagent.sources.hiringcafe_mcp import (
-    ENDPOINT, MAX_REQUESTS_PER_DAY, HiringCafeClient, Search, detail_posting, search_ids, searches_for,
+    ENDPOINT, MAX_REQUESTS_PER_DAY, HiringCafeClient, HiringCafeFeed, Search, detail_posting, search_ids, searches_for,
 )
 
 
@@ -83,6 +83,10 @@ class Server:
                               headers={"Mcp-Session-Id": "test-session"})
 
 
+def ingest_search(db, search, client):
+    return ingest_hiringcafe(db, HiringCafeFeed((search,)), client)
+
+
 def request_count(db):
     with connect_db(db, read_only=True) as conn:
         return conn.execute("SELECT COALESCE(SUM(requests), 0) FROM hiringcafe_runs").fetchone()[0]
@@ -93,24 +97,28 @@ def test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy(samp
     path = tmp_path / "config.yaml"
     config["selection"]["posting_max_age_days"] = 21
     config["location"]["radius_miles"] = 45
-    config["hiringcafe"]["results_per_track"] = 3
+    config["hiringcafe"]["results_per_search"] = 25
     path.write_text(json.dumps(config))
+    batch = searches_for(path, DAY)
+    assert len(batch) == 2 * len({s.phrase for s in batch})
     coverage = defaultdict(set)
-    for offset in range(10):
-        day = DAY + timedelta(days=offset)
-        batch = searches_for(path, day)
-        assert len(batch) == 4 and sum(s.remote for s in batch) == 2
-        for s in batch:
-            scope = {"location": "United States", "workplace_types": ["Remote"]} if s.remote else {
-                "location": "Fremont, CA", "radius_miles": 45,
-            }
-            assert s.arguments() == {"search": s.phrase, **scope, "posted_within_days": 21, "limit": 3}
-            coverage[s.track].add((s.phrase, s.remote))
-    for track, settings in config["tracks"].items():
-        assert coverage[track] == {(p, remote) for p in settings["discovery_phrases"] for remote in (False, True)}
-    config["hiringcafe"]["results_per_track"] = 6
+    for s in batch:
+        scope = {"location": "United States", "workplace_types": ["Remote"]} if s.remote else {
+            "location": "Fremont, CA", "radius_miles": 45,
+        }
+        assert s.arguments() == {"search": s.phrase, **scope, "posted_within_days": 21, "limit": 25}
+        coverage[s.phrase].add(s.remote)
+    assert all(scopes == {False, True} for scopes in coverage.values())
+    assert {"business analyst", "bi analyst", "business intelligence analyst", "operations research analyst",
+            "quantitative analyst", "business operations", "corporate strategy", "corporate development",
+            "strategy & operations", "strategy and operations", "model evaluation", "software engineer deep learning",
+            "software engineer ai/ml", "risk analyst", "forecasting scientist", "fp&a"} <= coverage.keys()
+    assert not {"ai", "deep learning", "software engineer"} & coverage.keys()
+    assert [s.phrase for s in batch].count("machine learning scientist") == 2
+    assert all(" OR " not in s.phrase.upper() and " AND (" not in s.phrase.upper() for s in batch)
+    config["hiringcafe"]["results_per_search"] = 26
     path.write_text(json.dumps(config))
-    with pytest.raises(ValueError, match="results_per_track"):
+    with pytest.raises(ValueError, match="results_per_search"):
         searches_for(path)
     del config["hiringcafe"]
     path.write_text(json.dumps(config))
@@ -123,6 +131,7 @@ def test_cli_fetches_both_sources_and_repeats_without_network_for_known_cafe_job
     config = json.loads((sample_data.parent / "config.yaml").read_text())
     for name in config["tracks"]:
         config["tracks"][name]["discovery_phrases"] = [name]
+        config["tracks"][name]["title_query"] = f'"{name}"'
     path = database.with_name("config.yaml")
     path.write_text(json.dumps(config))
     boards = database.with_name("companies.yaml")
@@ -151,7 +160,7 @@ def test_cli_fetches_both_sources_and_repeats_without_network_for_known_cafe_job
     monkeypatch.setattr("jobagent.pipeline.fetch.HiringCafeClient", lambda *args: HiringCafeClient(*args, interval=0))
     args = ["--data-dir", str(database.parent), "fetch", "--config", str(path)]
     assert main(args) == 0
-    assert "Total inserted 5, duplicates 4, failed sources 0" in capsys.readouterr().out
+    assert "Total inserted 5, duplicates 1, failed sources 0" in capsys.readouterr().out
     with connect_db(database, read_only=True) as conn:
         rows = conn.execute("SELECT company,raw_text,ats,location,url,posted_at FROM jobs ORDER BY id").fetchall()
         assert rows[0][0:5] == ("Example", "First copy.", "lever", "San Francisco, CA", "https://jobs.lever.co/example/1")
@@ -160,10 +169,10 @@ def test_cli_fetches_both_sources_and_repeats_without_network_for_known_cafe_job
         assert all(body == BODY and loc == "Remote, United States" for _, body, _, loc, _, _ in rows[1:])
         assert {ats for _, _, ats, _, _, _ in rows[1:]} == {None, "lever"}
         assert any("utm_source=claude" in row[4] for row in rows)
-    assert request_count(database) == len(server.methods) == 11  # two handshake, four searches, five details
+    assert request_count(database) == len(server.methods) == 15  # two handshake, eight searches, five details
     assert main([*args, "--source", "hiringcafe"]) == 0
-    assert "Total inserted 0, duplicates 8, failed sources 0" in capsys.readouterr().out
-    assert request_count(database) == len(server.methods) == 11
+    assert "Total inserted 0, duplicates 0, failed sources 0" in capsys.readouterr().out
+    assert request_count(database) == len(server.methods) == 15
 
 
 def test_partial_detail_retry_only_requests_unfinished_job_and_keeps_other_searches(database):
@@ -181,16 +190,15 @@ def test_partial_detail_retry_only_requests_unfinished_job_and_keeps_other_searc
     server = Server(tool)
     with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
         client = HiringCafeClient(http, database, DAY, interval=0)
-        first = ingest_search(database, SEARCH, client)
-        assert first.error and (first.inserted, first.malformed) == (1, 1)
-        sibling = ingest_search(database, replace(SEARCH, track="ds", phrase="data scientist"), client)
-        assert sibling.error is None and sibling.inserted == 1
-        second = ingest_search(database, SEARCH, HiringCafeClient(http, database, DAY, interval=0))
-        assert second.error is None and (second.inserted, second.duplicates) == (1, 1)
-        # The next night performs a new search but can reuse all three stored full postings.
+        sibling = replace(SEARCH, track="ds", phrase="data scientist")
+        feed = HiringCafeFeed((SEARCH, sibling))
+        first = ingest_hiringcafe(database, feed, client)
+        assert first.error and (first.inserted, first.malformed, first.pending) == (2, 1, 1)
+        second = ingest_hiringcafe(database, feed, HiringCafeClient(http, database, DAY, interval=0))
+        assert second.error is None and (second.inserted, second.fetched, second.pending) == (1, 1, 0)
         next_day = DAY + timedelta(days=1)
         third = ingest_search(database, replace(SEARCH, day=next_day), HiringCafeClient(http, database, next_day, interval=0))
-        assert third.error is None and (third.inserted, third.duplicates) == (0, 2)
+        assert third.error is None and (third.inserted, third.distinct_ids, third.fetched) == (0, 2, 0)
     assert [a["search"] for n, a in server.calls if n == "search_jobs"] == [SEARCH.phrase, "data scientist", SEARCH.phrase]
     assert Counter(a["job_id"] for n, a in server.calls if n == "get_job_details") == {"good": 1, "retry": 2, "sibling": 1}
 
@@ -205,9 +213,9 @@ def test_explicitly_unavailable_id_can_reappear_later_and_does_not_hold_up_diges
 
     server = Server(tool)
     with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
-        for _ in range(2):
+        for attempt in range(2):
             first = ingest_search(database, SEARCH, HiringCafeClient(http, database, DAY, interval=0))
-            assert first.error is None and (first.fetched, first.unavailable, first.duplicates) == (1, 1, 0)
+            assert first.error is None and (first.fetched, first.unavailable, first.duplicates) == ((1, 1, 0) if not attempt else (0, 0, 0))
         assert len(server.methods) == request_count(database) == 4
         tomorrow = DAY + timedelta(days=1)
         reopened = ingest_search(database, replace(SEARCH, day=tomorrow), HiringCafeClient(http, database, tomorrow, interval=0))
@@ -287,6 +295,68 @@ def test_search_uses_complete_page_and_rejects_truncated_or_inconsistent_cards()
     assert search_ids({"_meta": cards}, 5) == ["a"]
     with pytest.raises(BoardFetchError, match="incomplete"):
         search_ids({**content("## HiringCafe job results (showing 4 of 5 matches)"), "_meta": cards}, 5)
+
+
+def test_discovery_saves_all_ids_before_details_and_resumes_newest_first_across_days(database, monkeypatch):
+    monkeypatch.setattr("jobagent.sources.hiringcafe_mcp.MAX_DETAILS_PER_DAY", 1)
+    def tool(name, args):
+        if name == "get_job_details":
+            return detail(args["job_id"], company=args["job_id"])
+        if args["search"] == "tomorrow":
+            return content("No jobs matched that search on HiringCafe.")
+        ids = ["old", "new"] if args["search"] == "data analyst" else ["new", "middle", "expired"]
+        page = search_page(*ids)
+        dates = {"old": "2026-11-20", "new": "2026-12-10", "middle": "2026-12-09", "expired": "2026-10-01"}
+        for i in ids:
+            page["content"][0]["text"] = page["content"][0]["text"].replace(f"- **Job ID:** {i}\n",
+                                                                  f"- **Posted:** {dates[i]}\n- **Job ID:** {i}\n")
+        return page
+
+    server = Server(tool)
+    feed = HiringCafeFeed((SEARCH, replace(SEARCH, phrase="BI analyst")))
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        first = ingest_hiringcafe(database, feed, HiringCafeClient(http, database, DAY, interval=0))
+        assert [name for name, _ in server.calls] == ["search_jobs", "search_jobs", "get_job_details"]
+        assert (first.hits, first.distinct_ids, first.fetched, first.pending) == (5, 4, 1, 2)
+        second = ingest_hiringcafe(database, feed, HiringCafeClient(http, database, DAY, interval=0))
+        assert second.fetched == 0 and second.pending == 2 and len(server.calls) == 3
+        for increment in (1, 2):
+            day = DAY + timedelta(days=increment)
+            result = ingest_search(database, replace(SEARCH, phrase="tomorrow", day=day), HiringCafeClient(http, database, day, interval=0))
+            assert result.fetched == 1 and result.pending == 2-increment
+    assert [a["job_id"] for n, a in server.calls if n == "get_job_details"] == ["new", "middle", "old"]
+
+
+def test_cooldown_preserves_successful_search_counts_and_next_day_prioritizes_missed_phrases(database):
+    def tool(name, args):
+        if args["search"] == "b":
+            return httpx.Response(429, headers={"Retry-After": "600"})
+        return content("No jobs matched that search on HiringCafe.")
+    server = Server(tool)
+    searches = tuple(replace(SEARCH, phrase=p) for p in ("a", "b", "c"))
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        for _ in range(2):
+            result = ingest_hiringcafe(database, HiringCafeFeed(searches), HiringCafeClient(http, database, DAY, interval=0))
+            assert result.searches == 1 and result.error
+        assert [a["search"] for _, a in server.calls] == ["a", "b"]
+        tomorrow = DAY + timedelta(days=1)
+        changed_day = tuple(replace(s, day=tomorrow) for s in searches)
+        ordered = HiringCafeClient(http, database, tomorrow, interval=0).least_recent_searches(changed_day)
+        assert [s.phrase for s in ordered] == ["b", "c", "a"]
+
+
+def test_schema_six_resumes_pending_ids_and_carries_request_budget(database):
+    with connect_db(database) as conn:
+        conn.execute("DROP TABLE hiringcafe_queue")
+        conn.execute("ALTER TABLE hiringcafe_runs DROP COLUMN details")
+        conn.execute("PRAGMA user_version=6")
+        conn.execute("INSERT INTO hiringcafe_runs(run_date,requests,searches) VALUES (?,?,?)",
+                     (DAY.isoformat(), 8, json.dumps({SEARCH.cache_key: ["pending", "gone"]})))
+        conn.execute("INSERT INTO hiringcafe_unavailable VALUES (?,?)", (DAY.isoformat(), "gone"))
+    initialize_db(database)
+    with connect_db(database, read_only=True) as conn:
+        assert conn.execute("SELECT external_id,first_seen_on FROM hiringcafe_queue").fetchall() == [("pending", DAY.isoformat())]
+        assert conn.execute("SELECT requests,details FROM hiringcafe_runs").fetchone() == (8, 5)
 
 
 def test_detail_requires_identity_and_full_description_and_preserves_actual_location():

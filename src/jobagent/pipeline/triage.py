@@ -14,7 +14,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from jobagent.db import save_job_score
+from jobagent.db import connect_db, save_job_score, serialized_stage
 from jobagent.pipeline.descriptions import (
     doctorate_requirement,
     documents_doctorate,
@@ -24,6 +24,7 @@ from jobagent.pipeline.descriptions import (
     role_description,
 )
 from jobagent.pipeline.filters import EligibilityDecision, TrackRule, filter_database, load_filter_policy
+from jobagent.pipeline.selection import posting_recency, selection_pool, selection_rules
 from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
 
 
@@ -98,6 +99,7 @@ class TriageRun:
     failed: tuple[tuple[int, str], ...]
     calls: int = 0
     invalid: int = 0
+    shortlist_full: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,7 @@ def load_profile(path: Path, maximum_required_years: float = DEFAULT_EXPERIENCE_
     return CandidateProfile(profile, tuple(" ".join(goal.split())[:240] for goal in goals[:5]), upper_bound)
 
 
+@serialized_stage
 def triage_database(
     db_path: Path,
     config_path: Path,
@@ -139,6 +142,7 @@ def triage_database(
     *,
     limit: int | None = None,
     rescore: bool = False,
+    all_eligible: bool = False,
     now: datetime | None = None,
     server: Callable[[TriageSettings], AbstractContextManager] | None = None,
     report_calls: Callable[[int, int], None] | None = None,
@@ -150,11 +154,34 @@ def triage_database(
         candidate for candidate in filter_database(db_path, policy, now=now, include_scored=rescore)
         if candidate.eligible
     ]
-    candidates = candidates[:limit]
-    if not candidates:
-        return TriageRun(0, 0, ())
-
+    rules = selection_rules(config_path)
+    queue = sorted(((posting_recency(c.job.posting.posted_at, c.job.first_seen_at), c) for c in candidates),
+                   key=lambda item: (-item[0], item[1].job.id))[:limit]
+    known = []
+    seats = len(queue)
+    stop_when_full = not (all_eligible or rescore)
+    if stop_when_full:
+        with connect_db(db_path, read_only=True) as conn:
+            ranks, cached, _ = selection_pool(conn, policy, rules, now)
+        seats = len(ranks)
+        known = sorted((posting_recency(row["posted_at"], row["first_seen_at"]) for row in cached), reverse=True)[:seats]
+    if not queue or not seats:
+        return TriageRun(0, 0, (), shortlist_full=stop_when_full and len(known) >= seats)
     settings = _load_settings(config_path)
+    attempted = 0
+
+    def next_batch():
+        batch = []
+        for stamp, candidate in queue[attempted:attempted + settings.parallel_slots]:
+            # Cached winners of equal or greater recency and every in-flight job can fill a slot.
+            if len(batch) + sum(date >= stamp for date in known) >= seats:
+                break
+            batch.append((stamp, candidate))
+        return batch
+
+    batch = next_batch()
+    if not batch:
+        return TriageRun(0, 0, (), shortlist_full=True)
     profile = load_profile(profile_path, settings.maximum_required_years)
     needed_tracks = {track for candidate in candidates for track in candidate.tracks}
     rubrics = {
@@ -173,14 +200,13 @@ def triage_database(
         httpx.Client(timeout=120, trust_env=False, follow_redirects=False) as client,
     ):
         model = LocalModel.connect(client, settings.base_url, settings.model)
-        with ThreadPoolExecutor(max_workers=settings.parallel_slots) as pool:
-            work = {
-                pool.submit(_score_job, model, candidate, profile, rubrics): candidate
-                for candidate in candidates
-            }
-            with trace_path.open("a", encoding="utf-8") as trace:
+        with ThreadPoolExecutor(max_workers=settings.parallel_slots) as pool, trace_path.open("a", encoding="utf-8") as trace:
+            while batch:
+                work = {pool.submit(_score_job, model, candidate, profile, rubrics): (stamp, candidate.job.id)
+                        for stamp, candidate in batch}
+                attempted += len(batch)
                 for future in as_completed(work):
-                    job = work[future].job
+                    stamp, job_id = work[future]
                     score, attempts = future.result()
                     calls += len(attempts)
                     invalid += sum(attempt["invalid_response"] for attempt in attempts)
@@ -190,12 +216,17 @@ def triage_database(
                     if report_calls:
                         report_calls(calls, invalid)
                     if score is None:
-                        failed.append((job.id, attempts[-1]["error"]))
+                        failed.append((job_id, attempts[-1]["error"]))
                     else:
-                        scored += save_job_score(
-                            db_path, job.id, model.model, score, refresh_unshown=rescore, pick_date=pick_date,
+                        saved = save_job_score(
+                            db_path, job_id, model.model, score, refresh_unshown=rescore, pick_date=pick_date,
                         )
-    return TriageRun(len(candidates), scored, tuple(sorted(failed)), calls, invalid)
+                        scored += saved
+                        if (stop_when_full and saved and score["track"] in needed_tracks
+                                and score["fit"] >= rules.fit and score["work_alignment"] >= rules.alignment):
+                            known = sorted([*known, stamp], reverse=True)[:seats]
+                batch = next_batch()
+    return TriageRun(attempted, scored, tuple(sorted(failed)), calls, invalid, stop_when_full and len(known) >= seats)
 
 
 def _load_settings(config_path: Path) -> TriageSettings:
@@ -242,8 +273,9 @@ def _score_job(
     rubrics_text = "\n".join(f"{track}: {rubrics[track]}" for track in decision.tracks)
     work_prompt = (
         "Classify the role and assess its work alignment using its primary day-to-day duties. "
-        "DA is data analysis, DS is applied data science, MLE is machine learning engineering or research, "
-        "and BIZ is business operations, strategy or finance. People research with surveys, statistics or R/Python "
+        "DA includes data analysis and business intelligence, DS includes applied data science and operations research, "
+        "MLE is machine learning engineering or research, and BIZ includes business operations, corporate strategy, "
+        "corporate development and finance. People research with surveys, statistics or R/Python "
         "is outside MLE. Use other when the core work is outside the allowed tracks. Score work alignment "
         "on this 1–10 scale independently of the candidate's qualifications. 1 unrelated; 2 tangential; "
         "3 occasional relevant tasks; 4 mainly routine reporting; 5 some analysis but limited decisions; "

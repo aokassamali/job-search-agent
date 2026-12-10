@@ -18,33 +18,33 @@
   },
   "hiringcafe": {
     "enabled": true,
-    "results_per_track": 5
+    "results_per_search": 25
   },
   "tracks": {
     "da": {
-      "discovery_phrases": ["data analyst", "product analyst", "business analyst", "pricing analyst", "growth analyst"],
-      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"operations analyst\" OR \"analytics analyst\" OR \"analytics associate\" OR \"product analytics\" OR \"growth analyst\" OR \"risk analyst\" OR \"pricing analyst\" OR \"forecasting analyst\" OR \"marketing analyst\"",
+      "discovery_phrases": ["business analyst", "BI analyst", "business intelligence analyst"],
+      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"BI analyst\" OR \"business intelligence analyst\" OR \"operations analyst\" OR \"analytics analyst\" OR \"analytics associate\" OR \"product analytics\" OR \"growth analyst\" OR \"risk analyst\" OR \"pricing analyst\" OR \"forecasting analyst\" OR \"marketing analyst\"",
       "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior", "credit performance", "risk analytics", "pricing strategy", "experiment design"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/da.md"
     },
     "ds": {
-      "discovery_phrases": ["data scientist", "applied scientist", "decision scientist", "quantitative analyst", "operations research analyst"],
+      "discovery_phrases": ["operations research analyst", "quantitative analyst"],
       "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"decision science\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\" OR \"marketing science\" OR \"pricing scientist\" OR \"forecasting scientist\"",
       "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects", "optimization models", "credit risk models", "pricing experiments"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/ds.md"
     },
     "mle": {
-      "discovery_phrases": ["machine learning engineer", "research engineer", "model evaluation", "applied AI engineer", "machine learning scientist"],
+      "discovery_phrases": ["model evaluation"],
       "title_query": "\"machine learning engineer\" OR \"ml engineer\" OR \"ai/ml engineer\" OR \"ai / ml engineer\" OR \"ai engineer\" OR \"applied ai engineer\" OR \"senior ai engineer\" OR \"generative ai engineer\" OR \"agentic ai engineer\" OR \"research engineer\" OR \"ai research engineer\" OR \"senior machine learning engineer\" OR \"machine learning scientist\" OR \"machine learning researcher\" OR \"llm model developer\" OR \"large language model architect\" OR \"research scientist\" OR \"ai research scientist\" OR \"member of technical staff\" OR (\"software engineer\" AND (\"machine learning\" OR \"AI\" OR \"Deep Learning\" OR \"AI/ML\"))",
       "description_terms": ["language models", "model evaluation", "model training", "fine tuning", "post-training", "retrieval-augmented generation", "inference pipelines", "agentic workflows", "evaluation harnesses", "design and run evaluations", "MCP servers", "MCP server", "model serving", "LLM applications", "machine learning models", "LLM agents"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/mle.md"
     },
     "biz": {
-      "discovery_phrases": ["strategic finance", "business operations", "strategy and operations", "finance analyst", "strategic operations"],
-      "title_query": "\"strategic finance\" OR \"finance strategy\" OR \"corporate finance\" OR \"finance analyst\" OR \"financial analyst\" OR \"financial planning and analysis\" OR \"fp&a\" OR \"business operations\" OR \"bizops\" OR \"biz ops\" OR \"strategy and operations\" OR \"strategy operations\" OR \"strategic operations\" OR \"stratops\" OR \"strat ops\" OR \"strategy and analytics\" OR \"strategy analytics\" OR \"business strategy\" OR \"corporate strategy\" OR \"commercial strategy\"",
+      "discovery_phrases": ["business operations", "corporate strategy", "corporate development", "strategy & operations"],
+      "title_query": "\"strategic finance\" OR \"finance strategy\" OR \"corporate finance\" OR \"finance analyst\" OR \"financial analyst\" OR \"financial planning and analysis\" OR \"fp&a\" OR \"business operations\" OR \"bizops\" OR \"biz ops\" OR \"strategy and operations\" OR \"strategy operations\" OR \"strategic operations\" OR \"stratops\" OR \"strat ops\" OR \"strategy and analytics\" OR \"strategy analytics\" OR \"business strategy\" OR \"corporate strategy\" OR \"corporate development\" OR \"strategy & operations\" OR \"commercial strategy\"",
       "description_terms": ["financial models", "financial modeling", "financial forecasting", "financial planning", "unit economics", "budget planning", "scenario planning", "strategic planning", "operating plans", "business cases", "operational metrics", "go to market strategy", "business performance", "resource allocation", "revenue forecasting", "business operations", "annual operating plan"],
       "deny_title_terms": ["intern", "internship", "director", "principal", "distinguished"],
       "rubric": "rubrics/biz.md"

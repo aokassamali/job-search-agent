@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from functools import wraps
 import json
 from pathlib import Path
 import sqlite3
@@ -9,7 +10,7 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -94,12 +95,15 @@ _DISCOVERY_SCHEMA = (
         external_id TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id)
     ) STRICT""",
     """CREATE TABLE IF NOT EXISTS hiringcafe_runs (
-        run_date TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
+        run_date TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, details INTEGER NOT NULL DEFAULT 0,
         retry_after REAL NOT NULL DEFAULT 0, searches TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(searches))
     ) STRICT""",
     """CREATE TABLE IF NOT EXISTS hiringcafe_unavailable (
         run_date TEXT NOT NULL REFERENCES hiringcafe_runs(run_date), external_id TEXT NOT NULL,
         PRIMARY KEY (run_date, external_id)
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS hiringcafe_queue (
+        external_id TEXT PRIMARY KEY, posted_on TEXT, first_seen_on TEXT NOT NULL
     ) STRICT""",
     "CREATE INDEX IF NOT EXISTS jobs_company_title ON jobs(company COLLATE NOCASE, title COLLATE NOCASE)",
 )
@@ -125,6 +129,17 @@ def connect_db(path: Path, *, read_only: bool = False) -> Iterator[sqlite3.Conne
         yield connection
 
 
+def serialized_stage(function):
+    """A manual command and the WSL service can share a DB without duplicating network or model work."""
+    @wraps(function)
+    def run(db_path, *args, **kwargs):
+        import fcntl
+        with db_path.with_suffix(f".{function.__name__}.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            return function(db_path, *args, **kwargs)
+    return run
+
+
 def initialize_db(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with connect_db(path) as connection:
@@ -137,10 +152,25 @@ def initialize_db(path: Path) -> None:
                 connection.execute(statement)
         elif 1 <= version < 5:
             _upgrade_ranked_picks(connection, version)
+        elif version == 6:
+            connection.execute("ALTER TABLE hiringcafe_runs ADD COLUMN details INTEGER NOT NULL DEFAULT 0")
+            # Older runs counted only total HTTP requests. Allow for the handshake and each successful search.
+            connection.execute("""UPDATE hiringcafe_runs SET details=MAX(0, requests - 2 -
+                                  (SELECT COUNT(*) FROM json_each(hiringcafe_runs.searches)))""")
         elif version != 5:
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         for statement in _DISCOVERY_SCHEMA:
             connection.execute(statement)
+        if version == 6:
+            # Recover IDs from old successful searches whose detail download never completed.
+            connection.execute("""
+                INSERT OR IGNORE INTO hiringcafe_queue(external_id,first_seen_on)
+                SELECT ids.value, MIN(r.run_date)
+                FROM hiringcafe_runs r, json_each(r.searches) searches, json_each(searches.value) ids
+                WHERE NOT EXISTS (SELECT 1 FROM hiringcafe_jobs WHERE external_id=ids.value)
+                  AND NOT EXISTS (SELECT 1 FROM hiringcafe_unavailable WHERE external_id=ids.value AND run_date=r.run_date)
+                GROUP BY ids.value
+            """)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -234,6 +264,7 @@ def has_hiringcafe_job(path: Path, external_id: str) -> bool:
 def save_hiringcafe_job(path: Path, external_id: str, job: Job) -> bool:
     with connect_db(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DELETE FROM hiringcafe_queue WHERE external_id=?", (external_id,))
         if connection.execute("SELECT 1 FROM hiringcafe_jobs WHERE external_id=?", (external_id,)).fetchone():
             return False
         job_id, inserted = _store_job(connection, job)

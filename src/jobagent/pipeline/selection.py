@@ -5,7 +5,9 @@ from pathlib import Path
 import sqlite3
 
 from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, check_schema, connect_db
-from jobagent.pipeline.filters import Effort, application_effort, load_filter_policy, posting_timestamp, schedule_timezone
+from jobagent.pipeline.filters import (
+    Effort, FilterPolicy, application_effort, load_filter_policy, posting_expired, posting_timestamp, schedule_timezone,
+)
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.titles import words
 
@@ -80,16 +82,16 @@ class DailySelection:
     shortfall: ScoreShortfall | None = None
 
 
-def select_daily(
-    db_path: Path,
-    config_path: Path,
-    target_companies: set[str],
-    *,
-    now: datetime | None = None,
-) -> DailySelection:
-    policy = load_filter_policy(config_path)
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    settings = config["selection"]
+@dataclass(frozen=True)
+class SelectionRules:
+    fit: int
+    alignment: int
+    keep_days: int
+    max_picks: int
+
+
+def selection_rules(config_path: Path) -> SelectionRules:
+    settings = json.loads(config_path.read_text(encoding="utf-8"))["selection"]
     scale = settings.get("score_scale", 5)  # Configs written before schema 5 use five-point cutoffs.
     if type(scale) is not int or scale not in (5, 10):
         raise ValueError("selection.score_scale must be 5 or 10.")
@@ -100,52 +102,74 @@ def select_daily(
     min_alignment = multiplier * _integer_setting(settings, "minimum_work_alignment", 6 // multiplier, 1, scale)
     keep_days = _integer_setting(settings, "unshown_retention_days", 14, 1, 3650)
     max_picks = _integer_setting(settings, "max_daily_picks", 3, 1, 3)
+    return SelectionRules(min_fit, min_alignment, keep_days, max_picks)
+
+
+def selection_pool(
+    connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime,
+) -> tuple[list[int], list[sqlite3.Row], ScoreShortfall | None]:
+    """Available ranks and unshown passing scores, using the same rules for review and delivery."""
+    connection.row_factory = sqlite3.Row
+    pick_date = policy.pick_date(now)
+    cutoff = (now - timedelta(days=rules.keep_days)).isoformat()
+    posting_cutoff = now - timedelta(days=policy.max_age_days)
+    tracks = {track.name for track in policy.tracks}
+    occupied = {
+        row["rank"] for row in connection.execute(
+            "SELECT rank FROM picks WHERE pick_date = ? AND score_revision = ?", (pick_date, SCORE_REVISION),
+        )
+    }
+    remaining = max(0, rules.max_picks - len(occupied))
+    available = [rank for rank in range(1, rules.max_picks + 1) if rank not in occupied][:remaining]
+    shortfall = None
+    qualified = []
+    if available:
+        candidates = connection.execute(
+            _SCORED_JOBS + f"""
+            WHERE julianday(score.scored_at) >= julianday(:cutoff)
+              AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
+              AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
+            """,
+            {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date},
+        )
+        below_alignment = below_fit = below_both = 0
+        for row in candidates:
+            if row["track"] not in tracks or posting_expired(row["posted_at"], row["first_seen_at"], posting_cutoff, policy.timezone):
+                continue
+            location_status = classify_location(row["location"], row["raw_text"], policy.radius_miles)
+            if location_status not in {"within_radius", "us_remote"}:
+                continue
+            low_work, low_fit = row["work_alignment"] < rules.alignment, row["fit"] < rules.fit
+            if low_work and low_fit:
+                below_both += 1
+            elif low_work:
+                below_alignment += 1
+            elif low_fit:
+                below_fit += 1
+            else:
+                qualified.append(row)
+        if len(qualified) < len(available):
+            shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both)
+    return available, qualified, shortfall
+
+
+def select_daily(
+    db_path: Path,
+    config_path: Path,
+    target_companies: set[str],
+    *,
+    now: datetime | None = None,
+) -> DailySelection:
+    policy = load_filter_policy(config_path)
+    rules = selection_rules(config_path)
     current = now if now is not None else datetime.now(UTC)
     pick_date = policy.pick_date(current)
-    cutoff = (current - timedelta(days=keep_days)).isoformat()
     target_names = {words(company) for company in target_companies}
-    tracks = {track.name for track in policy.tracks}
-
     with connect_db(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         check_schema(connection)
-        connection.row_factory = sqlite3.Row
-        occupied = {
-            row["rank"] for row in connection.execute(
-                "SELECT rank FROM picks WHERE pick_date = ? AND score_revision = ?", (pick_date, SCORE_REVISION),
-            )
-        }
-        remaining = max(0, max_picks - len(occupied))
-        available = [rank for rank in range(1, max_picks + 1) if rank not in occupied][:remaining]
-        shortfall = None
+        available, qualified, shortfall = selection_pool(connection, policy, rules, current)
         if available:
-            candidates = connection.execute(
-                _SCORED_JOBS + f"""
-                WHERE julianday(score.scored_at) >= julianday(:cutoff)
-                  AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
-                  AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
-                """,
-                {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date},
-            )
-            qualified = []
-            below_alignment = below_fit = below_both = 0
-            for row in candidates:
-                if row["track"] not in tracks:
-                    continue
-                location_status = classify_location(row["location"], row["raw_text"], policy.radius_miles)
-                if location_status not in {"within_radius", "us_remote"}:
-                    continue
-                low_work, low_fit = row["work_alignment"] < min_alignment, row["fit"] < min_fit
-                if low_work and low_fit:
-                    below_both += 1
-                elif low_work:
-                    below_alignment += 1
-                elif low_fit:
-                    below_fit += 1
-                else:
-                    qualified.append(row)
-            if len(qualified) < len(available):
-                shortfall = ScoreShortfall(min_alignment, min_fit, below_alignment, below_fit, below_both)
             qualified.sort(key=lambda item: _rank_key(item, target_names))
             for rank, row in zip(available, qualified):
                 connection.execute(
@@ -188,14 +212,17 @@ def _integer_setting(settings: dict, name: str, default: int, lower: int, upper:
     return value
 
 
-def _rank_key(row: sqlite3.Row, target_names: set[str]) -> tuple[int, int, int, float, bool, int]:
+def _rank_key(row: sqlite3.Row, target_names: set[str]) -> tuple[float, int, int, int, bool, int]:
     _, effort = application_effort(row["url"], row["ats"] or row["source"])
-    posted = posting_timestamp(row["posted_at"], row["first_seen_at"])
-    recency = -posted.timestamp() if posted else float("inf")
     return (
-        -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
-        recency, words(row["company"]) not in target_names, row["id"],
+        -posting_recency(row["posted_at"], row["first_seen_at"]), -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
+        words(row["company"]) not in target_names, row["id"],
     )
+
+
+def posting_recency(posted_at: str | None, first_seen_at: str) -> float:
+    posted = posting_timestamp(posted_at, first_seen_at)
+    return posted.timestamp() if posted else float("-inf")
 
 
 def _as_pick(row: sqlite3.Row) -> Pick:

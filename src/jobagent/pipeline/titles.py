@@ -14,40 +14,46 @@ def words(value: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", plain))
 
 
-def compile_query(query: str) -> TitleMatcher:
-    """Compile quoted phrases with AND, OR, and parentheses."""
+def title_alternatives(query: str) -> list[tuple[str, ...]]:
+    """Return the alternatives in a title query, keeping AND terms together."""
     tokens = deque(_TOKEN.findall(query))
 
-    def atom() -> TitleMatcher:
+    def atom() -> list[tuple[str, ...]]:
         token = tokens.popleft() if tokens else ""
         if token == "(":
             inner = expression()
             if not tokens or tokens.popleft() != ")":
                 raise ValueError("Missing closing parenthesis in title query")
             return inner
-        phrase = words(token[1:-1]) if token.startswith('"') and token.endswith('"') else ""
-        if not phrase:
+        phrase = token[1:-1].strip() if token.startswith('"') and token.endswith('"') else ""
+        if not words(phrase):
             raise ValueError("Expected a quoted phrase in title query")
-        return lambda title: f" {phrase} " in title
+        return [(phrase,)]
 
-    def conjunction() -> TitleMatcher:
-        terms = [atom()]
+    def conjunction() -> list[tuple[str, ...]]:
+        choices = atom()
         while tokens and tokens[0].upper() == "AND":
             tokens.popleft()
-            terms.append(atom())
-        return lambda title: all(term(title) for term in terms)
+            right = atom()
+            choices = [left + suffix for left in choices for suffix in right]
+        return choices
 
-    def expression() -> TitleMatcher:
-        choices = [conjunction()]
+    def expression() -> list[tuple[str, ...]]:
+        choices = conjunction()
         while tokens and tokens[0].upper() == "OR":
             tokens.popleft()
-            choices.append(conjunction())
-        return lambda title: any(choice(title) for choice in choices)
+            choices.extend(conjunction())
+        return choices
 
     matches = expression()
     if tokens:
         raise ValueError(f"Unexpected token {tokens[0]!r} in title query")
     return matches
+
+
+def compile_query(query: str) -> TitleMatcher:
+    choices = [tuple(f" {words(term)} " for term in group) for group in title_alternatives(query)]
+    return lambda title: any(all(term in title for term in group) for group in choices)
 
 
 def contains_denied_term(title: str, terms: tuple[str, ...]) -> bool:

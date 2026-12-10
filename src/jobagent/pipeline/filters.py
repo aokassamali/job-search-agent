@@ -129,15 +129,8 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
     if job.already_seen:
         return EligibilityDecision(job, ats, effort, "already_seen")
 
-    published = posting_timestamp(posting.posted_at, job.first_seen_at)
-    if published is not None:
-        if posting.posted_at == published.date().isoformat():
-            # A source supplying only a calendar date cannot establish an hour-level miss.
-            expired = published.date() < cutoff.astimezone(policy.timezone).date()
-        else:
-            expired = published < cutoff
-        if expired:
-            return EligibilityDecision(job, ats, effort, "too_old")
+    if posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
+        return EligibilityDecision(job, ats, effort, "too_old")
 
     title = f" {words(posting.title)} "
     title_matches = {track.name for track in policy.tracks if track.matches(title)}
@@ -187,6 +180,16 @@ def application_effort(url: str, known_ats: str | None = None) -> tuple[str, Eff
 
 def posting_timestamp(posted_at: str | None, first_seen_at: str) -> datetime | None:
     return _timestamp(posted_at) or _timestamp(first_seen_at)
+
+
+def posting_expired(posted_at: str | None, first_seen_at: str, cutoff: datetime, zone: ZoneInfo) -> bool:
+    published = posting_timestamp(posted_at, first_seen_at)
+    if published is None:
+        return False
+    if posted_at == published.date().isoformat():
+        # Date-only publications qualify through their entire cutoff day.
+        return published.date() < cutoff.astimezone(zone).date()
+    return published < cutoff
 
 
 def _timestamp(value: str | None) -> datetime | None:

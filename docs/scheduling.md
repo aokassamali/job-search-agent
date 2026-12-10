@@ -1,6 +1,6 @@
 # Run the agent automatically in WSL2
 
-At 02:00 Pacific the Ubuntu service checks the company boards, searches HiringCafe across four tracks, scores new eligible jobs, and selects up to three. At 07:00 it delivers the result to Discord and continues listening for feedback. A complete run with no qualifying roles sends one empty-day summary. The schedule follows the local clock in `config.yaml`.
+At 02:00 Pacific the Ubuntu service checks the company boards, searches each HiringCafe title phrase across both geographies, then reviews eligible postings newest first until three clear both cutoffs or the available queue is exhausted. At 07:00 it delivers the result to Discord and continues listening for feedback. A complete run with no qualifying roles sends one empty-day summary. The schedule follows the local clock in `config.yaml`.
 
 ## Install once
 
@@ -32,7 +32,7 @@ If the installer reports that the user service manager is unavailable, check `sy
 
 - The scheduler records each stage in SQLite. After a restart it reuses completed fetches, scores, ranks, and Discord message links. A second service for the same database exits with a message.
 - When several nights were missed, the scheduler fetches the latest due night once. It also delivers any older **already saved picks** under their original dates. Before the next nightly time, the previous night's digest is still due.
-- Failed boards, HiringCafe tracks, and unfinished scores retry at 15-minute intervals until a digest is sent or a new nightly cycle is due. HiringCafe remembers completed searches, downloaded jobs, its request budget, and any provider cooldown. A partial run can send qualifying picks from completed work. An empty list waits for successful source coverage and triage. An unavailable Discord channel retries from the saved selection.
+- Failed boards, unfinished HiringCafe searches, and failed scores needed to fill the shortlist retry at 15-minute intervals until a digest is sent or a new nightly cycle is due. HiringCafe remembers completed searches, downloaded jobs, its request budget, and any provider cooldown. A partial run can send qualifying picks from completed work. An empty list waits for successful source coverage and triage. An unavailable Discord channel retries from the saved selection.
 - With a managed GGUF the agent starts llama.cpp only when eligible jobs need scoring. Each configured parallel slot gets 8,192 context tokens. The service stops its own model process when the batch ends or fails. If another server already occupies the configured endpoint, the agent uses that server and its owner controls its lifetime.
 
 ## Check health
@@ -42,7 +42,7 @@ uv run --locked jobagent status
 journalctl --user -u jobagent.service -n 40 --no-pager
 ```
 
-Status shows each stage for the latest scheduled night. The health line counts company boards and HiringCafe track searches, calls out how many HiringCafe openings were new, and shows new scores and picks. It flags a late start of 15 minutes or more, three consecutive successful calendar-day fetches with zero results from a source, a JSON validation failure rate above 10% of recorded triage replies, and an empty shortlist. If the service is offline, it reports the missed start on recovery.
+Status shows each stage for the latest scheduled night. The health line includes completed HiringCafe searches, distinct IDs, new openings, IDs waiting for full descriptions, scores and picks. Unreviewed IDs carry over when the daily description budget is used. It flags a late start of 15 minutes or more, three consecutive successful calendar-day fetches with zero results from a source, a JSON validation failure rate above 10% of recorded triage replies, and an empty shortlist. If the service is offline, it reports the missed start on recovery.
 
 Health also goes to Discord when `DISCORD_BOARD_CHANNEL_ID` is set. The bot edits the same daily status message as a failure clears or the picks are delivered. Your existing daily channel and owner ID are sufficient for delivery and feedback. [Discord setup](discord.md)
 

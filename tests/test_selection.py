@@ -48,16 +48,16 @@ def _score(database, job_id, model, track, fit, date, *, alignment=7):
         )
 
 
-def test_select_orders_ties_by_effort_recency_and_target_without_track_quotas(database, sample_data, add_score):
-    add_score("Data Analyst Recent Workday", ats="workday", posted="2026-12-09T00:00:00Z", company="Target")
-    older = add_score("Data Analyst Older Target", company="Target", posted="2026-12-05T00:00:00Z")
+def test_select_prioritizes_recency_then_breaks_ties_by_effort_and_target_without_track_quotas(database, sample_data, add_score):
+    newest = add_score("Data Analyst Recent Workday", ats="workday", posted="2026-12-09T00:00:00Z", company="Target")
+    add_score("Data Analyst Older Target", company="Target", posted="2026-12-05T00:00:00Z")
     unlisted = add_score("Data Analyst Unlisted")
     chosen = add_score("Data Analyst Tied Target", company="Target")
 
     result = select_daily(database, sample_data.parent / "config.yaml", {"Target"}, now=NOW)
 
     assert result.date == "2026-12-09"
-    assert [pick.job_id for pick in result.picks] == [chosen, unlisted, older]
+    assert [pick.job_id for pick in result.picks] == [newest, chosen, unlisted]
     assert [pick.rank for pick in result.picks] == [1, 2, 3]
     assert {pick.track for pick in result.picks} == {"da"}
     assert database_counts(database)["picks"] == 3
@@ -136,6 +136,7 @@ def test_concurrent_selects_save_one_set(database, sample_data, add_score):
 def test_select_excludes_skipped_out_of_area_and_expired_scores(database, sample_data, add_score):
     skipped = add_score("Data Analyst Skipped", fit=9)
     add_score("Data Analyst Expired", fit=9, scored=NOW - timedelta(days=14, seconds=1))
+    add_score("Data Analyst Recently Scored Old Posting", fit=10, alignment=10, posted="2026-10-01")
     add_score("Data Scientist New York", fit=9, track="ds", location="New York, NY")
     retained = add_score(
         "Data Analyst Retained", posted="2026-11-11T00:00:00Z", scored=NOW - timedelta(days=14),

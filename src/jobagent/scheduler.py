@@ -16,7 +16,7 @@ from jobagent.pipeline.selection import select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
 from jobagent.sources.boards import Board
-from jobagent.sources.hiringcafe_mcp import searches_for
+from jobagent.sources.hiringcafe_mcp import HiringCafeFeed, cafe_feeds
 
 
 RETRY = timedelta(minutes=15)
@@ -135,7 +135,7 @@ class Pipeline:
     async def fetch(self, counts: dict, day: date) -> Result:
         sources = {}
         pending = []
-        feeds = [*self.boards, *searches_for(self.config, day)]
+        feeds = [*self.boards, *cafe_feeds(self.config, day)]
         for feed in feeds:
             saved = counts.get("sources", {}).get(feed.key)
             if saved and saved["ok"]:
@@ -150,6 +150,9 @@ class Pipeline:
                 "inserted": previous.get("inserted", 0) + result.inserted, "malformed": result.malformed,
                 "unavailable": result.unavailable, "error": result.error,
             }
+            if isinstance(feed, HiringCafeFeed):
+                sources[feed.key].update(searches=result.searches, planned=len(feed.searches),
+                                         distinct_ids=result.distinct_ids, pending=result.pending)
         ok = sum(source["ok"] for source in sources.values())
         status = "succeeded" if ok == len(feeds) else "partial" if ok else "failed"
         errors = [f"{s['name']} ({s['error']})" for s in sources.values() if not s["ok"]]
@@ -173,10 +176,11 @@ class Pipeline:
 
         run = await asyncio.to_thread(triage_database, self.db, self.config, self.profile,
                                       now=as_of, server=model_server, report_calls=record_calls)
-        counts.update(scored=self.score_count() - baseline, pending=len(run.failed),
+        counts.update(scored=self.score_count() - baseline, pending=len(run.failed), shortlist_full=run.shortlist_full,
                       calls=previous.get("calls", 0) + run.calls, invalid=previous.get("invalid", 0) + run.invalid)
-        return Result("partial" if run.failed else "succeeded", counts,
-                      f"{len(run.failed)} postings still need a score" if run.failed else None)
+        retry = run.failed and not run.shortlist_full
+        return Result("partial" if retry else "succeeded", counts,
+                      f"{len(run.failed)} postings still need a score" if retry else None)
 
     async def select(self, as_of: datetime, complete: bool) -> Result:
         selection = await asyncio.to_thread(select_daily, self.db, self.config, {b.name for b in self.boards}, now=as_of)
@@ -204,7 +208,7 @@ class Pipeline:
                 triaged = await night.step("triage", lambda prev: self.triage(night, prev, sources, inserted, as_of),
                                             refresh=bool(new_work))
                 complete = fetch.status == triaged.status == "succeeded"
-                if complete or (clock() >= morning and triaged.status in {"partial", "succeeded"}):
+                if complete or triaged.counts.get("shortlist_full") or (clock() >= morning and triaged.status in {"partial", "succeeded"}):
                     prior = night.stages.get("select")
                     selected = await night.step("select", lambda _: self.select(as_of, complete),
                                                 refresh=bool(complete and prior and prior.status == "partial"))
@@ -268,10 +272,18 @@ def health_line(night: Night, schedule: Schedule) -> str:
     stages = night.stages
     fetch = stages["fetch"]
     sources = fetch.counts.get("sources", {})
-    summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} sources",
-               f"{sum(s['fetched'] for s in sources.values())} openings"]
+    summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} sources"]
+    boards = [s for key, s in sources.items() if not key.startswith("hiringcafe/")]
+    if boards:
+        summary.append(f"{sum(s['fetched'] for s in boards)} company-board listings")
     cafe = [s for key, s in sources.items() if key.startswith("hiringcafe/")]
-    if cafe:
+    discovery = sources.get(HiringCafeFeed.key)
+    if discovery:
+        new_jobs = discovery['inserted']
+        summary.append(f"HiringCafe {discovery['searches']}/{discovery['planned']} searches, "
+                       f"{discovery['distinct_ids']} distinct IDs, {new_jobs} new {'job' if new_jobs == 1 else 'jobs'}, "
+                       f"{discovery['pending']} waiting for descriptions")
+    elif cafe:
         summary.append(f"HiringCafe {sum(s['inserted'] for s in cafe)} new from {sum(s['fetched'] for s in cafe)} results")
     triage = stages.get("triage")
     if triage:
@@ -288,13 +300,13 @@ def health_line(night: Night, schedule: Schedule) -> str:
         stage = stages.get(name)
         if stage and stage.error:
             summary.append(f"{name} {stage.status} · {' '.join(stage.error.split())[:240]}")
-    zero = {key for key, source in sources.items() if source["ok"] and not source["fetched"]}
+    zero = {key for key, source in sources.items() if source["ok"] and not source.get("distinct_ids", source["fetched"])}
     for offset in (1, 2):
         if not zero:
             break
         previous = read_stages(night.db, night.day - timedelta(days=offset)).get("fetch")
         history = previous.counts.get("sources", {}) if previous else {}
-        zero &= {key for key, source in history.items() if source["ok"] and not source["fetched"]}
+        zero &= {key for key, source in history.items() if source["ok"] and not source.get("distinct_ids", source["fetched"])}
     if zero:
         summary.append("zero openings 3 days running at " + ", ".join(sources[key]["name"] for key in sorted(zero)))
     start = datetime.fromisoformat(fetch.started)

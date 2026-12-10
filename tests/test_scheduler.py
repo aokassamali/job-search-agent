@@ -21,7 +21,7 @@ from jobagent.pipeline.selection import read_daily_picks
 from jobagent.pipeline.triage import TriageRun
 from jobagent.scheduler import Pipeline, Schedule, read_stages, scheduler_lock
 from jobagent.sources.boards import Board
-from jobagent.sources.hiringcafe_mcp import Search
+from jobagent.sources.hiringcafe_mcp import HiringCafeFeed
 
 
 ZONE = ZoneInfo("America/Los_Angeles")
@@ -130,11 +130,10 @@ def test_scheduled_cafe_tracks_retry_only_failed_work_and_keep_partial_insert_co
         batches.append([feed.key for feed in feeds])
         results = []
         for feed in feeds:
-            if isinstance(feed, Search):
-                assert feed.day == DAY
-            if feed.key == "hiringcafe/da":
+            if isinstance(feed, HiringCafeFeed):
+                assert all(s.day == DAY for s in feed.searches)
                 error = "missing full description" if len(batches) == 1 else None
-                results.append(FetchResult(feed, fetched=2, inserted=1, malformed=int(bool(error)), error=error))
+                results.append(FetchResult(feed, fetched=2, inserted=1, malformed=int(bool(error)), error=error, searches=len(feed.searches), distinct_ids=2))
             else:
                 results.append(FetchResult(feed))
         return results
@@ -143,19 +142,18 @@ def test_scheduled_cafe_tracks_retry_only_failed_work_and_keep_partial_insert_co
     deliver = AsyncMock(return_value=0)
     assert not tick(pipeline, at(9), deliver)
     stages = read_stages(database, DAY)
-    assert stages["fetch"].status == "partial" and "HiringCafe 1 new from 2 results" in stages["health"].counts["summary"]
+    assert stages["fetch"].status == "partial" and "2 distinct IDs, 1 new job," in stages["health"].counts["summary"]
     deliver.assert_not_awaited()
     assert tick(pipeline, at(9, 15), deliver)
-    assert batches == [[*(b.key for b in BOARDS), "hiringcafe/da", "hiringcafe/ds", "hiringcafe/mle", "hiringcafe/biz"],
-                       ["hiringcafe/da"]]
-    assert "HiringCafe 2 new from 2 results" in read_stages(database, DAY)["health"].counts["summary"]
+    assert batches == [[*(b.key for b in BOARDS), HiringCafeFeed.key], [HiringCafeFeed.key]]
+    assert "2 distinct IDs, 2 new jobs" in read_stages(database, DAY)["health"].counts["summary"]
     deliver.assert_awaited_once()
 
 
 def test_partial_sources_can_score_saved_details_before_any_feed_completes(database, sample_data, monkeypatch):
     pipeline = Pipeline(database, sample_data.parent / "config.yaml", [], sample_data / "master_resume.yaml")
     monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, feeds: [
-        FetchResult(s, fetched=2, inserted=int(s.track == "da"), error="one detail unavailable") for s in feeds
+        FetchResult(s, fetched=2, inserted=1, error="one detail unavailable") for s in feeds
     ])
     deliver = AsyncMock(return_value=0)
     for minute in (0, 15):
@@ -164,6 +162,24 @@ def test_partial_sources_can_score_saved_details_before_any_feed_completes(datab
     assert stages["fetch"].counts["ok"] == 0 and stages["triage"].counts["inserted"] == 2
     assert stages["triage"].status == "succeeded"
     deliver.assert_not_awaited()
+
+
+def test_full_shortlist_is_reserved_after_partial_fetch_and_delivered_at_seven(pipeline, postings, monkeypatch):
+    base = Job(**postings[0])
+    day = datetime.now(ZONE).date()
+    for i in range(3):
+        assert save_jobs(pipeline.db, [replace(base, url=f"https://example.test/{i}", dedupe_key=str(i))]) == 1
+        assert save_job_score(pipeline.db, i+1, "fixture", dict(track="da", fit=8, work_alignment=6, reason="Fixture",
+                              evidence=[], flags=[], years_required=None, work_mode="remote"))
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [
+        FetchResult(b, error="incomplete" if b == BOARDS[1] else None) for b in boards])
+    deliver = AsyncMock(return_value=3)
+    assert not tick(pipeline, at(2, day=day), deliver)
+    assert read_stages(pipeline.db, day)["select"].counts["picks"] == 3
+    deliver.assert_not_awaited()
+    tick(pipeline, at(7, day=day), deliver)
+    tick(pipeline, at(8, day=day), deliver)
+    deliver.assert_awaited_once()
 
 
 def test_all_sources_down_or_model_down_are_not_an_empty_digest(pipeline, postings, monkeypatch):

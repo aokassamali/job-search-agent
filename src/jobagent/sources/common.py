@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 
-USER_AGENT = "jobagent/0.0.8 (public career search)"
+USER_AGENT = "jobagent/0.0.9 (public career search)"
 
 
 @dataclass(frozen=True)

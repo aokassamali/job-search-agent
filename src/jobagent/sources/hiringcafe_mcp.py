@@ -1,8 +1,9 @@
 """Public HiringCafe job discovery over its JSON Streamable HTTP MCP endpoint."""
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from itertools import zip_longest
 import json
 from pathlib import Path
 import re
@@ -13,11 +14,13 @@ import httpx
 
 from jobagent.db import connect_db
 from jobagent.pipeline.filters import load_filter_policy
+from jobagent.pipeline.titles import title_alternatives
 from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT
 
 
 ENDPOINT = "https://hiringcafe.com/api/mcp"
-MAX_REQUESTS_PER_DAY = 32
+MAX_REQUESTS_PER_DAY = 240
+MAX_DETAILS_PER_DAY = 40
 _VERSION = "2025-06-18"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _FIELD = re.compile(r"^- \*\*([^*\n]+):\*\*[ \t]*([^\n]*)$", re.MULTILINE)
@@ -35,10 +38,6 @@ class Search:
     limit: int
 
     @property
-    def key(self) -> str:
-        return f"hiringcafe/{self.track}"
-
-    @property
     def name(self) -> str:
         scope = "US remote" if self.remote else f"Fremont {self.radius:g} mi"
         return f"HiringCafe {self.track.upper()} · {self.phrase} · {scope}"
@@ -47,6 +46,17 @@ class Search:
         scope = ({"location": "United States", "workplace_types": ["Remote"]} if self.remote
                  else {"location": "Fremont, CA", "radius_miles": self.radius})
         return {"search": self.phrase, **scope, "posted_within_days": self.age, "limit": self.limit}
+
+    @property
+    def cache_key(self) -> str:
+        return json.dumps(self.arguments(), sort_keys=True)
+
+
+@dataclass(frozen=True)
+class HiringCafeFeed:
+    searches: tuple[Search, ...]
+    name = "HiringCafe"
+    key = "hiringcafe/discovery"
 
 
 def searches_for(path: Path, day: date | None = None) -> list[Search]:
@@ -58,25 +68,46 @@ def searches_for(path: Path, day: date | None = None) -> list[Search]:
         raise ValueError("Set hiringcafe.enabled to true or false.")
     if not settings.get("enabled"):
         return []
-    limit = settings.get("results_per_track", 5)
-    if type(limit) is not int or not 1 <= limit <= 5:
-        raise ValueError("Set hiringcafe.results_per_track to an integer from 1 to 5.")
+    limit = settings.get("results_per_search", settings.get("results_per_track", 25))
+    if type(limit) is not int or not 1 <= limit <= 25:
+        raise ValueError("Set hiringcafe.results_per_search to an integer from 1 to 25.")
     policy = load_filter_policy(path)
     day = day or datetime.now(policy.timezone).date()
-    planned = []
-    for index, track in enumerate(policy.tracks):
-        phrases = config["tracks"][track.name].get("discovery_phrases")
-        if not isinstance(phrases, list) or not phrases or any(not isinstance(p, str) or not p.strip() for p in phrases):
+    by_track = []
+    for track in policy.tracks:
+        rule = config["tracks"][track.name]
+        extra = rule.get("discovery_phrases", [])
+        if not isinstance(extra, list) or any(not isinstance(p, str) or not p.strip() for p in extra):
             raise ValueError(f"Set tracks.{track.name}.discovery_phrases to a list of plain search phrases.")
-        # Every phrase sees both scopes on consecutive nights. Both scopes run each night.
-        phrase = phrases[(day.toordinal() // 2) % len(phrases)].strip()
-        remote = (day.toordinal() + index) % 2 == 0
-        planned.append(Search(day, track.name, phrase, remote, policy.max_age_days, policy.radius_miles, limit))
+        phrases = [*extra, *(" ".join(group) for group in title_alternatives(rule["title_query"]))]
+        by_track.append([(track.name, p) for p in phrases])
+    planned = []
+    seen = set()
+    for row in zip_longest(*by_track):
+        for entry in row:
+            if entry is None:
+                continue
+            track, phrase = entry
+            phrase = " ".join(phrase.split()).casefold()
+            if phrase in seen:
+                continue
+            seen.add(phrase)
+            for remote in (True, False):
+                planned.append(Search(day, track, phrase, remote, policy.max_age_days, policy.radius_miles, limit))
     return planned
+
+
+def cafe_feeds(path: Path, day: date | None = None) -> list[HiringCafeFeed]:
+    searches = searches_for(path, day)
+    return [HiringCafeFeed(tuple(searches))] if searches else []
 
 
 class _JobNotFound(BoardFetchError):
     """HiringCafe explicitly confirmed that this job ID is unavailable."""
+
+
+class DetailBudgetReached(BoardFetchError):
+    """The remaining IDs stay queued for a later day."""
 
 
 class HiringCafeClient:
@@ -88,7 +119,7 @@ class HiringCafeClient:
         self.ready = False
         self.blocked = ""
 
-    def _reserve(self) -> None:
+    def _reserve(self, detail: bool) -> None:
         if self.blocked:
             raise BoardFetchError(self.blocked)
         with connect_db(self.db) as conn:
@@ -98,8 +129,10 @@ class HiringCafeClient:
                 self.blocked = f"HiringCafe rate limited until {datetime.fromtimestamp(until, UTC):%Y-%m-%d %H:%M:%S UTC}"
             else:
                 conn.execute("INSERT OR IGNORE INTO hiringcafe_runs(run_date) VALUES (?)", (self.day,))
-                reserved = conn.execute("""UPDATE hiringcafe_runs SET requests=requests+1
-                                           WHERE run_date=? AND requests < ?""", (self.day, MAX_REQUESTS_PER_DAY))
+                if detail and conn.execute("SELECT details FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()[0] >= MAX_DETAILS_PER_DAY:
+                    raise DetailBudgetReached("Daily HiringCafe description budget reached")
+                reserved = conn.execute("""UPDATE hiringcafe_runs SET requests=requests+1, details=details+?
+                                           WHERE run_date=? AND requests < ?""", (int(detail), self.day, MAX_REQUESTS_PER_DAY))
                 if not reserved.rowcount:
                     self.blocked = f"HiringCafe request budget reached for {self.day}"
         if self.blocked:
@@ -109,7 +142,7 @@ class HiringCafeClient:
         delay = self.next_call - time.monotonic()
         if delay > 0 and not self.blocked:
             time.sleep(delay)
-        self._reserve()
+        self._reserve(method == "tools/call" and params.get("name") == "get_job_details")
         self.next_call = time.monotonic() + self.interval
         request = {"jsonrpc": "2.0", "method": method, "params": params}
         if not notify:
@@ -144,7 +177,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.8"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.9"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")
@@ -160,18 +193,44 @@ class HiringCafeClient:
 
     def search(self, search: Search) -> list[str]:
         args = search.arguments()
-        key = json.dumps(args, sort_keys=True)
+        key = search.cache_key
         with connect_db(self.db, read_only=True) as conn:
             row = conn.execute("SELECT searches FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()
         if row and key in (cached := json.loads(row[0])):
             return cached[key]
-        ids = search_ids(self._call("search_jobs", args), search.limit)
+        hits = search_hits(self._call("search_jobs", args), search.limit)
         with connect_db(self.db) as conn:
             conn.execute("BEGIN IMMEDIATE")
             cached = json.loads(conn.execute("SELECT searches FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()[0])
-            ids = cached.setdefault(key, ids)
+            if key in cached:
+                return cached[key]
+            ids = cached[key] = list(hits)
+            conn.executemany("""
+                INSERT INTO hiringcafe_queue(external_id, posted_on, first_seen_on)
+                SELECT :id, :posted, :day WHERE NOT EXISTS (SELECT 1 FROM hiringcafe_jobs WHERE external_id=:id)
+                  AND NOT EXISTS (SELECT 1 FROM hiringcafe_unavailable WHERE external_id=:id AND run_date=:day)
+                ON CONFLICT(external_id) DO UPDATE SET posted_on=COALESCE(excluded.posted_on,posted_on)
+            """, ({"id": i, "posted": posted, "day": self.day} for i, posted in hits.items()))
             conn.execute("UPDATE hiringcafe_runs SET searches=? WHERE run_date=?", (json.dumps(cached), self.day))
         return ids
+
+    def least_recent_searches(self, searches: tuple[Search, ...]) -> list[Search]:
+        cutoff = (date.fromisoformat(self.day) - timedelta(days=searches[0].age)).isoformat()
+        with connect_db(self.db, read_only=True) as conn:
+            previous = dict(conn.execute("""SELECT e.key, MAX(r.run_date) FROM hiringcafe_runs r, json_each(r.searches) e
+                                            WHERE r.run_date BETWEEN ? AND ? GROUP BY e.key""", (cutoff, self.day)))
+        return sorted(searches, key=lambda s: previous.get(s.cache_key, ""))
+
+    def pending_details(self, age: int) -> list[str]:
+        cutoff = (date.fromisoformat(self.day) - timedelta(days=age)).isoformat()
+        with connect_db(self.db) as conn:
+            conn.execute("DELETE FROM hiringcafe_queue WHERE COALESCE(posted_on,first_seen_on) < ?", (cutoff,))
+            used = conn.execute("SELECT details FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()
+            remaining = max(0, MAX_DETAILS_PER_DAY - (used[0] if used else 0))
+            ids = conn.execute("""SELECT external_id FROM hiringcafe_queue
+                                  ORDER BY COALESCE(posted_on,first_seen_on) DESC, first_seen_on, external_id
+                                  LIMIT ?""", (remaining,)).fetchall()
+        return [i for (i,) in ids]
 
     def details(self, external_id: str) -> tuple[str, RawPosting] | None:
         key = self.day, external_id
@@ -183,6 +242,7 @@ class HiringCafeClient:
         except _JobNotFound:
             with connect_db(self.db) as conn:
                 conn.execute("INSERT OR IGNORE INTO hiringcafe_unavailable(run_date,external_id) VALUES (?,?)", key)
+                conn.execute("DELETE FROM hiringcafe_queue WHERE external_id=?", (external_id,))
             return None
         return detail_posting(result, external_id)
 
@@ -205,18 +265,22 @@ def _text(result: dict) -> str:
                      and block.get("type") == "text" and isinstance(block.get("text"), str)).strip()
 
 
-def search_ids(result: dict, limit: int) -> list[str]:
+def search_hits(result: dict, limit: int) -> dict[str, str | None]:
     text = _text(result)
     if text.startswith("No jobs matched that search on HiringCafe."):
-        return []
+        return {}
     header = re.match(r"^## HiringCafe job results \(showing (\d+) of [\d,]+\+? match(?:es)?\)", text, re.I)
-    ids = []
+    hits = []
     for section in re.split(r"(?m)^### ", text)[1:]:
         fields = dict(_FIELD.findall(section.split("\n\n", 1)[0]))
         if _ID.fullmatch(fields.get("Job ID", "")):
-            ids.append(fields["Job ID"])
-    if header and len(ids) >= min(limit, int(header[1])):
-        return list(dict.fromkeys(ids[:limit]))
+            try:
+                posted = date.fromisoformat(fields.get("Posted", "").strip()).isoformat()
+            except ValueError:
+                posted = None
+            hits.append((fields["Job ID"], posted))
+    if header and len(hits) >= min(limit, int(header[1])):
+        return dict(hits[:limit])
     # Some clients receive structured cards. The displayed subset can be shorter
     # than the real result list, so only accept a complete bounded page here.
     meta = result.get("_meta")
@@ -227,8 +291,13 @@ def search_ids(result: dict, limit: int) -> list[str]:
         expected = min(int(header[1]), limit) if header else count
         if count >= 0 and expected == count and len(entries) == count and all(isinstance(c, dict) and isinstance(c.get("id"), str)
                                                         and _ID.fullmatch(c["id"]) for c in entries):
-            return list(dict.fromkeys(c["id"] for c in entries))
+            dates = dict(hits)
+            return {c["id"]: dates.get(c["id"]) for c in entries}
     raise BoardFetchError("Unrecognized or incomplete HiringCafe search results")
+
+
+def search_ids(result: dict, limit: int) -> list[str]:
+    return list(search_hits(result, limit))
 
 
 def detail_posting(result: dict, external_id: str) -> tuple[str, RawPosting]:

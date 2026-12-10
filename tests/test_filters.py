@@ -42,6 +42,15 @@ def stored_job(postings):
         ("Staff Research Scientist", "title_denied", ()),
         ("Machine Learning Scientist", "eligible", ("ds", "mle")),
         ("HTML Engineer", "title_mismatch", ()),
+        ("Business Analyst", "eligible", ("da",)),
+        ("BI Analyst", "eligible", ("da",)),
+        ("Business Intelligence Analyst", "eligible", ("da",)),
+        ("Operations Research Analyst", "eligible", ("ds",)),
+        ("Quantitative Analyst", "eligible", ("ds",)),
+        ("Business Operations Associate", "eligible", ("biz",)),
+        ("Corporate Strategy Analyst", "eligible", ("biz",)),
+        ("Corporate Development Associate", "eligible", ("biz",)),
+        ("Strategy & Operations Analyst", "eligible", ("da", "biz")),
     ],
 )
 def test_track_queries_and_deny_terms(stored_job, policy, title, reason, tracks):

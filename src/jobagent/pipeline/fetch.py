@@ -3,13 +3,13 @@ from pathlib import Path
 
 import httpx
 
-from jobagent.db import has_hiringcafe_job, initialize_db, save_hiringcafe_job, save_jobs
+from jobagent.db import connect_db, initialize_db, save_hiringcafe_job, save_jobs, serialized_stage
 from jobagent.pipeline.filters import application_effort
 from jobagent.pipeline.normalize import normalize_job, normalize_posting
 from jobagent.sources import ashby, greenhouse, lever
 from jobagent.sources.boards import Board
 from jobagent.sources.common import BoardFetchError, PublicBoardClient
-from jobagent.sources.hiringcafe_mcp import HiringCafeClient, Search
+from jobagent.sources.hiringcafe_mcp import DetailBudgetReached, HiringCafeClient, HiringCafeFeed
 
 
 _FETCHERS = {"greenhouse": greenhouse.fetch, "lever": lever.fetch, "ashby": ashby.fetch}
@@ -17,12 +17,17 @@ _FETCHERS = {"greenhouse": greenhouse.fetch, "lever": lever.fetch, "ashby": ashb
 
 @dataclass(frozen=True)
 class FetchResult:
-    board: Board | Search
+    board: Board | HiringCafeFeed
     fetched: int = 0
     inserted: int = 0
     malformed: int = 0
     error: str | None = None
     unavailable: int = 0
+
+    searches: int = 0
+    hits: int = 0
+    distinct_ids: int = 0
+    pending: int = 0
 
     @property
     def duplicates(self) -> int:
@@ -34,43 +39,60 @@ def fetch_boards(db_path: Path, boards: list[Board]) -> list[FetchResult]:
         return ingest_boards(db_path, boards, PublicBoardClient(client))
 
 
-def fetch_sources(db_path: Path, sources: list[Board | Search]) -> list[FetchResult]:
+def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed]) -> list[FetchResult]:
     boards = [source for source in sources if isinstance(source, Board)]
-    searches = [source for source in sources if isinstance(source, Search)]
+    feeds = [source for source in sources if isinstance(source, HiringCafeFeed)]
     initialize_db(db_path)
     results = fetch_boards(db_path, boards) if boards else []
-    if searches:
+    for feed in feeds:
         with httpx.Client(timeout=25) as http:
-            client = HiringCafeClient(http, db_path, searches[0].day)
-            results.extend(ingest_search(db_path, search, client) for search in searches)
+            client = HiringCafeClient(http, db_path, feed.searches[0].day)
+            results.append(ingest_hiringcafe(db_path, feed, client))
     return results
 
 
-def ingest_search(db_path: Path, search: Search, client: HiringCafeClient) -> FetchResult:
-    try:
-        ids = client.search(search)
-    except BoardFetchError as error:
-        return FetchResult(search, error=str(error))
-    inserted = failed = unavailable = 0
-    error = None
-    for external_id in ids:
-        if has_hiringcafe_job(db_path, external_id):
-            continue
+@serialized_stage
+def ingest_hiringcafe(db_path: Path, feed: HiringCafeFeed, client: HiringCafeClient) -> FetchResult:
+    seen = set()
+    hits = completed = 0
+    errors = []
+    for search in client.least_recent_searches(feed.searches):
+        try:
+            ids = client.search(search)
+            seen.update(ids)
+            hits += len(ids)
+            completed += 1
+        except BoardFetchError as error:
+            # Cached sibling searches remain available even during a provider-wide cooldown.
+            if len(errors) < 3:
+                errors.append(f"{search.name} ({error})")
+
+    inserted = failed = unavailable = fetched = 0
+    pending = client.pending_details(feed.searches[0].age)
+    for external_id in pending:
+        if client.blocked:
+            break
         try:
             detail = client.details(external_id)
             if detail is None:
                 unavailable += 1
-                continue
-            company, posting = detail
-            ats, _ = application_effort(posting.url)
-            job = normalize_job("hiringcafe", company, None if ats == "unknown" else ats, posting)
-            if job is None:
-                raise BoardFetchError("Incomplete HiringCafe posting")
-            inserted += save_hiringcafe_job(db_path, external_id, job)
+            else:
+                company, posting = detail
+                ats, _ = application_effort(posting.url)
+                job = normalize_job("hiringcafe", company, None if ats == "unknown" else ats, posting)
+                if job is None:
+                    raise BoardFetchError("Incomplete HiringCafe posting")
+                inserted += save_hiringcafe_job(db_path, external_id, job)
+        except DetailBudgetReached:
+            break
         except BoardFetchError as issue:
+            errors.append(f"{external_id} ({issue})")
             failed += 1
-            error = str(issue)
-    return FetchResult(search, len(ids), inserted, failed, error, unavailable)
+        fetched += 1
+    with connect_db(db_path, read_only=True) as conn:
+        waiting = conn.execute("SELECT COUNT(*) FROM hiringcafe_queue").fetchone()[0]
+    return FetchResult(feed, fetched, inserted, failed, "; ".join(errors[:3]) or None, unavailable,
+                       completed, hits, len(seen), waiting)
 
 
 def ingest_boards(db_path: Path, boards: list[Board], client: PublicBoardClient) -> list[FetchResult]:

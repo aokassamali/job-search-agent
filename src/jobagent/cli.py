@@ -16,7 +16,7 @@ from jobagent.providers.local import LocalModelError
 from jobagent.scheduler import Pipeline
 from jobagent.service import run_service
 from jobagent.sources.boards import load_boards
-from jobagent.sources.hiringcafe_mcp import Search, searches_for
+from jobagent.sources.hiringcafe_mcp import HiringCafeFeed, cafe_feeds
 
 
 _PLANNED_COMMANDS = {
@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     triage_parser.add_argument("--profile", type=Path, help="Resume profile (default: master_resume.yaml in the data directory)")
     triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of eligible postings to process")
     triage_parser.add_argument("--rescore", action="store_true", help="Refresh eligible, unshown scores")
+    triage_parser.add_argument("--all", action="store_true", help="Score the entire eligible queue for evaluation")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -102,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "triage":
             profile = args.profile or args.data_dir / "master_resume.yaml"
-            summary = triage_database(db_path, args.config, profile, limit=args.limit, rescore=args.rescore)
+            summary = triage_database(db_path, args.config, profile, limit=args.limit, rescore=args.rescore, all_eligible=args.all)
             for job_id, error in summary.failed:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
             print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
@@ -157,13 +158,19 @@ def _board_config(db_path: Path, override: Path | None) -> Path:
 def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) -> int:
     feeds = load_boards(_board_config(db_path, board_config)) if source != "hiringcafe" else []
     if source != "boards":
-        feeds.extend(searches_for(config))
+        feeds.extend(cafe_feeds(config))
     if not feeds:
         raise ValueError("Enable hiringcafe.enabled in the fetch configuration.")
     results = fetch_sources(db_path, feeds)
 
     for result in results:
-        name = result.board.name if isinstance(result.board, Search) else f"{result.board.name} ({result.board.ats})"
+        if isinstance(result.board, HiringCafeFeed):
+            name = result.board.name
+            print(f"HiringCafe completed {result.searches}/{len(result.board.searches)} searches, "
+                  f"{result.hits} results, {result.distinct_ids} distinct IDs, "
+                  f"{result.fetched} descriptions checked, {result.pending} IDs waiting")
+        else:
+            name = f"{result.board.name} ({result.board.ats})"
         if result.error is not None:
             print(f"{name} failed with {result.error} · inserted {result.inserted}", file=sys.stderr)
             continue
