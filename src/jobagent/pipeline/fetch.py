@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import json
 from pathlib import Path
 
 import httpx
@@ -6,10 +7,10 @@ import httpx
 from jobagent.db import connect_db, initialize_db, save_hiringcafe_job, save_jobs, serialized_stage
 from jobagent.pipeline.filters import application_effort
 from jobagent.pipeline.normalize import normalize_job, normalize_posting
-from jobagent.sources import ashby, greenhouse, lever
+from jobagent.sources import ashby, greenhouse, himalayas, lever
 from jobagent.sources.boards import Board
 from jobagent.sources.common import BoardFetchError, PublicBoardClient
-from jobagent.sources.hiringcafe_mcp import DetailBudgetReached, HiringCafeClient, HiringCafeFeed
+from jobagent.sources.hiringcafe_mcp import DetailBudgetReached, HiringCafeClient, HiringCafeFeed, RequestBudgetReached
 
 
 _FETCHERS = {"greenhouse": greenhouse.fetch, "lever": lever.fetch, "ashby": ashby.fetch}
@@ -17,7 +18,7 @@ _FETCHERS = {"greenhouse": greenhouse.fetch, "lever": lever.fetch, "ashby": ashb
 
 @dataclass(frozen=True)
 class FetchResult:
-    board: Board | HiringCafeFeed
+    board: Board | HiringCafeFeed | himalayas.HimalayasFeed
     fetched: int = 0
     inserted: int = 0
     malformed: int = 0
@@ -28,6 +29,9 @@ class FetchResult:
     hits: int = 0
     distinct_ids: int = 0
     pending: int = 0
+    requests_today: int = 0
+    budget_deferred: bool = False
+    first_seen_that_day: int = 0
 
     @property
     def duplicates(self) -> int:
@@ -39,14 +43,20 @@ def fetch_boards(db_path: Path, boards: list[Board]) -> list[FetchResult]:
         return ingest_boards(db_path, boards, PublicBoardClient(client))
 
 
-def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed]) -> list[FetchResult]:
+def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed | himalayas.HimalayasFeed]) -> list[FetchResult]:
     boards = [source for source in sources if isinstance(source, Board)]
     feeds = [source for source in sources if isinstance(source, HiringCafeFeed)]
     initialize_db(db_path)
     results = fetch_boards(db_path, boards) if boards else []
+    for feed in (source for source in sources if isinstance(source, himalayas.HimalayasFeed)):
+        with httpx.Client(timeout=25) as http:
+            pages = himalayas.collect(db_path, feed, PublicBoardClient(http))
+            results.append(FetchResult(feed, pages.fetched, pages.inserted, error=pages.error,
+                                       searches=pages.pages, budget_deferred=pages.deferred))
     for feed in feeds:
         with httpx.Client(timeout=25) as http:
-            client = HiringCafeClient(http, db_path, feed.searches[0].day)
+            first = feed.searches[0]
+            client = HiringCafeClient(http, db_path, first.day, first.timezone)
             results.append(ingest_hiringcafe(db_path, feed, client))
     return results
 
@@ -62,6 +72,9 @@ def ingest_hiringcafe(db_path: Path, feed: HiringCafeFeed, client: HiringCafeCli
             seen.update(ids)
             hits += len(ids)
             completed += 1
+        except RequestBudgetReached:
+            # Same-day cached searches can still be read after the HTTP allowance is spent.
+            continue
         except BoardFetchError as error:
             # Cached sibling searches remain available even during a provider-wide cooldown.
             if len(errors) < 3:
@@ -83,7 +96,7 @@ def ingest_hiringcafe(db_path: Path, feed: HiringCafeFeed, client: HiringCafeCli
                 if job is None:
                     raise BoardFetchError("Incomplete HiringCafe posting")
                 inserted += save_hiringcafe_job(db_path, external_id, job)
-        except DetailBudgetReached:
+        except (DetailBudgetReached, RequestBudgetReached):
             break
         except BoardFetchError as issue:
             errors.append(f"{external_id} ({issue})")
@@ -91,8 +104,13 @@ def ingest_hiringcafe(db_path: Path, feed: HiringCafeFeed, client: HiringCafeCli
         fetched += 1
     with connect_db(db_path, read_only=True) as conn:
         waiting = conn.execute("SELECT COUNT(*) FROM hiringcafe_queue").fetchone()[0]
+        new_ids = conn.execute("""SELECT COUNT(*) FROM hiringcafe_seen
+            WHERE first_seen_on=? AND external_id IN (SELECT value FROM json_each(?))""",
+                               (client.day, json.dumps(sorted(seen)))).fetchone()[0]
+        usage = conn.execute("SELECT requests FROM hiringcafe_runs WHERE run_date=?", (client.request_day,)).fetchone()
     return FetchResult(feed, fetched, inserted, failed, "; ".join(errors[:3]) or None, unavailable,
-                       completed, hits, len(seen), waiting)
+                       completed, hits, len(seen), waiting, usage[0] if usage else 0,
+                       isinstance(client.blocked, RequestBudgetReached), new_ids)
 
 
 def ingest_boards(db_path: Path, boards: list[Board], client: PublicBoardClient) -> list[FetchResult]:

@@ -258,6 +258,7 @@ def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
             "",
             _display(pick.reason, 300),
             *quotes,
+            *(["Source: [Himalayas](https://himalayas.app)"] if pick.source == "himalayas" else []),
         ]),
     ).set_footer(text=marker)
 

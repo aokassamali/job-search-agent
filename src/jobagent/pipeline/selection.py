@@ -66,6 +66,7 @@ class Pick:
     effort: Effort
     reason: str
     evidence: tuple[str, ...]
+    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,7 @@ def selection_pool(
     tracks = {track.name for track in policy.tracks}
     release = {
         row["id"] for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True))
-        if _unpostable(row, policy.maximum_required_years)
+        if _unpostable(row, policy.maximum_required_years, now)
     }
     occupied = {
         row["rank"] for row in connection.execute(
@@ -133,10 +134,11 @@ def selection_pool(
         candidates = connection.execute(
             _SCORED_JOBS + f"""
             WHERE julianday(score.scored_at) >= julianday(:cutoff)
+              AND (jobs.expires_at IS NULL OR jobs.expires_at > :now)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
               AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
             """,
-            {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date},
+            {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp()},
         )
         below_alignment = below_fit = below_both = 0
         for row in candidates:
@@ -161,8 +163,9 @@ def selection_pool(
     return available, qualified, shortfall, release
 
 
-def _unpostable(row: sqlite3.Row, ceiling: float) -> bool:
-    return row["discord_message_id"] is None and exceeds_experience_limit(row["raw_text"], ceiling, row["years_required"])
+def _unpostable(row: sqlite3.Row, ceiling: float, now: datetime) -> bool:
+    closed = row["expires_at"] is not None and row["expires_at"] <= now.timestamp()
+    return row["discord_message_id"] is None and (closed or exceeds_experience_limit(row["raw_text"], ceiling, row["years_required"]))
 
 
 def select_daily(
@@ -213,7 +216,7 @@ def read_daily_picks(
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
-        picks = tuple(_as_pick(row) for row in rows if not _unpostable(row, ceiling))
+        picks = tuple(_as_pick(row) for row in rows if not _unpostable(row, ceiling, current))
         messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
     return DailySelection(pick_date, picks), messages
 
@@ -243,5 +246,5 @@ def _as_pick(row: sqlite3.Row) -> Pick:
     ats, effort = application_effort(row["url"], row["ats"] or row["source"])
     return Pick(
         row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], row["work_mode"],
-        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])),
+        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])), row["source"],
     )

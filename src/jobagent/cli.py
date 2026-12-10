@@ -8,6 +8,7 @@ import sys
 
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, connect_db, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
+from jobagent.pipeline.coverage import show_coverage
 from jobagent.pipeline.fetch import fetch_sources
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.selection import DailySelection, select_daily
@@ -15,8 +16,9 @@ from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
 from jobagent.scheduler import Pipeline
 from jobagent.service import run_service
+from jobagent.sources import himalayas
 from jobagent.sources.boards import load_boards
-from jobagent.sources.hiringcafe_mcp import HiringCafeFeed, cafe_feeds
+from jobagent.sources.hiringcafe_mcp import MAX_REQUESTS_PER_DAY, HiringCafeFeed, cafe_feeds
 
 
 _PLANNED_COMMANDS = {
@@ -38,8 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
+    coverage = commands.add_parser("coverage", help="Show discovery history, saved pages and review progress")
+    coverage.add_argument("--config", type=Path, default=Path("config.yaml"))
+    coverage.add_argument("--phrase", help="Limit the search history to this exact phrase")
     fetch_parser = commands.add_parser("fetch", help="Fetch and store public job postings")
-    fetch_parser.add_argument("--source", choices=("all", "boards", "hiringcafe"),
+    fetch_parser.add_argument("--source", choices=("all", "boards", "hiringcafe", "himalayas"),
                               help="Default: all configured sources, or boards only when --boards is supplied")
     fetch_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="HiringCafe search configuration")
     fetch_parser.add_argument(
@@ -97,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         upgrade_db_if_needed(db_path)
 
+        if args.command == "coverage":
+            show_coverage(db_path, args.config, args.phrase)
+            return 0
         if args.command == "filter":
             _filter(db_path, args.config, json_output=args.json)
             return 0
@@ -156,11 +164,13 @@ def _board_config(db_path: Path, override: Path | None) -> Path:
 
 
 def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) -> int:
-    feeds = load_boards(_board_config(db_path, board_config)) if source != "hiringcafe" else []
-    if source != "boards":
+    feeds = load_boards(_board_config(db_path, board_config)) if source in ("all", "boards") else []
+    if source in ("all", "hiringcafe"):
         feeds.extend(cafe_feeds(config))
+    if source in ("all", "himalayas"):
+        feeds.extend(himalayas.feeds_for(config))
     if not feeds:
-        raise ValueError("Enable hiringcafe.enabled in the fetch configuration.")
+        raise ValueError(f"Enable {source}.enabled in the fetch configuration.")
     results = fetch_sources(db_path, feeds)
 
     for result in results:
@@ -168,7 +178,17 @@ def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) 
             name = result.board.name
             print(f"HiringCafe completed {result.searches}/{len(result.board.searches)} searches, "
                   f"{result.hits} results, {result.distinct_ids} distinct IDs, "
-                  f"{result.fetched} descriptions checked, {result.pending} IDs waiting")
+                  f"{result.fetched} descriptions checked, {result.pending} IDs waiting, "
+                  f"{result.requests_today} HTTP requests used today (daily limit {MAX_REQUESTS_PER_DAY})")
+            print(f"  Among these IDs, {result.first_seen_that_day} first seen on {result.board.searches[0].day}, "
+                  f"{result.distinct_ids - result.first_seen_that_day} seen on an earlier day.")
+            if result.budget_deferred:
+                print("Further HiringCafe requests deferred for this search day.")
+        elif isinstance(result.board, himalayas.HimalayasFeed):
+            name = result.board.name
+            print(f"Himalayas downloaded {result.searches} pages. Run jobagent coverage for saved page positions.")
+            if result.budget_deferred:
+                print("Further Himalayas pages deferred to the next daily allowance.")
         else:
             name = f"{result.board.name} ({result.board.ats})"
         if result.error is not None:
@@ -223,7 +243,7 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
         location_status = decision.location_status.replace("_", " ")
         print(f"  {decision.job.id}  {posting.company} — {posting.title} [{tracks}]")
         print(f"      {posting.location or 'Location missing'} ({location_status}), {decision.ats}, {decision.effort} effort")
-        print(f"      {posting.url}")
+        print(f"      {'Source: Himalayas · ' if posting.source == 'himalayas' else ''}{posting.url}")
 
 
 def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
@@ -243,7 +263,7 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
         print(f"      {pick.reason}")
         for quote in pick.evidence:
             print(f"      “{quote}”")
-        print(f"      {pick.url}")
+        print(f"      {'Source: Himalayas · ' if pick.source == 'himalayas' else ''}{pick.url}")
     if selection.shortfall is not None:
         counts = selection.shortfall
         print(

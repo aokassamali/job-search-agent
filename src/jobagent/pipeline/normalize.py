@@ -19,6 +19,7 @@ class Job:
     posted_at: str | None
     raw_text: str
     dedupe_key: str
+    expires_at: int | None = None
 
 
 def normalize_posting(board: Board, posting: RawPosting) -> Job | None:

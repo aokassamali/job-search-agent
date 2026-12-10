@@ -451,7 +451,7 @@ wheels = [
 
 [[package]]
 name = "jobagent"
-version = "0.0.10"
+version = "0.0.11"
 source = { editable = "." }
 dependencies = [
     { name = "apscheduler" },

@@ -1,13 +1,15 @@
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
+import re
 import time
 from urllib.parse import urlsplit
 
 import httpx
 
 
-USER_AGENT = "jobagent/0.0.10 (public career search)"
+USER_AGENT = "jobagent/0.0.11 (public career search)"
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,22 @@ class RawPosting:
 
 class BoardFetchError(RuntimeError):
     """A public board request or response failed."""
+
+
+def retry_after_timestamp(value: str) -> float:
+    now = time.time()
+    if re.fullmatch(r"\d{1,9}", value):
+        return now + int(value)
+    try:
+        return max(now, parsedate_to_datetime(value).timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return now + 900
+
+
+class RateLimited(BoardFetchError):
+    def __init__(self, host: str, retry_after: float):
+        super().__init__(f"HTTP 429 from {host}")
+        self.retry_after = retry_after
 
 
 class PublicBoardClient:
@@ -41,6 +59,8 @@ class PublicBoardClient:
                 params=params,
                 headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             )
+            if response.status_code == 429:
+                raise RateLimited(host, retry_after_timestamp(response.headers.get("Retry-After", "")))
             response.raise_for_status()
         except httpx.HTTPStatusError as error:
             raise BoardFetchError(f"HTTP {error.response.status_code} from {host}") from error

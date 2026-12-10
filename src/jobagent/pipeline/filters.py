@@ -138,6 +138,8 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
     if job.already_seen:
         return EligibilityDecision(job, ats, effort, "already_seen")
 
+    if posting.expires_at is not None and posting.expires_at <= (cutoff + timedelta(days=policy.max_age_days)).timestamp():
+        return EligibilityDecision(job, ats, effort, "closed")
     if posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
         return EligibilityDecision(job, ats, effort, "too_old")
 

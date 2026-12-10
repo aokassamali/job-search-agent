@@ -22,6 +22,7 @@ from jobagent.pipeline.triage import TriageRun
 from jobagent.scheduler import Pipeline, Schedule, read_stages, scheduler_lock
 from jobagent.sources.boards import Board
 from jobagent.sources.hiringcafe_mcp import HiringCafeFeed
+from jobagent.sources.himalayas import HimalayasFeed
 
 
 ZONE = ZoneInfo("America/Los_Angeles")
@@ -36,7 +37,7 @@ def at(hour, minute=0, day=DAY):
 @pytest.fixture
 def pipeline(database, sample_data):
     config = json.loads((sample_data.parent / "config.yaml").read_text())
-    config["hiringcafe"] = {"enabled": False}
+    config["hiringcafe"] = config["himalayas"] = {"enabled": False}
     path = database.with_name("config.yaml")
     path.write_text(json.dumps(config))
     return Pipeline(database, path, BOARDS, sample_data / "master_resume.yaml")
@@ -145,7 +146,7 @@ def test_scheduled_cafe_tracks_retry_only_failed_work_and_keep_partial_insert_co
     assert stages["fetch"].status == "partial" and "2 distinct IDs, 1 new job," in stages["health"].counts["summary"]
     deliver.assert_not_awaited()
     assert tick(pipeline, at(9, 15), deliver)
-    assert batches == [[*(b.key for b in BOARDS), HiringCafeFeed.key], [HiringCafeFeed.key]]
+    assert batches == [[*(b.key for b in BOARDS), HiringCafeFeed.key, HimalayasFeed.key], [HiringCafeFeed.key]]
     assert "2 distinct IDs, 2 new jobs" in read_stages(database, DAY)["health"].counts["summary"]
     deliver.assert_awaited_once()
 

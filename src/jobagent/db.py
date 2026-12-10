@@ -10,7 +10,7 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -105,6 +105,25 @@ _DISCOVERY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS hiringcafe_queue (
         external_id TEXT PRIMARY KEY, posted_on TEXT, first_seen_on TEXT NOT NULL
     ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS hiringcafe_seen (
+        external_id TEXT PRIMARY KEY, first_seen_on TEXT NOT NULL
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS himalayas_listings (
+        guid TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id)
+    ) STRICT""",
+    "CREATE INDEX IF NOT EXISTS himalayas_by_job ON himalayas_listings(job_id)",
+    """CREATE TABLE IF NOT EXISTS himalayas_hits (
+        phrase TEXT NOT NULL, guid TEXT NOT NULL REFERENCES himalayas_listings(guid),
+        PRIMARY KEY (phrase,guid)
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS himalayas_pages (
+        run_date TEXT NOT NULL, phrase TEXT NOT NULL, page INTEGER NOT NULL,
+        returned INTEGER NOT NULL, new_ids INTEGER NOT NULL, estimated_total INTEGER, inserted INTEGER NOT NULL,
+        PRIMARY KEY(run_date,phrase,page)
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS himalayas_usage (
+        request_day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, retry_after REAL NOT NULL DEFAULT 0
+    ) STRICT""",
     "CREATE INDEX IF NOT EXISTS jobs_company_title ON jobs(company COLLATE NOCASE, title COLLATE NOCASE)",
 )
 
@@ -157,10 +176,12 @@ def initialize_db(path: Path) -> None:
             # Older runs counted only total HTTP requests. Allow for the handshake and each successful search.
             connection.execute("""UPDATE hiringcafe_runs SET details=MAX(0, requests - 2 -
                                   (SELECT COUNT(*) FROM json_each(hiringcafe_runs.searches)))""")
-        elif version != 5:
+        elif version not in (5, 7):
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         for statement in _DISCOVERY_SCHEMA:
             connection.execute(statement)
+        if "expires_at" not in {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}:
+            connection.execute("ALTER TABLE jobs ADD COLUMN expires_at INTEGER")
         if version == 6:
             # Recover IDs from old successful searches whose detail download never completed.
             connection.execute("""
@@ -171,6 +192,18 @@ def initialize_db(path: Path) -> None:
                   AND NOT EXISTS (SELECT 1 FROM hiringcafe_unavailable WHERE external_id=ids.value AND run_date=r.run_date)
                 GROUP BY ids.value
             """)
+        if version in (6, 7):
+            connection.execute("""
+                INSERT OR IGNORE INTO hiringcafe_seen(external_id,first_seen_on)
+                SELECT id, MIN(day) FROM (
+                    SELECT ids.value AS id, r.run_date AS day FROM hiringcafe_runs r,
+                        json_each(r.searches) searches, json_each(searches.value) ids
+                    UNION ALL SELECT external_id,first_seen_on FROM hiringcafe_queue
+                    UNION ALL SELECT external_id,run_date FROM hiringcafe_unavailable
+                ) GROUP BY id
+            """)
+            connection.execute("""INSERT OR IGNORE INTO hiringcafe_seen(external_id,first_seen_on)
+                SELECT h.external_id,substr(j.first_seen_at,1,10) FROM hiringcafe_jobs h JOIN jobs j ON j.id=h.job_id""")
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -224,10 +257,10 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
         return 0
     with connect_db(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        return sum(_store_job(connection, job)[1] for job in jobs)
+        return sum(store_job(connection, job)[1] for job in jobs)
 
 
-def _store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
+def store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
     row = connection.execute(
         "SELECT id FROM jobs WHERE url=? OR dedupe_key=? ORDER BY (url=?) DESC, id LIMIT 1",
         (job.url, job.dedupe_key, job.url),
@@ -235,8 +268,9 @@ def _store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
     if row is None and job.location:
         candidates = connection.execute("""
             SELECT id, location FROM jobs WHERE company=? COLLATE NOCASE AND title=? COLLATE NOCASE
-            AND (source='hiringcafe') != ?
-        """, (job.company, job.title, int(job.source == "hiringcafe"))).fetchall()
+            AND source != ? AND (source IN ('hiringcafe','himalayas') OR ? IN ('hiringcafe','himalayas'))
+            AND (? != 'himalayas' OR NOT EXISTS (SELECT 1 FROM himalayas_listings h WHERE h.job_id=jobs.id))
+        """, (job.company, job.title, job.source, job.source, job.source)).fetchall()
         if candidates:
             locations = location_identity(job.location)
             matches = [i for i, label in candidates if locations and location_identity(label) == locations]
@@ -246,12 +280,12 @@ def _store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
         connection.execute("""
             UPDATE jobs SET posted_at=COALESCE(posted_at, ?), ats=COALESCE(ats, ?)
             WHERE id=? AND (posted_at IS NULL OR ats IS NULL)
-              AND (url=? OR (source='hiringcafe') != ?)
-        """, (job.posted_at, job.ats, row[0], job.url, int(job.source == "hiringcafe")))
+              AND (url=? OR (source!=? AND (source IN ('hiringcafe','himalayas') OR ? IN ('hiringcafe','himalayas'))))
+        """, (job.posted_at, job.ats, row[0], job.url, job.source, job.source))
         return row[0], False
     cursor = connection.execute("""
-        INSERT INTO jobs (source, company, title, location, url, ats, posted_at, raw_text, dedupe_key)
-        VALUES (:source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key)
+        INSERT INTO jobs (source, company, title, location, url, ats, posted_at, raw_text, dedupe_key, expires_at)
+        VALUES (:source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key, :expires_at)
     """, asdict(job))
     return cursor.lastrowid, True
 
@@ -267,7 +301,7 @@ def save_hiringcafe_job(path: Path, external_id: str, job: Job) -> bool:
         connection.execute("DELETE FROM hiringcafe_queue WHERE external_id=?", (external_id,))
         if connection.execute("SELECT 1 FROM hiringcafe_jobs WHERE external_id=?", (external_id,)).fetchone():
             return False
-        job_id, inserted = _store_job(connection, job)
+        job_id, inserted = store_job(connection, job)
         connection.execute("INSERT INTO hiringcafe_jobs VALUES (?, ?)", (external_id, job_id))
         return inserted
 

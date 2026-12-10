@@ -15,8 +15,9 @@ from jobagent.pipeline.filters import schedule_timezone
 from jobagent.pipeline.selection import select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
+from jobagent.sources import himalayas
 from jobagent.sources.boards import Board
-from jobagent.sources.hiringcafe_mcp import HiringCafeFeed, cafe_feeds
+from jobagent.sources.hiringcafe_mcp import MAX_REQUESTS_PER_DAY, HiringCafeFeed, cafe_feeds
 
 
 RETRY = timedelta(minutes=15)
@@ -135,7 +136,7 @@ class Pipeline:
     async def fetch(self, counts: dict, day: date) -> Result:
         sources = {}
         pending = []
-        feeds = [*self.boards, *cafe_feeds(self.config, day)]
+        feeds = [*self.boards, *cafe_feeds(self.config, day), *himalayas.feeds_for(self.config, day)]
         for feed in feeds:
             saved = counts.get("sources", {}).get(feed.key)
             if saved and saved["ok"]:
@@ -152,7 +153,17 @@ class Pipeline:
             }
             if isinstance(feed, HiringCafeFeed):
                 sources[feed.key].update(searches=result.searches, planned=len(feed.searches),
-                                         distinct_ids=result.distinct_ids, pending=result.pending)
+                                         distinct_ids=result.distinct_ids, pending=result.pending,
+                                         requests_today=result.requests_today, request_limit=MAX_REQUESTS_PER_DAY,
+                                         budget_deferred=result.budget_deferred, first_seen_that_day=result.first_seen_that_day)
+            elif isinstance(feed, himalayas.HimalayasFeed):
+                with connect_db(self.db, read_only=True) as conn:
+                    pages, returned, inserted = conn.execute("""
+                        SELECT COUNT(*), SUM(returned), SUM(inserted) FROM himalayas_pages
+                        WHERE run_date=? AND phrase IN (SELECT value FROM json_each(?))
+                    """, (day.isoformat(), json.dumps(feed.phrases))).fetchone()
+                sources[feed.key].update(pages=pages, fetched=returned or 0, inserted=inserted or 0,
+                                         budget_deferred=result.budget_deferred)
         ok = sum(source["ok"] for source in sources.values())
         status = "succeeded" if ok == len(feeds) else "partial" if ok else "failed"
         errors = [f"{s['name']} ({s['error']})" for s in sources.values() if not s["ok"]]
@@ -186,7 +197,7 @@ class Pipeline:
         selection = await asyncio.to_thread(select_daily, self.db, self.config, {b.name for b in self.boards}, now=as_of)
         count = len(selection.picks)
         if not count and not complete:
-            return Result("partial", {"picks": 0}, "Waiting for complete coverage before posting an empty day")
+            return Result("partial", {"picks": 0}, "Waiting for scheduled sources and triage before posting an empty day")
         return Result(counts={"picks": count})
 
     async def tick(self, deliver, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
@@ -273,9 +284,15 @@ def health_line(night: Night, schedule: Schedule) -> str:
     fetch = stages["fetch"]
     sources = fetch.counts.get("sources", {})
     summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} sources"]
-    boards = [s for key, s in sources.items() if not key.startswith("hiringcafe/")]
+    boards = [s for key, s in sources.items() if not key.startswith(("hiringcafe/", "himalayas/"))]
     if boards:
-        summary.append(f"{sum(s['fetched'] for s in boards)} company-board listings")
+        summary.append(f"{sum(s['fetched'] for s in boards)} company-board listings, {sum(s.get('inserted', 0) for s in boards)} added")
+    remote = sources.get(himalayas.HimalayasFeed.key)
+    if remote:
+        summary.append(f"Himalayas {remote['pages']} pages, {remote['inserted']} new jobs, "
+                       f"{remote['fetched'] - remote['inserted']} repeat listings")
+        if remote.get("budget_deferred"):
+            summary.append("further Himalayas pages deferred until the daily allowance resets")
     cafe = [s for key, s in sources.items() if key.startswith("hiringcafe/")]
     discovery = sources.get(HiringCafeFeed.key)
     if discovery:
@@ -283,6 +300,13 @@ def health_line(night: Night, schedule: Schedule) -> str:
         summary.append(f"HiringCafe {discovery['searches']}/{discovery['planned']} searches, "
                        f"{discovery['distinct_ids']} distinct IDs, {new_jobs} new {'job' if new_jobs == 1 else 'jobs'}, "
                        f"{discovery['pending']} waiting for descriptions")
+        if "first_seen_that_day" in discovery:
+            fresh = discovery["first_seen_that_day"]
+            summary.append(f"HiringCafe IDs first seen this search day {fresh}, seen earlier {discovery['distinct_ids'] - fresh}")
+        if "requests_today" in discovery:
+            summary.append(f"HiringCafe HTTP requests {discovery['requests_today']} (daily limit {discovery['request_limit']})")
+        if discovery.get("budget_deferred"):
+            summary.append("further HiringCafe requests deferred for this search day")
     elif cafe:
         summary.append(f"HiringCafe {sum(s['inserted'] for s in cafe)} new from {sum(s['fetched'] for s in cafe)} results")
     triage = stages.get("triage")
@@ -300,13 +324,17 @@ def health_line(night: Night, schedule: Schedule) -> str:
         stage = stages.get(name)
         if stage and stage.error:
             summary.append(f"{name} {stage.status} · {' '.join(stage.error.split())[:240]}")
-    zero = {key for key, source in sources.items() if source["ok"] and not source.get("distinct_ids", source["fetched"])}
+    def zero_sources(sources):
+        return {key for key, source in sources.items() if source["ok"] and not source.get("budget_deferred")
+                and not source.get("distinct_ids", source["fetched"])}
+
+    zero = zero_sources(sources)
     for offset in (1, 2):
         if not zero:
             break
         previous = read_stages(night.db, night.day - timedelta(days=offset)).get("fetch")
         history = previous.counts.get("sources", {}) if previous else {}
-        zero &= {key for key, source in history.items() if source["ok"] and not source.get("distinct_ids", source["fetched"])}
+        zero &= zero_sources(history)
     if zero:
         summary.append("zero openings 3 days running at " + ", ".join(sources[key]["name"] for key in sorted(zero)))
     start = datetime.fromisoformat(fetch.started)

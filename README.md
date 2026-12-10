@@ -4,11 +4,11 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-Milestone 7 searches each title phrase separately on HiringCafe alongside the nightly company boards. SQLite holds the IDs, full postings, scores, and delivery receipts. The agent reviews the newest eligible jobs until three qualify for Discord. [Default employer boards](sample_data/public_boards.yaml)
+Nightly discovery reads the configured employer boards, pages through US-remote searches on Himalayas, and rotates small HiringCafe searches in both geographies. SQLite holds the IDs, full postings, scores, and delivery receipts. The agent reviews the newest eligible jobs until three qualify for Discord. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
-If the service is already active, update it once from the Ubuntu clone. The next scheduled search includes HiringCafe automatically.
+If the service is already active, update it once from the Ubuntu clone. The next scheduled search picks up the enabled sources automatically.
 
 ```sh
 cd ~/job-search-agent
@@ -38,7 +38,7 @@ uv run --locked jobagent fetch
 uv run --locked jobagent filter
 ```
 
-`fetch` creates `data/agent.db` on the first run. It recognizes repeat listings by URL, normalized company/title/locations, and HiringCafe job ID. Each feed reports its results independently, including any openings it saved before a failure. A matched listing keeps its job ID, first-seen time, scores, picks, and feedback.
+`fetch` creates `data/agent.db` on the first run. It recognizes repeat listings by URL, normalized company/title/locations, and provider listing IDs. Each feed reports its results independently, including any openings it saved before a failure. A matched listing keeps its job ID, first-seen time, scores, picks, and feedback.
 
 `filter` reads the database and prints eligible jobs and rejection counts. Use `filter --json` to inspect each posting's decision or `filter --config PATH` to use a custom policy.
 
@@ -104,17 +104,25 @@ uv run --locked --env-file .env jobagent post
 
 `post` sends today's saved picks and listens for feedback until stopped. Applied and Later save immediately. Skip opens a reason picker with a note prompt for Other.
 
-## HiringCafe discovery
+## Discovery and coverage
 
-With the supplied config, each night the agent searches all 69 distinct title phrases in two places, US remote and within 50 miles of Fremont. All 138 searches ask HiringCafe to filter by the configured experience limit before returning results. Another 46 searches per night omit the experience filter so jobs with missing metadata can surface. These broader searches cover all 138 title and location combinations over three nights. Larger custom title lists rotate to fit the request budget. A phrase shared by multiple tracks is searched once per scope and filter. Additional plain phrases belong in `tracks.*.discovery_phrases`.
+The agent keeps its inventory and review history in `data/agent.db`. Newest eligible openings reach the local model first. Previously scored, unshown openings can still fill a later shortlist while fresh. As soon as three qualify, scoring stops for that run.
 
-`hiringcafe.results_per_search` defaults to 25. The public connector returns one batch per query and defaults to one role per employer. It exposes no page number or cursor for the next 25. Filtered and broad searches can overlap. The agent sees a listing when at least one query returns its ID. SQLite merges those IDs and keeps unread listings until the posting cutoff, even if they drop out of later search results. Up to 40 full descriptions are fetched per day, newest first. Your resume and scores stay local. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
+| Source | What a successful fetch covers | Nightly behavior |
+| --- | --- | --- |
+| Employer boards | The public postings on each configured board | Fetch Greenhouse and Ashby job lists and follow Lever pages to the end. |
+| Himalayas | US-remote keyword searches with full descriptions and numbered pages | Refresh page one and resume at the next older page for Data Analyst and one rotating phrase. Allow four HTTP requests per local calendar day, including failed attempts. |
+| HiringCafe | Up to 25 results per search in US remote or the Fremont radius | Rotate one title per track, search both locations and download up to ten full descriptions. Allow 20 HTTP requests per local calendar day, including setup and retries. |
 
-Run `uv run --locked jobagent fetch --source hiringcafe` for immediate discovery. Its summary shows completed searches, total results, distinct IDs, and how many still need a full description. Repeating a fetch reuses successful searches and stored descriptions. The local ceiling of 240 HTTP requests per search day includes searches, details, handshakes and retries. Provider cooldowns persist across restarts. Following an interrupted sweep, phrases searched least recently go first. HiringCafe links retain their attribution and unknown application systems keep their unknown effort label.
+**Himalayas.** Set the first item in `himalayas.phrases` to the search to run nightly. The remaining phrases rotate. Each page's stable IDs and full descriptions are saved in the same transaction as its page number. Successful pages survive restarts. An empty page ends the walk and the next visit begins a fresh pass. A short page or a repeated ID can occur before the end. Provider estimates and page contents change as employers add and close jobs. Only the US-remote search uses this source. [Himalayas public API](https://himalayas.app/api)
+
+**HiringCafe.** `tracks.*.discovery_phrases` sets priority titles. With the supplied configuration, two of three turns per track go to priority titles and one to other title aliases. Periodic searches omit the experience filter to catch employers with missing metadata. The public connector exposes a single batch and offers no next-page parameter. An ID returned by any query enters the same local queue. IDs awaiting descriptions carry over within the posting window. Previously seen IDs retain their history after that queue expires. Private resume data stays local. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
+
+For a read-only report, run `uv run --locked jobagent coverage`. Add `--phrase "data analyst"` for that search. It reports page positions, new and repeated IDs, eligible jobs awaiting scoring, current scores and Discord deliveries. On the first run after updating, Himalayas history starts with its first successful fetch. Run `fetch --source himalayas` or `fetch --source hiringcafe` to fetch one of them manually.
 
 ## Board lists and checks
 
-For a local board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers, and board slugs. Use `fetch --source boards` for just the configured boards, `fetch --boards PATH` for a specific board list, or `fetch --source all --boards PATH` to combine that list with HiringCafe. The YAML files use JSON syntax so the standard library can read them.
+For a local board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers, and board slugs. Use `fetch --source boards` for just the configured boards, `fetch --boards PATH` for a specific board list, or `fetch --source all --boards PATH` to combine that list with the enabled aggregators. The YAML files use JSON syntax so the standard library can read them.
 
 Run `uv run --locked pytest` to test with fictional postings. For a live smoke test that uses a disposable database, run the following commands.
 

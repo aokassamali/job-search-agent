@@ -1,26 +1,25 @@
 """Public HiringCafe job discovery over its JSON Streamable HTTP MCP endpoint."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from email.utils import parsedate_to_datetime
-from itertools import zip_longest
 import json
 from pathlib import Path
 import re
 import time
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from jobagent.db import connect_db
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.titles import title_alternatives
-from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT
+from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT, retry_after_timestamp
 
 
 ENDPOINT = "https://hiringcafe.com/api/mcp"
-MAX_REQUESTS_PER_DAY = 240
-MAX_DETAILS_PER_DAY = 40
+MAX_REQUESTS_PER_DAY = 20
+MAX_DETAILS_PER_DAY = 10
 _VERSION = "2025-06-18"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _FIELD = re.compile(r"^- \*\*([^*\n]+):\*\*[ \t]*([^\n]*)$", re.MULTILINE)
@@ -37,6 +36,7 @@ class Search:
     radius: float
     limit: int
     maximum_required_years: float | None = None
+    timezone: ZoneInfo = ZoneInfo("America/Los_Angeles")
 
     @property
     def name(self) -> str:
@@ -78,42 +78,42 @@ def searches_for(path: Path, day: date | None = None) -> list[Search]:
         raise ValueError("Set hiringcafe.results_per_search to an integer from 1 to 25.")
     policy = load_filter_policy(path)
     day = day or datetime.now(policy.timezone).date()
-    by_track = []
-    for track in policy.tracks:
+    planned = []
+    seen = set()
+    for track_index, track in enumerate(policy.tracks):
         rule = config["tracks"][track.name]
         extra = rule.get("discovery_phrases", [])
         if not isinstance(extra, list) or any(not isinstance(p, str) or not p.strip() for p in extra):
             raise ValueError(f"Set tracks.{track.name}.discovery_phrases to a list of plain search phrases.")
-        phrases = [*extra, *(" ".join(group) for group in title_alternatives(rule["title_query"]))]
-        by_track.append([(track.name, p) for p in phrases])
-    planned = []
-    seen = set()
-    for row in zip_longest(*by_track):
-        for entry in row:
-            if entry is None:
-                continue
-            track, phrase = entry
-            phrase = " ".join(phrase.split()).casefold()
-            if phrase in seen:
-                continue
-            seen.add(phrase)
-            for remote in (True, False):
-                planned.append(Search(day, track, phrase, remote, policy.max_age_days, policy.radius_miles,
-                                      limit, policy.maximum_required_years))
+        priority = list(dict.fromkeys(" ".join(p.split()).casefold() for p in extra))
+        query_phrases = (" ".join(group) for group in title_alternatives(rule["title_query"]))
+        titles = dict.fromkeys(" ".join(phrase.split()).casefold() for phrase in query_phrases)
+        alternatives = [phrase for phrase in titles if phrase not in priority]
+        phrase, visit = _nightly_phrase(priority, alternatives, day.toordinal() + track_index)
+        if phrase in seen:
+            continue
+        seen.add(phrase)
+        # Each location periodically gets a broader search for employers with missing metadata.
+        broad_turn = (visit + track_index) % 4
+        for remote in (True, False):
+            omit_years = broad_turn == (0 if remote else 2)
+            planned.append(Search(day, track.name, phrase, remote, policy.max_age_days, policy.radius_miles,
+                                  limit, None if omit_years else policy.maximum_required_years, policy.timezone))
+    return planned
 
-    # Keep room for the handshake and full descriptions. Give three quarters of the
-    # search budget to the experience-filtered queries. The wider queries also find
-    # employers with missing experience data, with each scope visited in turn.
-    search_budget = MAX_REQUESTS_PER_DAY - MAX_DETAILS_PER_DAY - 2
-    broad_budget = search_budget // 4
 
-    def cohort(capacity: int) -> list[Search]:
-        days = (len(planned) + capacity - 1) // capacity
-        return planned[day.toordinal() % days::days] if planned else []
-
-    filtered = cohort(search_budget - broad_budget)
-    broad = [replace(s, maximum_required_years=None) for s in cohort(broad_budget)]
-    return filtered + broad
+def _nightly_phrase(priority: list[str], alternatives: list[str], day: int) -> tuple[str, int]:
+    """Choose one title per track. Spend two turns on priority phrases for each turn on aliases."""
+    if priority and alternatives:
+        cycle, turn = divmod(day, 3)
+        if turn == 2:
+            pool, index = alternatives, cycle
+        else:
+            pool, index = priority, 2 * cycle + turn
+    else:
+        pool, index = priority or alternatives, day
+    visit, position = divmod(index, len(pool))
+    return pool[position], visit
 
 
 def cafe_feeds(path: Path, day: date | None = None) -> list[HiringCafeFeed]:
@@ -129,39 +129,56 @@ class DetailBudgetReached(BoardFetchError):
     """The remaining IDs stay queued for a later day."""
 
 
+class RequestBudgetReached(BoardFetchError):
+    """Discovery pauses until the next search day. Cached results can still be used."""
+
+
 class HiringCafeClient:
-    def __init__(self, http: httpx.Client, db: Path, day: date, *, interval: float = 1.0):
+    def __init__(self, http: httpx.Client, db: Path, day: date, timezone: ZoneInfo | None = None, *, interval: float = 1.0):
         self.http, self.db, self.day = http, db, day.isoformat()
+        self.timezone = timezone
         self.interval, self.next_call = interval, 0.0
         self.headers = {"Accept": "application/json, text/event-stream", "User-Agent": USER_AGENT}
         self.sequence = 0
         self.ready = False
-        self.blocked = ""
+        self.blocked: BoardFetchError | None = None
 
-    def _reserve(self, detail: bool) -> None:
+    @property
+    def request_day(self) -> str:
+        # The normal fetcher supplies the local timezone. Replays use a fixed day.
+        return datetime.now(self.timezone).date().isoformat() if self.timezone else self.day
+
+    def _reserve(self, detail: bool, *, minimum_remaining: int = 1) -> str:
         if self.blocked:
-            raise BoardFetchError(self.blocked)
+            raise self.blocked
         with connect_db(self.db) as conn:
             conn.execute("BEGIN IMMEDIATE")
+            request_day = self.request_day
             until = conn.execute("SELECT MAX(retry_after) FROM hiringcafe_runs").fetchone()[0]
             if until and until > time.time():
-                self.blocked = f"HiringCafe rate limited until {datetime.fromtimestamp(until, UTC):%Y-%m-%d %H:%M:%S UTC}"
+                self.blocked = BoardFetchError(f"HiringCafe rate limited until {datetime.fromtimestamp(until, UTC):%Y-%m-%d %H:%M:%S UTC}")
             else:
                 conn.execute("INSERT OR IGNORE INTO hiringcafe_runs(run_date) VALUES (?)", (self.day,))
-                if detail and conn.execute("SELECT details FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()[0] >= MAX_DETAILS_PER_DAY:
+                if request_day != self.day:
+                    conn.execute("INSERT OR IGNORE INTO hiringcafe_runs(run_date) VALUES (?)", (request_day,))
+                if detail and conn.execute("SELECT details FROM hiringcafe_runs WHERE run_date=?", (request_day,)).fetchone()[0] >= MAX_DETAILS_PER_DAY:
                     raise DetailBudgetReached("Daily HiringCafe description budget reached")
                 reserved = conn.execute("""UPDATE hiringcafe_runs SET requests=requests+1, details=details+?
-                                           WHERE run_date=? AND requests < ?""", (int(detail), self.day, MAX_REQUESTS_PER_DAY))
+                                           WHERE run_date=? AND requests <= ?""",
+                                        (int(detail), request_day, MAX_REQUESTS_PER_DAY - minimum_remaining))
                 if not reserved.rowcount:
-                    self.blocked = f"HiringCafe request budget reached for {self.day}"
+                    self.blocked = RequestBudgetReached(f"HiringCafe request budget reached for {request_day}")
         if self.blocked:
-            raise BoardFetchError(self.blocked)
+            raise self.blocked
+        return request_day
 
     def _rpc(self, method: str, params: dict, *, notify: bool = False) -> dict:
         delay = self.next_call - time.monotonic()
         if delay > 0 and not self.blocked:
             time.sleep(delay)
-        self._reserve(method == "tools/call" and params.get("name") == "get_job_details")
+        # Open a fresh session only if its two setup calls leave room for a tool call.
+        request_day = self._reserve(method == "tools/call" and params.get("name") == "get_job_details",
+                                    minimum_remaining=3 if method == "initialize" else 1)
         self.next_call = time.monotonic() + self.interval
         request = {"jsonrpc": "2.0", "method": method, "params": params}
         if not notify:
@@ -172,11 +189,11 @@ class HiringCafeClient:
         except httpx.RequestError as error:
             raise BoardFetchError(f"{type(error).__name__} contacting HiringCafe") from error
         if response.status_code == 429:
-            until = _retry_after(response.headers.get("Retry-After", ""))
+            until = retry_after_timestamp(response.headers.get("Retry-After", ""))
             with connect_db(self.db) as conn:
-                conn.execute("UPDATE hiringcafe_runs SET retry_after=MAX(retry_after, ?) WHERE run_date=?", (until, self.day))
-            self.blocked = f"HiringCafe HTTP 429 · retry after {datetime.fromtimestamp(until, UTC):%Y-%m-%d %H:%M:%S UTC}"
-            raise BoardFetchError(self.blocked)
+                conn.execute("UPDATE hiringcafe_runs SET retry_after=MAX(retry_after, ?) WHERE run_date=?", (until, request_day))
+            self.blocked = BoardFetchError(f"HiringCafe HTTP 429 · retry after {datetime.fromtimestamp(until, UTC):%Y-%m-%d %H:%M:%S UTC}")
+            raise self.blocked
         if not response.is_success:
             raise BoardFetchError(f"HTTP {response.status_code} from HiringCafe")
         if notify:
@@ -196,7 +213,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.10"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.11"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")
@@ -224,6 +241,9 @@ class HiringCafeClient:
             if key in cached:
                 return cached[key]
             ids = cached[key] = list(hits)
+            conn.executemany("""INSERT INTO hiringcafe_seen VALUES (?,?)
+                                ON CONFLICT(external_id) DO UPDATE SET first_seen_on=MIN(first_seen_on,excluded.first_seen_on)""",
+                             ((i, self.day) for i in ids))
             conn.executemany("""
                 INSERT INTO hiringcafe_queue(external_id, posted_on, first_seen_on)
                 SELECT :id, :posted, :day WHERE NOT EXISTS (SELECT 1 FROM hiringcafe_jobs WHERE external_id=:id)
@@ -244,7 +264,7 @@ class HiringCafeClient:
         cutoff = (date.fromisoformat(self.day) - timedelta(days=age)).isoformat()
         with connect_db(self.db) as conn:
             conn.execute("DELETE FROM hiringcafe_queue WHERE COALESCE(posted_on,first_seen_on) < ?", (cutoff,))
-            used = conn.execute("SELECT details FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()
+            used = conn.execute("SELECT details FROM hiringcafe_runs WHERE run_date=?", (self.request_day,)).fetchone()
             remaining = max(0, MAX_DETAILS_PER_DAY - (used[0] if used else 0))
             ids = conn.execute("""SELECT external_id FROM hiringcafe_queue
                                   ORDER BY COALESCE(posted_on,first_seen_on) DESC, first_seen_on, external_id
@@ -264,16 +284,6 @@ class HiringCafeClient:
                 conn.execute("DELETE FROM hiringcafe_queue WHERE external_id=?", (external_id,))
             return None
         return detail_posting(result, external_id)
-
-
-def _retry_after(value: str) -> float:
-    now = time.time()
-    if re.fullmatch(r"\d{1,9}", value):
-        return now + int(value)
-    try:
-        return max(now, parsedate_to_datetime(value).timestamp())
-    except (TypeError, ValueError, OverflowError):
-        return now + 900
 
 
 def _text(result: dict) -> str:
