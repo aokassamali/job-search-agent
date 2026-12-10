@@ -8,7 +8,9 @@ The target is a personal WSL2 Ubuntu installation on a GPU-equipped Windows PC. 
 
 Company career boards are the first sources. Fetch adapters use the public Greenhouse, Lever, and Ashby APIs and normalize postings into a shared record. The hiring.cafe connector is a later v0 source. Each adapter can fail independently. Missing posted dates are allowed in storage because a feed may supply only an update time or no date.
 
-The code filters clear misses and records ATS effort. A local model returns a track, work mode, fit score, reason, and quotes. The pipeline checks the quotes against the stored text. The daily shortlist takes at most one role per track at fit 4 or higher and breaks ties by application effort, freshness, and target-company status. Saved picks and Discord feedback survive a restart.
+The code filters clear misses and records ATS effort. When a title misses the configured searches, duties with concrete track signals can qualify the posting for review. A local model scores the duties against resume facts, goals, and the track rubric. It returns the track, work mode, fit, and supporting evidence. The pipeline validates role quotes and resume IDs and caps scores for transferable experience or clear qualification gaps.
+
+The daily shortlist saves at most one role per track at fit 4 or higher and breaks ties by application effort, freshness, and target-company status. Unshown scores stay eligible for 14 days. Saved picks survive a restart and hold their slot for the configured local day.
 
 The location screen uses straight-line distance from the Census ZIP Code Tabulation Area 94539 reference point. California place coordinates come from the 2025 Gazetteer Files. San Francisco uses City Hall as a mainland reference point. [Census Gazetteer Files](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2025.html) · [San Francisco City Hall coordinates](https://en.wikipedia.org/wiki/San_Francisco_City_Hall)
 

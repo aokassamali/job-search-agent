@@ -1,5 +1,7 @@
 {
   "candidate": "Example candidate",
+  "goals": ["Work on product experiments or evaluation of machine learning systems."],
+  "experience_years_upper_bound": 5,
   "bullets": [
     {
       "id": "example-exp-01",

@@ -1,5 +1,6 @@
 import argparse
 from collections import Counter
+from dataclasses import asdict
 import json
 from pathlib import Path
 import sqlite3
@@ -10,6 +11,7 @@ import httpx
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, database_counts, initialize_db
 from jobagent.pipeline.fetch import ingest_boards
 from jobagent.pipeline.filters import filter_database, load_filter_policy
+from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
 from jobagent.sources.boards import load_boards
@@ -17,7 +19,6 @@ from jobagent.sources.common import PublicBoardClient
 
 
 _PLANNED_COMMANDS = {
-    "select": (4, "Save the daily picks"),
     "post": (5, "Deliver saved picks to Discord"),
     "run": (6, "Run the scheduled pipeline once"),
     "eval": (11, "Compare ranking quality on labeled examples"),
@@ -51,6 +52,10 @@ def main(argv: list[str] | None = None) -> int:
     triage_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Triage configuration")
     triage_parser.add_argument("--profile", type=Path, help="Resume profile (default: master_resume.yaml in the data directory)")
     triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of unscored postings to process")
+    select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
+    select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
+    select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
+    select_parser.add_argument("--json", action="store_true", help="Print the daily slots as JSON")
     for command, (milestone, description) in _PLANNED_COMMANDS.items():
         planned_help = f"{description} (planned for milestone {milestone})"
         commands.add_parser(command, help=planned_help, description=planned_help)
@@ -86,6 +91,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
             return int(bool(summary.failed))
 
+        if args.command == "select":
+            boards = load_boards(_board_config(db_path, args.boards))
+            selection = select_daily(db_path, args.config, {board.name for board in boards})
+            _show_picks(selection, json_output=args.json)
+            return 0
+
         counts = database_counts(db_path)
         print(f"Database schema v{SCHEMA_VERSION} at {db_path}")
         for table, count in counts.items():
@@ -103,11 +114,15 @@ def _positive_int(value: str) -> int:
     return count
 
 
+def _board_config(db_path: Path, override: Path | None) -> Path:
+    if override is not None:
+        return override
+    custom = db_path.with_name("companies.yaml")
+    return custom if custom.exists() else Path("sample_data/public_boards.yaml")
+
+
 def _fetch(db_path: Path, board_config: Path | None) -> int:
-    if board_config is None:
-        custom_config = db_path.with_name("companies.yaml")
-        board_config = custom_config if custom_config.exists() else Path("sample_data/public_boards.yaml")
-    boards = load_boards(board_config)
+    boards = load_boards(_board_config(db_path, board_config))
     with httpx.Client(timeout=15.0) as client:
         results = ingest_boards(db_path, boards, PublicBoardClient(client))
 
@@ -145,6 +160,7 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
                     "reason": decision.reason,
                     "tracks": decision.tracks,
                     "location_status": decision.location_status,
+                    "match_source": decision.match_source,
                     "ats": decision.ats,
                     "effort": decision.effort,
                 }
@@ -163,3 +179,20 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
         print(f"  {decision.job.id}  {posting.company} — {posting.title} [{tracks}]")
         print(f"      {posting.location or 'Location missing'} ({location_status}), {decision.ats}, {decision.effort} effort")
         print(f"      {posting.url}")
+
+
+def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
+    if json_output:
+        print(json.dumps(asdict(selection), ensure_ascii=False))
+        return
+    print(f"Daily picks for {selection.date}")
+    for track, pick in selection.picks.items():
+        if pick is None:
+            print(f"  {track.upper()} — No pick today.")
+            continue
+        print(f"  {track.upper()} — {pick.company} — {pick.title} ({pick.fit}/5)")
+        print(f"      {pick.location or 'Location missing'}, {pick.ats}, {pick.effort} effort")
+        print(f"      {pick.reason}")
+        for quote in pick.evidence:
+            print(f"      “{quote}”")
+        print(f"      {pick.url}")

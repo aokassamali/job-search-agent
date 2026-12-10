@@ -32,3 +32,12 @@
 - The five live feeds returned 883 unique listings. Five reached triage and all five produced valid scores on the first attempt using a local Qwen2.5 3B model and the private resume profile. Two MLE listings scored 4. The other three were classified outside the allowed track.
 - The same server produced 20 valid scores from 20 fictional postings on the first attempt. The live batch took 103 seconds and the fictional batch took 88 seconds with two CPU slots. A second triage run on either database queued zero jobs.
 - The next checkpoint turns scored candidates into daily picks. The owner's WSL installation needs a running local model server and a private profile in `data/master_resume.yaml`.
+
+## Milestone 4
+
+- Added `jobagent select` to save at most one pick per track each Pacific day at fit 4 or higher. Equal scores favor lower application effort, fresher postings, and target companies. Unshown scores are eligible for 14 days after scoring.
+- Added a description fallback to track eligibility. Triage scores the job's duties against resume facts, career goals, and the track rubric. It checks quotes against the role excerpt and cites known resume facts. A clear experience minimum above the profile's documented experience caps the fit at 3.
+- Verified with 116 passing tests. Fixtures cover empty tracks, score retention, ordering, repeated and concurrent selection, false quotes, and a stated experience minimum.
+- Replayed the December 9 snapshot of 883 unique postings across the five starter boards. Five title matches and one description match reached triage. The local Qwen2.5 3B model saved all six scores in 92 seconds with two CPU slots. Three MLE listings scored 4, two MLE listings scored 3, and one listing scored 2 in `other`.
+- The replay saved one MLE pick and left the DA and DS slots empty. A second run returned the same picks. A next-day run excluded the prior pick.
+- The next checkpoint is Discord delivery and feedback. A local installation can check slot output with `jobagent select --json` after triage.

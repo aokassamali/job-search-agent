@@ -32,6 +32,7 @@ def _mock_local_model(monkeypatch, answer):
         )
         assert other["properties"]["fit"]["maximum"] == 3
         assert "example-exp-01" in payload["messages"][-1]["content"]
+        assert "Work on product experiments or evaluation of machine learning systems." in payload["messages"][-1]["content"]
         requests.append(payload)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer(requests))}}]})
 
@@ -49,6 +50,7 @@ def _score(evidence):
         "track": "da",
         "years_required": None,
         "work_mode": "remote",
+        "qualification_fit": "direct",
         "fit": 4,
         "reason": "Product experimentation matches the profile.",
         "evidence": [evidence],
@@ -132,6 +134,57 @@ def test_location_filter_precedes_any_model_call(database, postings, sample_data
     assert main(_args(database, sample_data)) == 0
     assert requests == []
     assert database_counts(database)["job_scores"] == 0
+
+
+def test_transferable_score_uses_only_known_resume_facts(database, postings, sample_data, monkeypatch):
+    posting = Job(**postings[0])
+    save_jobs(database, [posting])
+    output = _score(posting.raw_text)
+    output.update(
+        fit=5, qualification_fit="transferable",
+        reason="The candidate spent twenty years leading large-scale systems.",
+        evidence=[posting.raw_text, posting.raw_text],
+    )
+    _mock_local_model(monkeypatch, lambda _: output)
+
+    assert main(_args(database, sample_data)) == 0
+    with connect_db(database, read_only=True) as connection:
+        fit, reason, evidence = connection.execute("SELECT fit, reason, evidence FROM job_scores").fetchone()
+    assert fit == 3
+    assert reason.startswith("Transferable experience. Designed product experiments")
+    assert "twenty years" not in reason
+    assert json.loads(evidence) == [posting.raw_text]
+
+
+def test_boilerplate_is_rejected_even_if_it_appears_in_posting(database, postings, sample_data, monkeypatch):
+    boilerplate = "At the company, we are committed to fostering a diverse and inclusive workplace."
+    posting = replace(Job(**postings[0]), raw_text=f"{postings[0]['raw_text']}\n{boilerplate}")
+    save_jobs(database, [posting])
+    requests = _mock_local_model(
+        monkeypatch, lambda calls: _score(boilerplate if len(calls) == 1 else postings[0]["raw_text"]),
+    )
+
+    assert main(_args(database, sample_data)) == 0
+    assert len(requests) == 2
+    with connect_db(database, read_only=True) as connection:
+        evidence, = connection.execute("SELECT evidence FROM job_scores").fetchone()
+    assert json.loads(evidence) == [postings[0]["raw_text"]]
+
+
+@pytest.mark.parametrize(("requirement", "fit", "years"), [
+    ("Minimum qualifications\nHave 8+ years of experimentation experience.", 3, 8),
+    ("Minimum qualifications\nHave 5+ years of experimentation experience.", 4, 5),
+    ("Preferred experience\nHave 8+ years of experimentation experience.", 4, None),
+    ("8+ years of experimentation experience or equivalent qualifications.", 4, None),
+])
+def test_explicit_experience_minimum_caps_fit(database, postings, sample_data, monkeypatch, requirement, fit, years):
+    posting = Job(**postings[0])
+    save_jobs(database, [replace(posting, raw_text=f"{posting.raw_text}\n{requirement}")])
+    _mock_local_model(monkeypatch, lambda _: _score(posting.raw_text))
+
+    assert main(_args(database, sample_data)) == 0
+    with connect_db(database, read_only=True) as connection:
+        assert connection.execute("SELECT fit, years_required FROM job_scores").fetchone() == (fit, years)
 
 
 @pytest.mark.parametrize("url", [

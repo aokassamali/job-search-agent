@@ -67,6 +67,54 @@ def test_deny_list_is_track_specific(stored_job, policy):
 
 
 @pytest.mark.parametrize(
+    ("title", "location", "description", "reason", "tracks"),
+    [
+        (
+            "Applied AI Architect", "San Francisco, CA",
+            "About the role\nResponsibilities\nAdvise on MCP server design.\nDesign and run evaluations.",
+            "eligible", ("mle",),
+        ),
+        (
+            "Growth Insights Specialist", "Remote, United States",
+            "Analyze customer behavior through cohort analysis.\nDefine event instrumentation.",
+            "eligible", ("da",),
+        ),
+        (
+            "Quantitative Researcher", "Fremont, CA",
+            "Develop statistical models and estimate treatment effects.",
+            "eligible", ("ds",),
+        ),
+        (
+            "Research Architect Intern", "Fremont, CA",
+            "Build and evaluate language models.\nDesign model evaluation pipelines.",
+            "title_denied", (),
+        ),
+        (
+            "Applied AI Architect", "New York, NY",
+            "Build model serving systems.\nDesign model evaluation pipelines.",
+            "outside_location", ("mle",),
+        ),
+        (
+            "Account Executive", "Fremont, CA",
+            "Our mission is to build language models and improve model evaluation.\n"
+            "Responsibilities\nOwn enterprise sales and forecast revenue.\n"
+            "Benefits\nDevelop model serving skills at training sessions.",
+            "title_mismatch", (),
+        ),
+    ],
+)
+def test_description_fallback_is_based_on_duties(stored_job, policy, title, location, description, reason, tracks):
+    job = replace(
+        stored_job, posting=replace(stored_job.posting, title=title, location=location, raw_text=description),
+    )
+    decision = evaluate_job(job, policy, cutoff=CUTOFF)
+    assert decision.reason == reason
+    assert decision.tracks == tracks
+    if decision.eligible:
+        assert decision.match_source == "description"
+
+
+@pytest.mark.parametrize(
     ("published", "seen", "reason"),
     [
         ("2026-12-02T11:59:59Z", "2026-12-09T00:00:00Z", "too_old"),

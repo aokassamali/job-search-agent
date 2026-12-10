@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import json
 from pathlib import Path
-import re
 from time import monotonic
 from typing import Literal
 
@@ -12,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from jobagent.db import save_job_score
+from jobagent.pipeline.descriptions import evidence_sentences, experience_minimum, role_description
 from jobagent.pipeline.filters import EligibilityDecision, TrackRule, filter_database, load_filter_policy
 from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
 
@@ -22,6 +22,7 @@ class TriageScore(BaseModel):
     track: Literal["da", "ds", "mle", "other"]
     years_required: float | None = Field(ge=0, le=80, allow_inf_nan=False)
     work_mode: Literal["remote", "hybrid", "onsite"] | None
+    qualification_fit: Literal["transferable", "gap", "direct"]
     fit: int = Field(ge=1, le=5)
     reason: str = Field(min_length=1, max_length=240)
     evidence: list[str] = Field(min_length=1, max_length=3)
@@ -43,7 +44,14 @@ class TriageRun:
     failed: tuple[tuple[int, str], ...]
 
 
-def load_profile(path: Path) -> dict[str, str]:
+@dataclass(frozen=True)
+class CandidateProfile:
+    facts: dict[str, str]
+    goals: tuple[str, ...]
+    experience_years_upper_bound: float | None
+
+
+def load_profile(path: Path) -> CandidateProfile:
     data = json.loads(path.read_text(encoding="utf-8"))
     bullets = data.get("bullets") if isinstance(data, dict) else None
     if not isinstance(bullets, list) or not bullets:
@@ -58,7 +66,13 @@ def load_profile(path: Path) -> dict[str, str]:
         if identifier in profile or not isinstance(text, str) or not text.strip():
             raise ValueError("Resume bullets must have unique ids and nonempty text.")
         profile[identifier] = " ".join(text.split())[:220]
-    return profile
+    goals = data.get("goals", [])
+    if not isinstance(goals, list) or any(not isinstance(goal, str) or not goal.strip() for goal in goals):
+        raise ValueError("Resume profile goals must be a list of nonempty strings.")
+    years = data.get("experience_years_upper_bound")
+    if years is not None and (type(years) not in (int, float) or not 0 <= years <= 80):
+        raise ValueError("Resume profile experience_years_upper_bound must be a number from 0 to 80.")
+    return CandidateProfile(profile, tuple(" ".join(goal.split())[:240] for goal in goals[:5]), years)
 
 
 def triage_database(
@@ -96,15 +110,16 @@ def triage_database(
             }
             with trace_path.open("a", encoding="utf-8") as trace:
                 for future in as_completed(work):
-                    job_id = work[future].job.id
+                    job = work[future].job
                     score, attempts = future.result()
                     for attempt in attempts:
                         trace.write(json.dumps(attempt, ensure_ascii=False) + "\n")
                     trace.flush()
                     if score is None:
-                        failed.append((job_id, attempts[-1]["error"]))
+                        failed.append((job.id, attempts[-1]["error"]))
                     else:
-                        scored += save_job_score(db_path, job_id, model.model, score.model_dump())
+                        grounded = _grounded_score(score, profile, job.posting.raw_text)
+                        scored += save_job_score(db_path, job.id, model.model, grounded)
     return TriageRun(len(candidates), scored, tuple(sorted(failed)))
 
 
@@ -133,11 +148,11 @@ def _read_rubric(track: TrackRule, data_dir: Path) -> str:
 def _score_job(
     model: LocalModel,
     decision: EligibilityDecision,
-    profile: dict[str, str],
+    profile: CandidateProfile,
     rubrics: dict[str, str],
 ) -> tuple[TriageScore | None, list[dict]]:
     posting = decision.job.posting
-    raw = posting.raw_text.encode("utf-8")[:5500].decode("utf-8", errors="ignore")
+    raw = role_description(posting.raw_text)
     excerpt = f"{posting.title}\n{posting.location or ''}\n{raw}"
     allowed = ", ".join(decision.tracks)
     rubrics_text = "\n".join(f"{track}: {rubrics[track]}" for track in decision.tracks)
@@ -145,17 +160,24 @@ def _score_job(
         f"Choose from these tracks: {allowed}. da means data analysis, ds means applied data science, "
         "and mle means ML engineering or research. Choose the track based on the job duties, "
         "even if the candidate is missing qualifications. Use other only if the job itself is outside "
-        "the allowed tracks, with fit at most 3. Score candidate fit from 1 to 5 using the resume "
-        "and rubrics. 1 is a clear mismatch, 3 is plausible with important gaps, "
-        "4 is a strong match, and 5 is an exceptional match. Use null when years or work mode is unstated. "
-        "In evidence, copy 1 to 3 short phrases verbatim from the posting below. "
+        "the allowed tracks, with fit at most 3. Score fit using the actual responsibilities, "
+        "career goals, resume facts, and rubrics. Treat goals as preferences. Use only resume facts "
+        "to verify qualifications. For qualification_fit use direct only when resume facts demonstrate "
+        "the core requirements and scope of the role. Use transferable for adjacent experience or "
+        "unverified requirements, and gap for a clear blocker. 1 is a clear mismatch, "
+        "3 is plausible with important gaps, 4 is a strong match, and 5 is an exceptional match with "
+        "multiple direct links between key duties and resume facts. Consider required years, seniority, "
+        "deployment scale, and the focus of the work explicitly. Use null when years or work mode is unstated. "
+        "In evidence, copy 1 to 3 distinct verbatim phrases about the work or qualifications. "
         "In profile_evidence, copy relevant resume IDs. Use at least one ID for fit 4 or 5. "
         "Give a short one-line reason and put meaningful gaps in flags.\n"
         f"Rubrics\n{rubrics_text}\n"
-        f"Resume facts by ID\n{json.dumps(profile, ensure_ascii=False)}\n"
+        f"Career goals\n{json.dumps(profile.goals, ensure_ascii=False)}\n"
+        f"Resume facts by ID\n{json.dumps(profile.facts, ensure_ascii=False)}\n"
         f"Job posting\n{excerpt}"
     )
-    schema = _job_schema(decision.tracks, profile, _quote_choices(excerpt))
+    quotes = _quote_choices(raw) or [posting.title]
+    schema = _job_schema(decision.tracks, profile.facts, quotes)
     attempts = []
     for attempt in range(1, 3):
         request = prompt if attempt == 1 else (
@@ -168,7 +190,7 @@ def _score_job(
         try:
             output = model.complete(request, schema)
             parsed = TriageScore.model_validate_json(output)
-            _check_score(parsed, excerpt, decision.tracks, profile)
+            _check_score(parsed, quotes, decision.tracks, profile.facts)
             score = parsed
         except ValidationError:
             error = "Completion did not match the triage schema."
@@ -188,10 +210,9 @@ def _score_job(
     return None, attempts
 
 
-def _quote_choices(excerpt: str) -> list[str]:
+def _quote_choices(description: str) -> list[str]:
     choices = {}
-    for part in re.split(r"\n|(?<=[.!?])\s+", excerpt):
-        quote = part.strip()
+    for quote in evidence_sentences(description):
         if len(quote) > 140:
             quote = quote[:140].rsplit(" ", 1)[0]
         if len(quote) >= 8:
@@ -225,14 +246,39 @@ def _job_schema(tracks: tuple[str, ...], profile: dict[str, str], quotes: list[s
     }
 
 
-def _check_score(score: TriageScore, excerpt: str, tracks: tuple[str, ...], profile: dict[str, str]) -> None:
+def _check_score(score: TriageScore, quotes: list[str], tracks: tuple[str, ...], profile: dict[str, str]) -> None:
     if score.track not in (*tracks, "other") or (score.track == "other" and score.fit >= 4):
         raise ValueError("Completion selected an invalid track or fit.")
     if not score.reason.strip() or len(score.reason.splitlines()) != 1:
         raise ValueError("The fit reason must be one nonempty line.")
-    if any(len(quote.strip()) < 8 or quote not in excerpt for quote in score.evidence):
-        raise ValueError("A quote was missing from the supplied posting.")
+    if any(len(quote.strip()) < 8 or quote not in quotes for quote in score.evidence):
+        raise ValueError("A quote was missing from the supplied role evidence.")
     if any(identifier not in profile for identifier in score.profile_evidence):
         raise ValueError("A cited resume ID was missing from the supplied profile.")
     if score.fit >= 4 and not score.profile_evidence:
         raise ValueError("A strong fit must cite at least one resume fact.")
+
+
+def _grounded_score(score: TriageScore, profile: CandidateProfile, description: str) -> dict:
+    stored = score.model_dump()
+    evidence = list(dict.fromkeys(score.evidence))
+    facts = [profile.facts[identifier] for identifier in dict.fromkeys(score.profile_evidence)]
+    cap = {"gap": 2, "transferable": 3, "direct": 5}[score.qualification_fit]
+    if min(len(evidence), len(facts)) < 2 or score.flags:
+        cap = min(cap, 4)
+    label = {
+        "direct": "Direct experience",
+        "transferable": "Transferable experience",
+        "gap": "Key qualification gap",
+    }[score.qualification_fit]
+    stored["fit"] = min(score.fit, cap)
+    stored["evidence"] = evidence
+    stored["reason"] = f"{label}. {facts[0]}" if facts else f"{label}. Review the stated qualifications."
+    minimum = experience_minimum(role_description(description))
+    if minimum is not None:
+        stored["years_required"] = minimum
+        years = profile.experience_years_upper_bound
+        if years is not None and minimum > years:
+            stored["fit"] = min(stored["fit"], 3)
+            stored["reason"] = f"The posting requests at least {minimum} years of experience. The profile documents less."
+    return stored

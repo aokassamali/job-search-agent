@@ -17,16 +17,19 @@
   "tracks": {
     "da": {
       "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"operations analyst\"",
+      "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/da.md"
     },
     "ds": {
       "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\"",
+      "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/ds.md"
     },
     "mle": {
       "title_query": "\"machine learning engineer\" OR \"ml engineer\" OR \"ai/ml engineer\" OR \"ai / ml engineer\" OR \"ai engineer\" OR \"applied ai engineer\" OR \"senior ai engineer\" OR \"generative ai engineer\" OR \"agentic ai engineer\" OR \"research engineer\" OR \"ai research engineer\" OR \"senior machine learning engineer\" OR \"machine learning scientist\" OR \"machine learning researcher\" OR \"llm model developer\" OR \"large language model architect\" OR \"research scientist\" OR \"ai research scientist\" OR \"member of technical staff\" OR (\"software engineer\" AND (\"machine learning\" OR \"AI\" OR \"Deep Learning\" OR \"AI/ML\"))",
+      "description_terms": ["language models", "model evaluation", "model training", "fine tuning", "post-training", "retrieval-augmented generation", "inference pipelines", "agentic workflows", "evaluation harnesses", "design and run evaluations", "MCP servers", "MCP server", "model serving", "LLM applications", "machine learning models", "LLM agents"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/mle.md"
     }

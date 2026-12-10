@@ -7,6 +7,7 @@ from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 from jobagent.db import StoredJob, read_stored_jobs
+from jobagent.pipeline.descriptions import matches_duties, normalized_duties
 from jobagent.pipeline.locations import LocationStatus, classify_location
 from jobagent.pipeline.titles import TitleMatcher, compile_query, contains_denied_term, words
 
@@ -27,6 +28,7 @@ class TrackRule:
     matches: TitleMatcher
     denied_terms: tuple[str, ...]
     rubric: str
+    description_terms: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,7 @@ class EligibilityDecision:
     reason: str
     tracks: tuple[str, ...] = ()
     location_status: LocationStatus | None = None
+    match_source: Literal["title", "description"] | None = None
 
     @property
     def eligible(self) -> bool:
@@ -84,7 +87,10 @@ def load_filter_policy(path: Path) -> FilterPolicy:
         rubric = track.get("rubric", f"rubrics/{name}.md")
         if not isinstance(rubric, str) or not rubric or Path(rubric).is_absolute() or ".." in Path(rubric).parts:
             raise ValueError(f"Track {name} rubric must be a relative path.")
-        rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms)), rubric))
+        terms = track.get("description_terms", [])
+        if not isinstance(terms, list) or any(not isinstance(term, str) or not words(term) for term in terms):
+            raise ValueError(f"Track {name} description_terms must be a list of nonempty strings")
+        rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms)), rubric, tuple(dict.fromkeys(map(words, terms)))))
     return FilterPolicy(age, tuple(rules), radius)
 
 
@@ -99,12 +105,17 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
     if job.already_seen:
         return EligibilityDecision(job, ats, effort, "already_seen")
 
-    date = _timestamp(posting.posted_at) or _timestamp(job.first_seen_at)
+    date = posting_timestamp(posting.posted_at, job.first_seen_at)
     if date is not None and date < cutoff:
         return EligibilityDecision(job, ats, effort, "too_old")
 
     title = f" {words(posting.title)} "
     matched = [track for track in policy.tracks if track.matches(title)]
+    match_source = "title"
+    if not matched:
+        duties = normalized_duties(posting.raw_text)
+        matched = [track for track in policy.tracks if matches_duties(duties, track.description_terms)]
+        match_source = "description"
     if not matched:
         return EligibilityDecision(job, ats, effort, "title_mismatch")
     tracks = tuple(track.name for track in matched if not contains_denied_term(title, track.denied_terms))
@@ -118,7 +129,7 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
         "within_radius": "eligible",
         "us_remote": "eligible",
     }[location_status]
-    return EligibilityDecision(job, ats, effort, reason, tracks, location_status)
+    return EligibilityDecision(job, ats, effort, reason, tracks, location_status, match_source)
 
 
 def application_effort(url: str, known_ats: str | None = None) -> tuple[str, Effort]:
@@ -141,6 +152,10 @@ def application_effort(url: str, known_ats: str | None = None) -> tuple[str, Eff
     if known_ats == "workday":
         return "workday", "high"
     return "unknown", "unknown"
+
+
+def posting_timestamp(posted_at: str | None, first_seen_at: str) -> datetime | None:
+    return _timestamp(posted_at) or _timestamp(first_seen_at)
 
 
 def _timestamp(value: str | None) -> datetime | None:

@@ -118,7 +118,7 @@ def initialize_db(path: Path) -> None:
 def database_counts(path: Path) -> dict[str, int]:
     with connect_db(path, read_only=True) as connection:
         connection.execute("BEGIN")
-        _check_schema(connection)
+        check_schema(connection)
         return {
             table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             for table in _TABLES
@@ -150,7 +150,7 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
 def read_stored_jobs(path: Path) -> Iterator[StoredJob]:
     with connect_db(path, read_only=True) as connection:
         connection.execute("BEGIN")
-        _check_schema(connection)
+        check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
             """
@@ -188,7 +188,7 @@ def save_job_score(path: Path, job_id: int, model: str, score: dict) -> bool:
         return cursor.rowcount == 1
 
 
-def _check_schema(connection: sqlite3.Connection) -> None:
+def check_schema(connection: sqlite3.Connection) -> None:
     version = _schema_version(connection)
     if version != SCHEMA_VERSION:
         raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
