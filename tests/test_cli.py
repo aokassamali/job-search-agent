@@ -9,7 +9,7 @@ def test_help_lists_the_planned_pipeline(capsys):
 
     assert exit_info.value.code == 0
     output = capsys.readouterr().out
-    for command in ("init", "status", "fetch", "triage", "select", "post", "run", "eval"):
+    for command in ("init", "status", "fetch", "filter", "triage", "select", "post", "run", "eval"):
         assert command in output.split()
 
 

@@ -15,7 +15,7 @@ class Job:
     title: str
     location: str | None
     url: str
-    ats: str
+    ats: str | None
     posted_at: str | None
     raw_text: str
     dedupe_key: str

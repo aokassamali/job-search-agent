@@ -13,6 +13,7 @@ def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
                 url=text(job.get("absolute_url")),
                 description=html_to_text(text(job.get("content"))),
                 locations=(text(location.get("name")),) if isinstance(location, dict) else (),
+                published_at=text(job.get("first_published")),
             )
         )
     return postings

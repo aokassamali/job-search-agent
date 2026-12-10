@@ -1,0 +1,138 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+import json
+from pathlib import Path
+from typing import Literal
+from urllib.parse import parse_qs, urlsplit
+
+from jobagent.db import StoredJob, read_stored_jobs
+from jobagent.pipeline.locations import LocationStatus, classify_location
+from jobagent.pipeline.titles import TitleMatcher, compile_query, contains_denied_term, words
+
+
+Effort = Literal["low", "high", "unknown"]
+_LOW_EFFORT = frozenset({"greenhouse", "lever", "ashby"})
+_ATS_DOMAINS = {
+    "greenhouse": ("greenhouse.io",),
+    "lever": ("lever.co",),
+    "ashby": ("ashbyhq.com",),
+    "workday": ("myworkdayjobs.com", "myworkdaysite.com"),
+}
+
+
+@dataclass(frozen=True)
+class TrackRule:
+    name: str
+    matches: TitleMatcher
+    denied_terms: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FilterPolicy:
+    max_age_days: int
+    tracks: tuple[TrackRule, ...]
+
+
+@dataclass(frozen=True)
+class EligibilityDecision:
+    job: StoredJob
+    ats: str
+    effort: Effort
+    reason: str
+    tracks: tuple[str, ...] = ()
+    location_status: LocationStatus | None = None
+
+    @property
+    def eligible(self) -> bool:
+        return self.reason == "eligible"
+
+
+def load_filter_policy(path: Path) -> FilterPolicy:
+    config = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict) or not isinstance(config.get("selection"), dict):
+        raise ValueError(f"{path} must define selection and tracks")
+    age = config["selection"].get("posting_max_age_days")
+    if type(age) is not int or age < 1:
+        raise ValueError("selection.posting_max_age_days must be a positive integer")
+    tracks = config.get("tracks")
+    if not isinstance(tracks, dict) or set(tracks) != {"da", "ds", "mle"}:
+        raise ValueError("tracks must define da, ds, and mle")
+
+    rules = []
+    for name, track in tracks.items():
+        if not isinstance(track, dict):
+            raise ValueError(f"Track {name} must define a title query and deny list")
+        query = track.get("title_query")
+        denied_terms = track.get("deny_title_terms", [])
+        if not isinstance(query, str):
+            raise ValueError(f"Track {name} must define a title_query string")
+        if not isinstance(denied_terms, list) or any(
+            not isinstance(term, str) or not words(term) for term in denied_terms
+        ):
+            raise ValueError(f"Track {name} deny_title_terms must be a list of nonempty strings")
+        try:
+            matcher = compile_query(query)
+        except ValueError as error:
+            raise ValueError(f"Track {name} title_query is invalid. {error}") from error
+        rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms))))
+    return FilterPolicy(age, tuple(rules))
+
+
+def filter_database(path: Path, policy: FilterPolicy, *, now: datetime | None = None) -> list[EligibilityDecision]:
+    cutoff = (now if now is not None else datetime.now(UTC)) - timedelta(days=policy.max_age_days)
+    return [evaluate_job(job, policy, cutoff=cutoff) for job in read_stored_jobs(path)]
+
+
+def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> EligibilityDecision:
+    posting = job.posting
+    ats, effort = application_effort(posting.url, posting.ats or posting.source)
+    if job.already_seen:
+        return EligibilityDecision(job, ats, effort, "already_seen")
+
+    date = _timestamp(posting.posted_at) or _timestamp(job.first_seen_at)
+    if date is not None and date < cutoff:
+        return EligibilityDecision(job, ats, effort, "too_old")
+
+    title = f" {words(posting.title)} "
+    matched = [track for track in policy.tracks if track.matches(title)]
+    if not matched:
+        return EligibilityDecision(job, ats, effort, "title_mismatch")
+    tracks = tuple(track.name for track in matched if not contains_denied_term(title, track.denied_terms))
+    if not tracks:
+        return EligibilityDecision(job, ats, effort, "title_denied")
+
+    location_status = classify_location(posting.location, posting.raw_text)
+    reason = "outside_location" if location_status == "outside" else "eligible"
+    return EligibilityDecision(job, ats, effort, reason, tracks, location_status)
+
+
+def application_effort(url: str, known_ats: str | None = None) -> tuple[str, Effort]:
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+        params = parse_qs(parts.query)
+    except ValueError:
+        host = ""
+        params = {}
+    for ats, domains in _ATS_DOMAINS.items():
+        if any(host == domain or host.endswith(f".{domain}") for domain in domains):
+            return ats, "high" if ats == "workday" else "low"
+    if params.get("gh_jid"):
+        return "greenhouse", "low"
+    if params.get("ashby_jid"):
+        return "ashby", "low"
+    if known_ats in _LOW_EFFORT:
+        return known_ats, "low"
+    if known_ats == "workday":
+        return "workday", "high"
+    return "unknown", "unknown"
+
+
+def _timestamp(value: str | None) -> datetime | None:
+    if value:
+        try:
+            date = datetime.fromisoformat(value)
+            return date if date.tzinfo is not None else None
+        except ValueError:
+            pass
+    return None

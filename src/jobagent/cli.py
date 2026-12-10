@@ -1,4 +1,6 @@
 import argparse
+from collections import Counter
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -7,6 +9,7 @@ import httpx
 
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, database_counts, initialize_db
 from jobagent.pipeline.fetch import ingest_boards
+from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.sources.boards import load_boards
 from jobagent.sources.common import PublicBoardClient
 
@@ -40,6 +43,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Company board config (default: companies.yaml in the data directory, then starter boards)",
     )
+    filter_parser = commands.add_parser("filter", help="Check eligibility and label application effort")
+    filter_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Filter configuration")
+    filter_parser.add_argument("--json", action="store_true", help="Include each posting's filter decision as JSON")
     for command, (milestone, description) in _PLANNED_COMMANDS.items():
         planned_help = f"{description} (planned for milestone {milestone})"
         commands.add_parser(command, help=planned_help, description=planned_help)
@@ -62,6 +68,10 @@ def main(argv: list[str] | None = None) -> int:
         if not db_path.is_file():
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
             return 1
+
+        if args.command == "filter":
+            _filter(db_path, args.config, json_output=args.json)
+            return 0
 
         counts = database_counts(db_path)
         print(f"Database schema v{SCHEMA_VERSION} at {db_path}")
@@ -95,3 +105,41 @@ def _fetch(db_path: Path, board_config: Path | None) -> int:
     failed = sum(result.error is not None for result in results)
     print(f"Total inserted {inserted}, duplicates {duplicates}, failed boards {failed}")
     return int(failed > 0)
+
+
+def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
+    decisions = filter_database(db_path, load_filter_policy(config_path))
+    eligible = [decision for decision in decisions if decision.eligible]
+    rejected = Counter(decision.reason for decision in decisions if not decision.eligible)
+    if json_output:
+        print(json.dumps({
+            "scanned": len(decisions),
+            "eligible": len(eligible),
+            "rejected": rejected,
+            "jobs": [
+                {
+                    "id": decision.job.id,
+                    "company": decision.job.posting.company,
+                    "title": decision.job.posting.title,
+                    "url": decision.job.posting.url,
+                    "reason": decision.reason,
+                    "tracks": decision.tracks,
+                    "location_status": decision.location_status,
+                    "ats": decision.ats,
+                    "effort": decision.effort,
+                }
+                for decision in decisions
+            ],
+        }, ensure_ascii=False))
+        return
+
+    print(f"Checked {len(decisions)} postings, {len(eligible)} eligible for triage.")
+    for reason, count in sorted(rejected.items()):
+        print(f"  {reason.replace('_', ' ')} {count}")
+    for decision in eligible:
+        posting = decision.job.posting
+        tracks = ", ".join(track.upper() for track in decision.tracks)
+        location_status = decision.location_status.replace("_", " ")
+        print(f"  {decision.job.id}  {posting.company} — {posting.title} [{tracks}]")
+        print(f"      {posting.location or 'Location missing'} ({location_status}), {decision.ats}, {decision.effort} effort")
+        print(f"      {posting.url}")

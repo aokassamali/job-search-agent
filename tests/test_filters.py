@@ -1,0 +1,210 @@
+from dataclasses import replace
+from datetime import UTC, datetime
+import json
+
+import pytest
+
+from jobagent.cli import main
+from jobagent.db import StoredJob, connect_db, save_jobs
+from jobagent.pipeline.filters import application_effort, evaluate_job, filter_database, load_filter_policy
+from jobagent.pipeline.locations import classify_location
+from jobagent.pipeline.normalize import Job
+
+
+CUTOFF = datetime(2026, 12, 2, 12, tzinfo=UTC)
+NOW = datetime(2026, 12, 9, 12, tzinfo=UTC)
+
+
+@pytest.fixture
+def policy(sample_data):
+    return load_filter_policy(sample_data.parent / "config.yaml")
+
+
+@pytest.fixture
+def stored_job(postings):
+    return StoredJob(1, Job(**postings[0]), "2026-12-08T10:00:00Z", False)
+
+
+@pytest.mark.parametrize(
+    ("title", "reason", "tracks"),
+    [
+        ("Senior Data Scientist", "eligible", ("ds",)),
+        ("Software Engineer, Deep Learning", "eligible", ("mle",)),
+        ("Software Engineer, Platform", "title_mismatch", ()),
+        ("AI, Software Engineer", "eligible", ("mle",)),
+        ("Applied AI / ML Engineer", "eligible", ("mle",)),
+        ("Member of Technical Staff, Post-Training", "eligible", ("mle",)),
+        ("Principal Member of Technical Staff, Post-Training", "title_denied", ()),
+        ("Research Engineer Intern", "title_denied", ()),
+        ("Data Analyst Internship", "title_denied", ()),
+        ("Internal Product Analyst", "eligible", ("da",)),
+        ("Director, Applied Scientist", "title_denied", ()),
+        ("Staff Research Scientist", "title_denied", ()),
+        ("Machine Learning Scientist", "eligible", ("ds", "mle")),
+        ("HTML Engineer", "title_mismatch", ()),
+    ],
+)
+def test_track_queries_and_deny_terms(stored_job, policy, title, reason, tracks):
+    job = replace(stored_job, posting=replace(stored_job.posting, title=title))
+
+    decision = evaluate_job(job, policy, cutoff=CUTOFF)
+
+    assert decision.reason == reason
+    assert decision.tracks == tracks
+
+
+def test_deny_list_is_track_specific(stored_job, policy):
+    rules = tuple(
+        replace(track, denied_terms=("scientist",)) if track.name == "ds" else track
+        for track in policy.tracks
+    )
+    candidate = replace(stored_job, posting=replace(stored_job.posting, title="Machine Learning Scientist"))
+
+    result = evaluate_job(candidate, replace(policy, tracks=rules), cutoff=CUTOFF)
+
+    assert result.tracks == ("mle",)
+    assert result.eligible
+
+
+@pytest.mark.parametrize(
+    ("published", "seen", "reason"),
+    [
+        ("2026-12-02T11:59:59Z", "2026-12-09T00:00:00Z", "too_old"),
+        ("2026-12-02T04:00:00-08:00", "2026-12-09T00:00:00Z", "eligible"),
+        (None, "2026-12-02T11:59:59Z", "too_old"),
+        (None, "2026-12-02T12:00:00Z", "eligible"),
+        ("unavailable", "2026-12-09T00:00:00Z", "eligible"),
+    ],
+)
+def test_max_age_prefers_publication_then_discovery(stored_job, policy, published, seen, reason):
+    job = replace(stored_job, posting=replace(stored_job.posting, posted_at=published), first_seen_at=seen)
+
+    assert evaluate_job(job, policy, cutoff=CUTOFF).reason == reason
+
+
+@pytest.mark.parametrize(
+    ("location", "description", "expected"),
+    [
+        ("London, UK | New York City, NY | San Francisco, CA", "", "bay_area"),
+        ("New York, NY, San José, California", "", "bay_area"),
+        ("SF Bay Area (Hybrid)", "", "bay_area"),
+        ("Palo Alto", "", "bay_area"),
+        ("Oakland, United States", "", "bay_area"),
+        ("Dublin, CA", "", "bay_area"),
+        ("Dublin, Ireland", "", "outside"),
+        ("Richmond, VA", "", "outside"),
+        ("Remote U.S.; Remote - Canada", "", "us_remote"),
+        ("Remote-Friendly, United States", "", "us_remote"),
+        ("Remote - Canada", "", "outside"),
+        ("Remote-Friendly (Travel Required) | Canada", "", "outside"),
+        ("Vancouver, WA (Remote)", "", "us_remote"),
+        ("Portland, OR (Remote) | London, UK", "", "us_remote"),
+        ("New York, NY (Hybrid)", "", "outside"),
+        ("United States; Canada", "#LI-REMOTE", "us_remote"),
+        (None, "This position is fully remote within the United States.", "us_remote"),
+        ("London, UK", "We are a remote-first company with offices across the US.", "outside"),
+        ("Toronto", "#LI-REMOTE", "outside"),
+        ("Remote - North America", "", "uncertain"),
+        ("Remote", "", "uncertain"),
+        ("California", "", "uncertain"),
+        (None, "", "uncertain"),
+    ],
+)
+def test_location_options(location, description, expected):
+    assert classify_location(location, description) == expected
+
+
+def test_uncertain_location_keeps_a_candidate_for_triage(stored_job, policy):
+    outside = replace(stored_job, posting=replace(stored_job.posting, location="London, UK"))
+    unclear = replace(stored_job, posting=replace(stored_job.posting, location="Remote"))
+
+    assert evaluate_job(outside, policy, cutoff=CUTOFF).reason == "outside_location"
+    decision = evaluate_job(unclear, policy, cutoff=CUTOFF)
+    assert decision.eligible
+    assert decision.location_status == "uncertain"
+
+
+@pytest.mark.parametrize(
+    ("url", "fallback", "expected"),
+    [
+        ("https://job-boards.eu.greenhouse.io/example/jobs/1", None, ("greenhouse", "low")),
+        ("https://jobs.eu.lever.co/example/1/apply", None, ("lever", "low")),
+        ("https://jobs.ashbyhq.com/example/1/application", None, ("ashby", "low")),
+        ("https://example.com/career?gh_jid=1", None, ("greenhouse", "low")),
+        ("https://example.com/career?ashby_jid=1", None, ("ashby", "low")),
+        ("https://example.com/career/1", "greenhouse", ("greenhouse", "low")),
+        ("https://example.wd5.myworkdayjobs.com/roles/1", "lever", ("workday", "high")),
+        ("https://wd5.myworkdaysite.com/recruiting/example/1", None, ("workday", "high")),
+        ("https://jobs.lever.co.example.com/1", None, ("unknown", "unknown")),
+        ("https://example.com/workday/1", None, ("unknown", "unknown")),
+    ],
+)
+def test_ats_effort_uses_url_and_source(url, fallback, expected):
+    assert application_effort(url, fallback) == expected
+
+
+def test_existing_scores_picks_and_feedback_exclude_jobs_from_triage(database, postings, policy):
+    assert save_jobs(database, [Job(**posting) for posting in postings]) == 5
+    with connect_db(database) as connection:
+        connection.execute("UPDATE jobs SET first_seen_at = '2026-12-08T00:00:00Z'")
+        connection.execute(
+            """
+            INSERT INTO job_scores (job_id, model, track, fit, reason, evidence)
+            VALUES (1, 'fixture-model', 'da', 4, 'Product experiments', '[]')
+            """,
+        )
+        connection.execute("INSERT INTO picks VALUES (2, '2026-12-08', 'da', 1, '100')")
+        connection.execute("INSERT INTO feedback (job_id, action) VALUES (3, 'skip')")
+
+    decisions = filter_database(database, policy, now=NOW)
+
+    assert [decision.reason for decision in decisions[:3]] == ["already_seen"] * 3
+    assert decisions[4].eligible
+
+
+def test_repeat_fetch_fills_legacy_publication_date_without_adding_a_job(database, postings, policy):
+    job = Job(**postings[0])
+    assert save_jobs(database, [job]) == 1
+    with connect_db(database) as connection:
+        connection.execute("UPDATE jobs SET first_seen_at = '2026-12-08T00:00:00Z'")
+    original = filter_database(database, policy, now=NOW)[0]
+    assert original.eligible
+
+    assert save_jobs(database, [replace(job, posted_at="2026-10-01T00:00:00Z")]) == 0
+    updated, = filter_database(database, policy, now=NOW)
+    assert updated.job.id == original.job.id
+    assert updated.job.first_seen_at == original.job.first_seen_at
+    assert updated.reason == "too_old"
+
+
+def test_filter_cli_reports_multiple_reasons_and_leaves_database_unchanged(
+    database, postings, sample_data, capsys,
+):
+    example = Job(**postings[0])
+    out_of_area = replace(example, location="London, UK", url="https://example.com/jobs/2", dedupe_key="2")
+    unrelated = replace(example, title="Account Executive", url="https://example.com/jobs/3", dedupe_key="3")
+    assert save_jobs(database, [example, out_of_area, unrelated]) == 3
+    original_bytes = database.read_bytes()
+
+    args = ["--data-dir", str(database.parent), "filter", "--config", str(sample_data.parent / "config.yaml")]
+    assert main([*args, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["scanned"] == 3
+    assert report["eligible"] == 1
+    assert report["jobs"][0]["effort"] == "low"
+    assert report["rejected"] == {"outside_location": 1, "title_mismatch": 1}
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    assert "1 eligible for triage" in output
+    assert "Product Analyst [DA]" in output
+    assert database.read_bytes() == original_bytes
+
+
+def test_invalid_title_query_names_the_track(tmp_path, sample_data):
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["tracks"]["da"]["title_query"] = '"data analyst" AND ("product analyst"'
+    path = tmp_path / "config.yaml"
+    path.write_text(json.dumps(config))
+
+    with pytest.raises(ValueError, match="Track da title_query is invalid"):
+        load_filter_policy(path)

@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import sqlite3
 
@@ -83,6 +83,14 @@ class DatabaseSchemaError(RuntimeError):
     """The database schema is incompatible with this version of the agent."""
 
 
+@dataclass(frozen=True)
+class StoredJob:
+    id: int
+    posting: Job
+    first_seen_at: str
+    already_seen: bool
+
+
 @contextmanager
 def connect_db(path: Path, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
     target = f"{path.resolve().as_uri()}?mode=ro" if read_only else str(path)
@@ -109,9 +117,7 @@ def initialize_db(path: Path) -> None:
 def database_counts(path: Path) -> dict[str, int]:
     with connect_db(path, read_only=True) as connection:
         connection.execute("BEGIN")
-        version = _schema_version(connection)
-        if version != SCHEMA_VERSION:
-            raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
+        _check_schema(connection)
         return {
             table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             for table in _TABLES
@@ -122,7 +128,7 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
     if not jobs:
         return 0
     with connect_db(path) as connection:
-        result = connection.executemany(
+        inserted = connection.executemany(
             """
             INSERT INTO jobs (
                 source, company, title, location, url, ats, posted_at, raw_text, dedupe_key
@@ -133,7 +139,40 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
             """,
             (asdict(job) for job in jobs),
         )
-        return result.rowcount
+        connection.executemany(
+            "UPDATE jobs SET posted_at = ? WHERE url = ? AND posted_at IS NULL",
+            ((job.posted_at, job.url) for job in jobs if job.posted_at is not None),
+        )
+        return inserted.rowcount
+
+
+def read_stored_jobs(path: Path) -> Iterator[StoredJob]:
+    with connect_db(path, read_only=True) as connection:
+        connection.execute("BEGIN")
+        _check_schema(connection)
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            """
+            SELECT jobs.*,
+                   EXISTS(SELECT 1 FROM job_scores WHERE job_id = jobs.id)
+                   OR EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id)
+                   OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
+            FROM jobs
+            ORDER BY jobs.id
+            """,
+        )
+        for row in rows:
+            fields = dict(row)
+            job_id = fields.pop("id")
+            first_seen_at = fields.pop("first_seen_at")
+            already_seen = bool(fields.pop("already_seen"))
+            yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen)
+
+
+def _check_schema(connection: sqlite3.Connection) -> None:
+    version = _schema_version(connection)
+    if version != SCHEMA_VERSION:
+        raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
 
 
 def _schema_version(connection: sqlite3.Connection) -> int:
