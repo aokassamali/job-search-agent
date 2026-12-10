@@ -23,12 +23,11 @@ from jobagent.pipeline.descriptions import (
     qualification_inputs,
     role_description,
 )
-from jobagent.pipeline.filters import EligibilityDecision, TrackRule, filter_database, load_filter_policy
+from jobagent.pipeline.filters import (
+    DEFAULT_EXPERIENCE_CEILING, EligibilityDecision, TrackRule, filter_database, load_filter_policy,
+)
 from jobagent.pipeline.selection import posting_recency, selection_pool, selection_rules
 from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
-
-
-DEFAULT_EXPERIENCE_CEILING = 5
 
 
 class WorkAssessment(BaseModel):
@@ -162,12 +161,12 @@ def triage_database(
     stop_when_full = not (all_eligible or rescore)
     if stop_when_full:
         with connect_db(db_path, read_only=True) as conn:
-            ranks, cached, _ = selection_pool(conn, policy, rules, now)
+            ranks, cached, _, _ = selection_pool(conn, policy, rules, now)
         seats = len(ranks)
         known = sorted((posting_recency(row["posted_at"], row["first_seen_at"]) for row in cached), reverse=True)[:seats]
     if not queue or not seats:
         return TriageRun(0, 0, (), shortlist_full=stop_when_full and len(known) >= seats)
-    settings = _load_settings(config_path)
+    settings = _load_settings(config_path, policy.maximum_required_years)
     attempted = 0
 
     def next_batch():
@@ -229,7 +228,7 @@ def triage_database(
     return TriageRun(attempted, scored, tuple(sorted(failed)), calls, invalid, stop_when_full and len(known) >= seats)
 
 
-def _load_settings(config_path: Path) -> TriageSettings:
+def _load_settings(config_path: Path, maximum_required_years: float) -> TriageSettings:
     config = json.loads(config_path.read_text(encoding="utf-8"))
     providers = config.get("providers")
     triage = providers.get("triage") if isinstance(providers, dict) else None
@@ -242,10 +241,7 @@ def _load_settings(config_path: Path) -> TriageSettings:
         raise ValueError("Configure a local base_url and, optionally, a model name.")
     if type(slots) is not int or not 1 <= slots <= 4:
         raise ValueError("Set providers.triage.parallel_slots to an integer from 1 to 4.")
-    maximum = config["selection"].get("maximum_required_experience_years", DEFAULT_EXPERIENCE_CEILING)
-    if type(maximum) not in (int, float) or not 0 <= maximum <= 80:
-        raise ValueError("selection.maximum_required_experience_years must be a number from 0 to 80.")
-    return TriageSettings(local_base_url(base_url), model, slots, maximum)
+    return TriageSettings(local_base_url(base_url), model, slots, maximum_required_years)
 
 
 def _read_rubric(track: TrackRule, data_dir: Path) -> str:
@@ -305,7 +301,7 @@ def _score_job(
 
     required, duties = qualification_inputs(role)
     degree = doctorate_requirement(required)
-    experience = experience_requirement(role)
+    experience = experience_requirement(posting.raw_text)
     minimum = experience[0] if experience else None
     stored = {
         "track": work.track, "work_alignment": work.work_alignment, "work_mode": work.work_mode,
@@ -390,7 +386,7 @@ def _score_job(
         gap = minimum - years
         cap = max(4, 8 - ceil(gap))
         grounded["fit"] = min(grounded["fit"], cap)
-        grounded["reason"] = f"The role requires at least {minimum} years of experience. Your search uses an upper bound of {years:g} years."
+        grounded["reason"] = f"The role requires at least {minimum:g} years of experience. Your search uses an upper bound of {years:g} years."
         grounded["evidence"] = list(dict.fromkeys([experience[1], *grounded["evidence"]]))[:3]
         grounded["flags"].append("required_years_above_ceiling")
     return {**stored, **grounded}, attempts

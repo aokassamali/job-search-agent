@@ -8,7 +8,7 @@ import pytest
 from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.selection import select_daily
+from jobagent.pipeline.selection import read_daily_picks, select_daily
 
 
 NOW = datetime(2026, 12, 10, 3, tzinfo=UTC)
@@ -154,6 +154,26 @@ def test_select_uses_latest_score_instead_of_old_fit(database, sample_data, add_
     _score(database, downgraded, "second-model", "da", 6, NOW)
     result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
     assert result.picks == ()
+
+
+def test_experience_limit_rechecks_cached_scores_and_unsent_picks(database, sample_data, add_score):
+    config = sample_data.parent / "config.yaml"
+    sent = add_score("Data Analyst Sent")
+    pending = add_score("Data Analyst Reserved")
+    assert len(select_daily(database, config, set(), now=NOW).picks) == 2
+    cached = add_score("Data Analyst Cached", fit=10)
+    unknown = add_score("Data Analyst No Minimum")
+    five = add_score("Data Analyst Five Years")
+    with connect_db(database) as db:
+        db.execute("UPDATE picks SET discord_message_id='12345' WHERE job_id=?", (sent,))
+        db.execute("UPDATE jobs SET raw_text='Qualifications\n7+ years of experience.' WHERE id IN (?,?)", (sent, pending))
+        db.execute("UPDATE job_scores SET years_required=8 WHERE job_id=?", (cached,))
+        db.execute("UPDATE jobs SET raw_text='Requirements\n5+ years of experience.' WHERE id=?", (five,))
+    waiting, receipts = read_daily_picks(database, config, now=NOW)
+    assert [p.job_id for p in waiting.picks] == [sent] and receipts == {sent: "12345"}
+    selected = select_daily(database, config, set(), now=NOW)
+    assert [p.job_id for p in selected.picks] == [sent, unknown, five]
+    assert read_daily_picks(database, config, now=NOW) == (selected, receipts)
 
 
 @pytest.mark.parametrize("version", [2, 3, 4])

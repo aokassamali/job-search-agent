@@ -1,6 +1,6 @@
 """Public HiringCafe job discovery over its JSON Streamable HTTP MCP endpoint."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from itertools import zip_longest
@@ -36,16 +36,21 @@ class Search:
     age: int
     radius: float
     limit: int
+    maximum_required_years: float | None = None
 
     @property
     def name(self) -> str:
         scope = "US remote" if self.remote else f"Fremont {self.radius:g} mi"
-        return f"HiringCafe {self.track.upper()} · {self.phrase} · {scope}"
+        experience = "" if self.maximum_required_years is None else f" · up to {self.maximum_required_years:g} years"
+        return f"HiringCafe {self.track.upper()} · {self.phrase} · {scope}{experience}"
 
     def arguments(self) -> dict:
         scope = ({"location": "United States", "workplace_types": ["Remote"]} if self.remote
                  else {"location": "Fremont, CA", "radius_miles": self.radius})
-        return {"search": self.phrase, **scope, "posted_within_days": self.age, "limit": self.limit}
+        args = {"search": self.phrase, **scope, "posted_within_days": self.age, "limit": self.limit}
+        if self.maximum_required_years is not None:
+            args["max_years_experience"] = self.maximum_required_years
+        return args
 
     @property
     def cache_key(self) -> str:
@@ -93,8 +98,22 @@ def searches_for(path: Path, day: date | None = None) -> list[Search]:
                 continue
             seen.add(phrase)
             for remote in (True, False):
-                planned.append(Search(day, track, phrase, remote, policy.max_age_days, policy.radius_miles, limit))
-    return planned
+                planned.append(Search(day, track, phrase, remote, policy.max_age_days, policy.radius_miles,
+                                      limit, policy.maximum_required_years))
+
+    # Keep room for the handshake and full descriptions. Give three quarters of the
+    # search budget to the experience-filtered queries. The wider queries also find
+    # employers with missing experience data, with each scope visited in turn.
+    search_budget = MAX_REQUESTS_PER_DAY - MAX_DETAILS_PER_DAY - 2
+    broad_budget = search_budget // 4
+
+    def cohort(capacity: int) -> list[Search]:
+        days = (len(planned) + capacity - 1) // capacity
+        return planned[day.toordinal() % days::days] if planned else []
+
+    filtered = cohort(search_budget - broad_budget)
+    broad = [replace(s, maximum_required_years=None) for s in cohort(broad_budget)]
+    return filtered + broad
 
 
 def cafe_feeds(path: Path, day: date | None = None) -> list[HiringCafeFeed]:
@@ -177,7 +196,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.9"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.10"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")
@@ -219,7 +238,7 @@ class HiringCafeClient:
         with connect_db(self.db, read_only=True) as conn:
             previous = dict(conn.execute("""SELECT e.key, MAX(r.run_date) FROM hiringcafe_runs r, json_each(r.searches) e
                                             WHERE r.run_date BETWEEN ? AND ? GROUP BY e.key""", (cutoff, self.day)))
-        return sorted(searches, key=lambda s: previous.get(s.cache_key, ""))
+        return sorted(searches, key=lambda s: (s.maximum_required_years is None, previous.get(s.cache_key, "")))
 
     def pending_details(self, age: int) -> list[str]:
         cutoff = (date.fromisoformat(self.day) - timedelta(days=age)).isoformat()

@@ -8,12 +8,13 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jobagent.db import StoredJob, read_stored_jobs
-from jobagent.pipeline.descriptions import matches_duties, normalized_duties
+from jobagent.pipeline.descriptions import exceeds_experience_limit, matches_duties, normalized_duties
 from jobagent.pipeline.locations import LocationStatus, classify_location
 from jobagent.pipeline.titles import TitleMatcher, compile_query, contains_denied_term, words
 
 
 Effort = Literal["low", "high", "unknown"]
+DEFAULT_EXPERIENCE_CEILING = 5
 _LOW_EFFORT = frozenset({"greenhouse", "lever", "ashby"})
 _REQUIRED_TRACKS = {"da", "ds", "mle"}
 _SUPPORTED_TRACKS = _REQUIRED_TRACKS | {"biz"}
@@ -40,6 +41,7 @@ class FilterPolicy:
     tracks: tuple[TrackRule, ...]
     radius_miles: float = 50
     timezone: ZoneInfo = ZoneInfo("America/Los_Angeles")
+    maximum_required_years: float = DEFAULT_EXPERIENCE_CEILING
 
     def pick_date(self, now: datetime) -> str:
         return now.astimezone(self.timezone).date().isoformat()
@@ -98,7 +100,14 @@ def load_filter_policy(path: Path) -> FilterPolicy:
         if not isinstance(terms, list) or any(not isinstance(term, str) or not words(term) for term in terms):
             raise ValueError(f"Track {name} description_terms must be a list of nonempty strings")
         rules.append(TrackRule(name, matcher, tuple(map(words, denied_terms)), rubric, tuple(dict.fromkeys(map(words, terms)))))
-    return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config))
+    return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config))
+
+
+def experience_ceiling(config: dict) -> float:
+    value = config.get("selection", {}).get("maximum_required_experience_years", DEFAULT_EXPERIENCE_CEILING)
+    if type(value) not in (int, float) or not 0 <= value <= 80:
+        raise ValueError("selection.maximum_required_experience_years must be a number from 0 to 80.")
+    return value
 
 
 def schedule_timezone(config: dict) -> ZoneInfo:
@@ -153,6 +162,8 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
         "within_radius": "eligible",
         "us_remote": "eligible",
     }[location_status]
+    if reason == "eligible" and exceeds_experience_limit(posting.raw_text, policy.maximum_required_years):
+        reason = "required_experience_above_limit"
     return EligibilityDecision(job, ats, effort, reason, tracks, location_status, match_source)
 
 

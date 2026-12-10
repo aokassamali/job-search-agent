@@ -227,6 +227,32 @@ def test_default_age_is_30_days_and_radius_is_50_miles(policy):
     assert classify_location("San Francisco, CA", "", radius_miles=15) == "outside"
 
 
+@pytest.mark.parametrize(("description", "eligible"), [
+    ("Qualifications\n5–7 years of experience in analytics.", True),
+    ("Requirements: six or more years of relevant work experience.", False),
+    ("Bachelor’s degree and 6 years of relevant experience.", False),
+    ("Experience: 5.5 years in analytics.", False),
+    ("Salary Range: $100,000–$122,000\nExperience Required: 6+ years", False),
+    ("This role requires more than five years of experience.", False),
+    ("Requirements\n5 years of experience with teams of over 20 people.", True),
+    ("## Minimum qualifications\n6+ years", False),
+    ("## Preferred qualifications\n8+ years of experience.\n## Requirements\nUse Python.", True),
+    ("Required: 6 years of experience, 8 preferred.", False),
+    ("Required: 5 years of experience, preferably 8 years.", True),
+    ("We build financial models. Experience evaluating forecasts is a plus.", True),
+    ("About the company\n10 years of experience in lending.\nRequirements\nUse SQL.", True),
+    ("8 years of experience with a BA or 4 years of experience with an MA.", True),
+    ("8 years of experience with a bachelor's or at least 6 years with a master's.", False),
+    ("8 years of experience with a B.S. or 4 years with a master's.", True),
+    ("Qualifications\n8 years of experience\nOR\nBachelor's and 4 years of experience.", True),
+    ("Qualifications\n8 years of experience\nOR\n6 years with a master's.", False),
+])
+def test_required_experience_limit(stored_job, policy, description, eligible):
+    job = replace(stored_job, posting=replace(stored_job.posting, raw_text=description))
+    decision = evaluate_job(job, policy, cutoff=CUTOFF)
+    assert decision.reason == ("eligible" if eligible else "required_experience_above_limit")
+
+
 @pytest.mark.parametrize(
     ("url", "fallback", "expected"),
     [

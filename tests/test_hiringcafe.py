@@ -14,12 +14,14 @@ from jobagent.db import (
     save_hiringcafe_job, save_job_score, save_jobs,
 )
 from jobagent.pipeline.fetch import ingest_hiringcafe
+from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job, normalize_job, normalize_posting
 from jobagent.sources.boards import Board
 from jobagent.sources.common import BoardFetchError, RawPosting
 from jobagent.sources.hiringcafe_mcp import (
-    ENDPOINT, MAX_REQUESTS_PER_DAY, HiringCafeClient, HiringCafeFeed, Search, detail_posting, search_ids, searches_for,
+    ENDPOINT, MAX_DETAILS_PER_DAY, MAX_REQUESTS_PER_DAY, HiringCafeClient, HiringCafeFeed, Search, detail_posting,
+    search_ids, searches_for,
 )
 
 
@@ -96,17 +98,19 @@ def test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy(samp
     config = json.loads((sample_data.parent / "config.yaml").read_text())
     path = tmp_path / "config.yaml"
     config["selection"]["posting_max_age_days"] = 21
+    config["selection"]["maximum_required_experience_years"] = 4
     config["location"]["radius_miles"] = 45
     config["hiringcafe"]["results_per_search"] = 25
     path.write_text(json.dumps(config))
-    batch = searches_for(path, DAY)
+    batch = [s for s in searches_for(path, DAY) if s.maximum_required_years is not None]
     assert len(batch) == 2 * len({s.phrase for s in batch})
     coverage = defaultdict(set)
     for s in batch:
         scope = {"location": "United States", "workplace_types": ["Remote"]} if s.remote else {
             "location": "Fremont, CA", "radius_miles": 45,
         }
-        assert s.arguments() == {"search": s.phrase, **scope, "posted_within_days": 21, "limit": 25}
+        assert s.arguments() == {"search": s.phrase, **scope, "posted_within_days": 21, "limit": 25,
+                                 "max_years_experience": 4}
         coverage[s.phrase].add(s.remote)
     assert all(scopes == {False, True} for scopes in coverage.values())
     assert {"business analyst", "bi analyst", "business intelligence analyst", "operations research analyst",
@@ -123,6 +127,49 @@ def test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy(samp
     del config["hiringcafe"]
     path.write_text(json.dumps(config))
     assert searches_for(path) == []
+
+
+def test_missing_experience_searches_rotate_without_displacing_targeted_queries_or_details(sample_data):
+    config = sample_data.parent / "config.yaml"
+    checked = []
+    for offset in range(3):
+        day = DAY + timedelta(days=offset)
+        plan = searches_for(config, day)
+        assert plan == searches_for(config, day)
+        assert len({s.cache_key for s in plan}) == len(plan)
+        assert len(plan) + MAX_DETAILS_PER_DAY + 2 <= MAX_REQUESTS_PER_DAY
+        filtered = {(s.phrase, s.remote) for s in plan if s.arguments().get("max_years_experience") == 5}
+        wide = {(s.phrase, s.remote) for s in plan if "max_years_experience" not in s.arguments()}
+        assert len(filtered) == 138 and wide <= filtered
+        checked.append(wide)
+    assert sum(map(len, checked)) == len(set.union(*checked)) == 138
+
+
+def test_experience_filtered_search_and_cached_broad_search_share_job_ids(database, sample_data):
+    def tool(name, args):
+        if name == "search_jobs":
+            if args.get("max_years_experience") == 5:
+                return search_page("shared", "targeted")
+            return search_page("shared", "unknown", "senior")
+        key = args["job_id"]
+        body = {"senior": "Requires 7 years of analytics experience.",
+                "targeted": "Requires 5 years of analytics experience."}.get(key, BODY)
+        return detail(key, company=key, body=body)
+
+    server = Server(tool)
+    feed = HiringCafeFeed((replace(SEARCH, maximum_required_years=5), SEARCH))
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        client = HiringCafeClient(http, database, DAY, interval=0)
+        client.search(SEARCH)  # Same-day cache written without an experience filter.
+        first = ingest_hiringcafe(database, feed, client)
+        assert (first.hits, first.distinct_ids, first.inserted) == (5, 4, 4)
+        before = list(server.calls)
+        second = ingest_hiringcafe(database, feed, HiringCafeClient(http, database, DAY, interval=0))
+        assert second.inserted == 0 and server.calls == before
+    assert sum(name == "search_jobs" for name, _ in server.calls) == 2
+    decisions = filter_database(database, load_filter_policy(sample_data.parent / "config.yaml"),
+                                now=datetime(2026, 12, 10, 12, tzinfo=UTC))
+    assert {d.job.posting.company for d in decisions if d.eligible} == {"shared", "unknown", "targeted"}
 
 
 def test_cli_fetches_both_sources_and_repeats_without_network_for_known_cafe_jobs(
@@ -169,10 +216,10 @@ def test_cli_fetches_both_sources_and_repeats_without_network_for_known_cafe_job
         assert all(body == BODY and loc == "Remote, United States" for _, body, _, loc, _, _ in rows[1:])
         assert {ats for _, _, ats, _, _, _ in rows[1:]} == {None, "lever"}
         assert any("utm_source=claude" in row[4] for row in rows)
-    assert request_count(database) == len(server.methods) == 15  # two handshake, eight searches, five details
+    assert request_count(database) == len(server.methods) == 23  # two handshake, eight of each search, five details
     assert main([*args, "--source", "hiringcafe"]) == 0
     assert "Total inserted 0, duplicates 0, failed sources 0" in capsys.readouterr().out
-    assert request_count(database) == len(server.methods) == 15
+    assert request_count(database) == len(server.methods) == 23
 
 
 def test_partial_detail_retry_only_requests_unfinished_job_and_keeps_other_searches(database):

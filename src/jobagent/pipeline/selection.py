@@ -5,8 +5,10 @@ from pathlib import Path
 import sqlite3
 
 from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, check_schema, connect_db
+from jobagent.pipeline.descriptions import exceeds_experience_limit
 from jobagent.pipeline.filters import (
-    Effort, FilterPolicy, application_effort, load_filter_policy, posting_expired, posting_timestamp, schedule_timezone,
+    Effort, FilterPolicy, application_effort, experience_ceiling, load_filter_policy, posting_expired,
+    posting_timestamp, schedule_timezone,
 )
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.titles import words
@@ -23,13 +25,13 @@ _SCORED_JOBS = """
         WHERE work_alignment IS NOT NULL AND score_revision = :revision
     )
     SELECT jobs.*, score.track, score.fit, score.work_alignment,
-           score.work_mode, score.reason, score.evidence
+           score.work_mode, score.reason, score.evidence, score.years_required
     FROM jobs
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
 """
 _SAVED_PICKS = """
     SELECT jobs.*, picks.track, picks.rank, picks.discord_message_id,
-           score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence
+           score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.years_required
     FROM picks
     JOIN jobs ON jobs.id = picks.job_id
     JOIN job_scores AS score ON score.rowid = (
@@ -107,17 +109,21 @@ def selection_rules(config_path: Path) -> SelectionRules:
 
 def selection_pool(
     connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime,
-) -> tuple[list[int], list[sqlite3.Row], ScoreShortfall | None]:
-    """Available ranks and unshown passing scores, using the same rules for review and delivery."""
+) -> tuple[list[int], list[sqlite3.Row], ScoreShortfall | None, set[int]]:
+    """Find open ranks, eligible scores, shortfalls and undelivered reservations to release."""
     connection.row_factory = sqlite3.Row
     pick_date = policy.pick_date(now)
     cutoff = (now - timedelta(days=rules.keep_days)).isoformat()
     posting_cutoff = now - timedelta(days=policy.max_age_days)
     tracks = {track.name for track in policy.tracks}
+    release = {
+        row["id"] for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True))
+        if _unpostable(row, policy.maximum_required_years)
+    }
     occupied = {
         row["rank"] for row in connection.execute(
-            "SELECT rank FROM picks WHERE pick_date = ? AND score_revision = ?", (pick_date, SCORE_REVISION),
-        )
+            "SELECT rank, job_id FROM picks WHERE pick_date = ? AND score_revision = ?", (pick_date, SCORE_REVISION),
+        ) if row["job_id"] not in release
     }
     remaining = max(0, rules.max_picks - len(occupied))
     available = [rank for rank in range(1, rules.max_picks + 1) if rank not in occupied][:remaining]
@@ -139,6 +145,8 @@ def selection_pool(
             location_status = classify_location(row["location"], row["raw_text"], policy.radius_miles)
             if location_status not in {"within_radius", "us_remote"}:
                 continue
+            if exceeds_experience_limit(row["raw_text"], policy.maximum_required_years, row["years_required"]):
+                continue
             low_work, low_fit = row["work_alignment"] < rules.alignment, row["fit"] < rules.fit
             if low_work and low_fit:
                 below_both += 1
@@ -150,7 +158,11 @@ def selection_pool(
                 qualified.append(row)
         if len(qualified) < len(available):
             shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both)
-    return available, qualified, shortfall
+    return available, qualified, shortfall, release
+
+
+def _unpostable(row: sqlite3.Row, ceiling: float) -> bool:
+    return row["discord_message_id"] is None and exceeds_experience_limit(row["raw_text"], ceiling, row["years_required"])
 
 
 def select_daily(
@@ -168,7 +180,8 @@ def select_daily(
     with connect_db(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         check_schema(connection)
-        available, qualified, shortfall = selection_pool(connection, policy, rules, current)
+        available, qualified, shortfall, release = selection_pool(connection, policy, rules, current)
+        connection.executemany("DELETE FROM picks WHERE job_id = ? AND discord_message_id IS NULL", ((i,) for i in release))
         if available:
             qualified.sort(key=lambda item: _rank_key(item, target_names))
             for rank, row in zip(available, qualified):
@@ -193,13 +206,14 @@ def read_daily_picks(
     now: datetime | None = None,
 ) -> tuple[DailySelection, dict[int, str]]:
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    ceiling = experience_ceiling(config)
     current = now if now is not None else datetime.now(UTC)
     pick_date = current.astimezone(schedule_timezone(config)).date().isoformat()
     with connect_db(db_path, read_only=True) as connection:
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
-        picks = tuple(_as_pick(row) for row in rows)
+        picks = tuple(_as_pick(row) for row in rows if not _unpostable(row, ceiling))
         messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
     return DailySelection(pick_date, picks), messages
 

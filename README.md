@@ -45,6 +45,7 @@ uv run --locked jobagent filter
 - The 30-day window uses the publication date when available and the first-seen time otherwise. A date-only posting qualifies through the entire cutoff day in the configured timezone. Triage skips jobs with a current score or feedback, along with picks from earlier days.
 - Title queries, deny lists, and job duties determine which tracks reach triage. Two configured duty signals can identify a track under an adjacent or generic title. Overlapping matches remain one posting with multiple possible tracks.
 - The location check accepts US-remote options or a listed place within 50 straight-line miles of the Fremont 94539 reference point. A posting needs a qualifying location before it reaches the model.
+- The default experience limit is five required years. A six-year minimum is excluded before model scoring. A range of five to seven years, a preferred seven years, or an unstated minimum can proceed to resume review.
 - Greenhouse, Lever, and Ashby are low effort. Workday is high effort. Other application systems receive an unknown label.
 
 ## Score with a local model
@@ -66,7 +67,7 @@ curl -fsS http://127.0.0.1:8080/v1/models
 
 Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Give each accomplishment its own unique ID and describe its scope, including independent project work. The local model sees every resume entry and the full stored posting when assessing qualifications. Optional `goals` guide work alignment. You can add private copies of the track rubrics under `data/rubrics/`.
 
-The search uses `selection.maximum_required_experience_years` as an upper bound, with a default of 5. A lower `experience_years_upper_bound` in the private profile takes precedence. At a ceiling of five, a mandatory six-year minimum caps fit at 7/10, seven years at 6/10, and eight years at 5/10. A five-year requirement still gets the usual resume review. An explicitly preferred number of years does not trigger this cap.
+`selection.maximum_required_experience_years` sets the intake and shortlist limit for all sources. The agent rechecks previously scored listings and undelivered picks against it. Within that limit, a lower `experience_years_upper_bound` in the private profile can still reduce resume fit. For example, a four-year profile can receive up to 7/10 on a role requiring five years.
 
 ```sh
 uv run --locked jobagent triage
@@ -105,9 +106,9 @@ uv run --locked --env-file .env jobagent post
 
 ## HiringCafe discovery
 
-Each night the agent searches each distinct alternative in the track title queries separately, once for US remote and once within the configured radius of Fremont. With the supplied config that is 69 phrases and 138 searches. Alternatives shared by multiple tracks reuse the same search. A compound rule such as `"software engineer" AND ("machine learning" OR "deep learning")` produces two multiword searches. Additional plain phrases belong in `tracks.*.discovery_phrases`. The local filters still check both titles and duties.
+With the supplied config, each night the agent searches all 69 distinct title phrases in two places, US remote and within 50 miles of Fremont. All 138 searches ask HiringCafe to filter by the configured experience limit before returning results. Another 46 searches per night omit the experience filter so jobs with missing metadata can surface. These broader searches cover all 138 title and location combinations over three nights. Larger custom title lists rotate to fit the request budget. A phrase shared by multiple tracks is searched once per scope and filter. Additional plain phrases belong in `tracks.*.discovery_phrases`.
 
-`hiringcafe.results_per_search` defaults to 25. Each result page includes at most one role per employer. SQLite records the returned IDs and publication dates before fetching descriptions. The agent requests up to 40 full descriptions per search day, with the newest postings first. Unread IDs persist between days and age out at the posting cutoff. Your resume and scores stay local. Public search and job details require no account or API key. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
+`hiringcafe.results_per_search` defaults to 25. The public connector returns one batch per query and defaults to one role per employer. It exposes no page number or cursor for the next 25. Filtered and broad searches can overlap. The agent sees a listing when at least one query returns its ID. SQLite merges those IDs and keeps unread listings until the posting cutoff, even if they drop out of later search results. Up to 40 full descriptions are fetched per day, newest first. Your resume and scores stay local. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
 
 Run `uv run --locked jobagent fetch --source hiringcafe` for immediate discovery. Its summary shows completed searches, total results, distinct IDs, and how many still need a full description. Repeating a fetch reuses successful searches and stored descriptions. The local ceiling of 240 HTTP requests per search day includes searches, details, handshakes and retries. Provider cooldowns persist across restarts. Following an interrupted sweep, phrases searched least recently go first. HiringCafe links retain their attribution and unknown application systems keep their unknown effort label.
 

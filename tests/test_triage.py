@@ -430,23 +430,25 @@ def test_top_fit_requires_relevant_evidence_for_the_full_requirement(
 
 
 @pytest.mark.parametrize(("requirement", "fit", "years"), [
-    ("Minimum qualifications\nHave 8+ years of experimentation experience.", 5, 8),
+    ("Minimum qualifications\nHave 8+ years of experimentation experience.", None, 8),
     ("Minimum qualifications\nHave 5+ years of experimentation experience.", 8, 5),
     ("Preferred experience\nHave 8+ years of experimentation experience.", 8, None),
     ("8+ years of experimentation experience or equivalent qualifications.", 8, None),
 ])
-def test_explicit_experience_minimum_caps_fit(database, postings, sample_data, monkeypatch, requirement, fit, years):
+def test_explicit_experience_minimum_filters_before_model_calls(database, postings, sample_data, monkeypatch, requirement, fit, years):
     posting = Job(**postings[0])
     save_jobs(database, [replace(posting, raw_text=f"{posting.raw_text}\n{requirement}")])
-    _mock_local_model(monkeypatch)
+    requests = _mock_local_model(monkeypatch)
 
     assert main(_args(database, sample_data)) == 0
     with connect_db(database, read_only=True) as connection:
-        assert connection.execute("SELECT fit, years_required FROM job_scores").fetchone() == (fit, years)
+        row = connection.execute("SELECT fit, years_required FROM job_scores").fetchone()
+    assert row == (None if fit is None else (fit, years))
+    assert bool(requests) == (fit is not None)
 
 
 @pytest.mark.parametrize(("profile_years", "minimum", "fit"), [
-    (None, 8, 5), (6.5, 8, 5), (4, 8, 4), (None, 7, 6), (None, 6, 7), (None, 5, 8), (None, 4, 8),
+    (None, 5, 8), (6.5, 5, 8), (4, 5, 7), (3, 5, 6), (2, 5, 5), (1, 5, 4), (None, 4, 8),
 ])
 def test_search_ceiling_with_full_resume_evidence(
     database, postings, sample_data, monkeypatch, capsys, profile_years, minimum, fit,
@@ -483,7 +485,7 @@ def test_search_ceiling_with_full_resume_evidence(
     ("Requirements\nYou must have at least 5 years building analytics tools.", 5),
     ("10 years of experience preferred; 4 years of experience required.", 4),
     ("Have 8+ years of experience or equivalent qualifications.", None),
-    ("8 years of experience with a bachelor's or 4 years with a master's.", None),
+    ("8 years of experience with a bachelor's or 4 years with a master's.", 4),
     ("8 years of experience in consulting\nor equivalent qualifications.", None),
     ("About the company\n12 years of experience in retail.\nQualifications\n4 years of experience in analytics.", 4),
     ("Nice-to-haves\n8+ years of relevant experience.", None),
@@ -510,13 +512,15 @@ def test_legacy_custom_config_and_private_rubric_need_no_edits(database, posting
     profile_path = database.parent / "master_resume.yaml"
     profile_path.write_text(json.dumps(profile))
     posting = Job(**postings[0])
-    save_jobs(database, [replace(posting, raw_text=f"{posting.raw_text}\nMust haves\n8+ years of analytics experience.")])
+    save_jobs(database, [replace(posting, raw_text=f"{posting.raw_text}\nMust haves\n5+ years of analytics experience."),
+                         replace(posting, url="https://example.org/senior", dedupe_key="senior",
+                                 raw_text="Must haves\n8+ years of analytics experience.")])
     requests = _mock_local_model(monkeypatch)
     assert main(["--data-dir", str(database.parent), "triage", "--config", str(config_path)]) == 0
     prompt = requests[0]["messages"][-1]["content"]
     assert rubric.read_text() in prompt and "intermediate grades" in prompt
     with connect_db(database, read_only=True) as db:
-        assert db.execute("SELECT work_alignment, fit, years_required FROM job_scores").fetchone() == (7, 5, 8)
+        assert db.execute("SELECT work_alignment, fit, years_required FROM job_scores").fetchall() == [(7, 8, 5)]
 
 
 def test_recommendation_cites_substantive_work_instead_of_using_a_bullet_as_proof_of_tenure(
