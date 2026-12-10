@@ -19,14 +19,16 @@ _SCORED_JOBS = """
                    PARTITION BY job_id ORDER BY julianday(scored_at) DESC, rowid DESC
                ) AS score_order
         FROM job_scores
+        WHERE work_alignment IS NOT NULL
     )
-    SELECT jobs.*, score.track, score.fit, score.work_mode, score.reason, score.evidence
+    SELECT jobs.*, score.track, score.fit, score.work_alignment,
+           score.work_mode, score.reason, score.evidence
     FROM jobs
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
 """
 _SAVED_PICKS = """
-    SELECT jobs.*, picks.track, picks.discord_message_id,
-           score.fit, score.work_mode, score.reason, score.evidence
+    SELECT jobs.*, picks.track, picks.rank, picks.discord_message_id,
+           score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence
     FROM picks
     JOIN jobs ON jobs.id = picks.job_id
     JOIN job_scores AS score ON score.rowid = (
@@ -47,6 +49,7 @@ _SAVED_PICKS = """
 @dataclass(frozen=True)
 class Pick:
     job_id: int
+    rank: int
     company: str
     title: str
     url: str
@@ -54,6 +57,7 @@ class Pick:
     work_mode: str | None
     track: str
     fit: int
+    work_alignment: int | None
     ats: str
     effort: Effort
     reason: str
@@ -63,7 +67,7 @@ class Pick:
 @dataclass(frozen=True)
 class DailySelection:
     date: str
-    picks: dict[str, Pick | None]
+    picks: tuple[Pick, ...]
 
 
 def select_daily(
@@ -76,55 +80,49 @@ def select_daily(
     policy = load_filter_policy(config_path)
     config = json.loads(config_path.read_text(encoding="utf-8"))
     settings = config["selection"]
-    min_fit = _integer_setting(settings, "minimum_fit", 4, 1, 5)
+    min_fit = _integer_setting(settings, "minimum_resume_fit", settings.get("minimum_fit", 4), 1, 5)
+    min_alignment = _integer_setting(settings, "minimum_work_alignment", 3, 1, 5)
     keep_days = _integer_setting(settings, "unshown_retention_days", 14, 1, 3650)
     max_picks = _integer_setting(settings, "max_daily_picks", 3, 1, 3)
-    _integer_setting(settings, "max_picks_per_track", 1, 1, 1)
     current = now if now is not None else datetime.now(UTC)
     pick_date = _pick_date(config, current)
     cutoff = (current - timedelta(days=keep_days)).isoformat()
     target_names = {words(company) for company in target_companies}
-    tracks = tuple(track.name for track in policy.tracks)
-    slots = dict.fromkeys(tracks)
+    tracks = {track.name for track in policy.tracks}
 
     with connect_db(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         occupied = {
-            row["track"] for row in connection.execute("SELECT track FROM picks WHERE pick_date = ?", (pick_date,))
+            row["rank"] for row in connection.execute("SELECT rank FROM picks WHERE pick_date = ?", (pick_date,))
         }
-        remaining = max_picks - len(occupied)
-        if remaining > 0:
+        if len(occupied) < max_picks:
+            remaining = max_picks - len(occupied)
+            available = [rank for rank in range(1, max_picks + 1) if rank not in occupied][:remaining]
             candidates = connection.execute(
                 _SCORED_JOBS + """
-                WHERE score.track IN ('da', 'ds', 'mle') AND score.fit >= ?
+                WHERE score.track != 'other' AND score.fit >= ? AND score.work_alignment >= ?
                   AND julianday(score.scored_at) >= julianday(?)
                   AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id)
                   AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
                 """,
-                (min_fit, cutoff),
+                (min_fit, min_alignment, cutoff),
             )
-            best = {}
             for row in sorted(candidates, key=lambda item: _rank_key(item, target_names)):
-                track = row["track"]
-                if track in occupied or track in best:
+                if row["track"] not in tracks:
                     continue
                 location_status = classify_location(row["location"], row["raw_text"], policy.radius_miles)
                 if location_status in {"within_radius", "us_remote"}:
-                    best[track] = row["id"]
-            for rank, track in enumerate(tracks, start=1):
-                if remaining and track in best:
                     connection.execute(
                         "INSERT INTO picks (job_id, pick_date, track, rank) VALUES (?, ?, ?, ?)",
-                        (best[track], pick_date, track, rank),
+                        (row["id"], pick_date, row["track"], available.pop(0)),
                     )
-                    remaining -= 1
+                    if not available:
+                        break
 
-        for row in connection.execute(_SAVED_PICKS, (pick_date, False)):
-            pick = _as_pick(row)
-            slots[pick.track] = pick
-    return DailySelection(pick_date, slots)
+        picks = tuple(_as_pick(row) for row in connection.execute(_SAVED_PICKS, (pick_date, False)))
+    return DailySelection(pick_date, picks)
 
 
 def read_daily_picks(
@@ -135,16 +133,12 @@ def read_daily_picks(
 ) -> tuple[DailySelection, dict[int, str]]:
     config = json.loads(config_path.read_text(encoding="utf-8"))
     pick_date = _pick_date(config, now if now is not None else datetime.now(UTC))
-    picks: dict[str, Pick | None] = dict.fromkeys(track.name for track in load_filter_policy(config_path).tracks)
-    messages = {}
     with connect_db(db_path, read_only=True) as connection:
         check_schema(connection)
         connection.row_factory = sqlite3.Row
-        for row in connection.execute(_SAVED_PICKS, (pick_date, True)):
-            pick = _as_pick(row)
-            picks[pick.track] = pick
-            if row["discord_message_id"] is not None:
-                messages[pick.job_id] = row["discord_message_id"]
+        rows = connection.execute(_SAVED_PICKS, (pick_date, True)).fetchall()
+        picks = tuple(_as_pick(row) for row in rows)
+        messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
     return DailySelection(pick_date, picks), messages
 
 
@@ -164,16 +158,19 @@ def _integer_setting(settings: dict, name: str, default: int, lower: int, upper:
     return value
 
 
-def _rank_key(row: sqlite3.Row, target_names: set[str]) -> tuple[int, int, float, bool, int]:
+def _rank_key(row: sqlite3.Row, target_names: set[str]) -> tuple[int, int, int, float, bool, int]:
     _, effort = application_effort(row["url"], row["ats"] or row["source"])
     posted = posting_timestamp(row["posted_at"], row["first_seen_at"])
     recency = -posted.timestamp() if posted else float("inf")
-    return -row["fit"], _EFFORT_ORDER[effort], recency, words(row["company"]) not in target_names, row["id"]
+    return (
+        -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
+        recency, words(row["company"]) not in target_names, row["id"],
+    )
 
 
 def _as_pick(row: sqlite3.Row) -> Pick:
     ats, effort = application_effort(row["url"], row["ats"] or row["source"])
     return Pick(
-        row["id"], row["company"], row["title"], row["url"], row["location"], row["work_mode"],
-        row["track"], row["fit"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])),
+        row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], row["work_mode"],
+        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])),
     )

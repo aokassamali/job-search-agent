@@ -1,6 +1,6 @@
 # Design
 
-The project's long-term outcome is interview loops started per month. Its first useful release is a scheduled shortlist with one slot each for data analyst, data scientist, and ML engineer. A slot stays empty when no role reaches the score threshold.
+The project's long-term outcome is interview loops started per month. Its first useful release is a scheduled, ranked shortlist of up to three credible openings across analytics, data science, ML, business operations, strategy, and finance.
 
 ## Runtime
 
@@ -8,9 +8,9 @@ The target is a personal WSL2 Ubuntu installation on a GPU-equipped Windows PC. 
 
 Company career boards are the first sources. Fetch adapters use the public Greenhouse, Lever, and Ashby APIs and normalize postings into a shared record. The hiring.cafe connector is a later v0 source. Each adapter can fail independently. Missing posted dates are allowed in storage because a feed may supply only an update time or no date.
 
-The code filters clear misses and records ATS effort. When a title misses the configured searches, duties with concrete track signals can qualify the posting for review. A local model scores the duties against resume facts, goals, and the track rubric. It returns the track, work mode, fit, and supporting evidence. The pipeline validates role quotes and resume IDs and caps scores for transferable experience or clear qualification gaps.
+The code filters clear misses and records ATS effort. Titles and duties both guide discovery. A local model grades work alignment from the job duties and goals, and resume fit from evidence of core work and required qualifications. The pipeline validates role quotes and resume IDs. Material gaps in core qualifications cap the resume fit score.
 
-The daily shortlist saves at most one role per track at fit 4 or higher and breaks ties by application effort, freshness, and target-company status. Unshown scores stay eligible for 14 days. Saved picks survive a restart and hold their slot for the configured local day.
+The daily shortlist ranks openings by the average of work alignment and resume fit. The default floors are alignment 3 and fit 4. Equal averages favor stronger resume evidence, lower application effort, freshness, and target companies. Unshown scores stay eligible for 14 days. Saved picks survive a restart and hold their rank for the configured local day.
 
 The location screen uses straight-line distance from the Census ZIP Code Tabulation Area 94539 reference point. California place coordinates come from the 2025 Gazetteer Files. San Francisco uses City Hall as a mainland reference point. [Census Gazetteer Files](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2025.html) · [San Francisco City Hall coordinates](https://en.wikipedia.org/wiki/San_Francisco_City_Hall)
 
@@ -26,7 +26,7 @@ The bot keeps a Gateway connection open for button interactions. It stores the D
 | 1 | Greenhouse, Lever, and Ashby fetchers, normalization, deduplication | Five sample boards populate `jobs` and a repeat fetch adds zero rows |
 | 2 | Fast-path filters and ATS effort | Fixtures cover each drop rule |
 | 3 | Local-model triage, structured output, evidence checks | Twenty fixtures produce valid output and a fabricated quote is rejected |
-| 4 | Daily selection | One pick per track, no repeats, and empty slots below the threshold |
+| 4 | Daily selection | Up to three ranked picks, stable daily ranks, and no repeat postings |
 | 5 | Discord delivery and feedback | Skip with a reason persists one feedback event |
 | 6 | Scheduler, catch-up, health, and service setup | A missed run executes and an interrupted run resumes without duplicate picks |
 | 7 | hiring.cafe MCP source | Track searches store the same normalized records as career boards |

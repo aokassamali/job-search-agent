@@ -66,6 +66,32 @@ def test_deny_list_is_track_specific(stored_job, policy):
     assert result.eligible
 
 
+@pytest.mark.parametrize("title", [
+    "Senior Associate, Strategic Finance",
+    "BizOps Associate",
+    "Strategy & Operations Analyst",
+    "FP&A Analyst",
+    "StratOps Associate",
+])
+def test_broadened_discovery_matches_business_titles(stored_job, policy, title):
+    job = replace(stored_job, posting=replace(stored_job.posting, title=title))
+    decision = evaluate_job(job, policy, cutoff=CUTOFF)
+    assert decision.eligible and "biz" in decision.tracks
+
+
+@pytest.mark.parametrize(("title", "tracks"), [
+    ("Senior Analyst", ("biz",)),
+    ("Business Analyst", ("da", "biz")),
+])
+def test_duties_can_add_business_track_with_or_without_a_title_match(stored_job, policy, title, tracks):
+    posting = replace(
+        stored_job.posting, title=title,
+        raw_text="Responsibilities\nBuild financial models for the annual operating plan and unit economics.",
+    )
+    decision = evaluate_job(replace(stored_job, posting=posting), policy, cutoff=CUTOFF)
+    assert decision.eligible and decision.tracks == tracks
+
+
 @pytest.mark.parametrize(
     ("title", "location", "description", "reason", "tracks"),
     [
@@ -177,8 +203,8 @@ def test_uncertain_location_requires_a_qualifying_location_before_triage(stored_
     assert decision.location_status == "uncertain"
 
 
-def test_default_age_is_21_days_and_radius_is_50_miles(policy):
-    assert policy.max_age_days == 21
+def test_default_age_is_30_days_and_radius_is_50_miles(policy):
+    assert policy.max_age_days == 30
     assert policy.radius_miles == 50
     assert classify_location("San Francisco, CA", "", radius_miles=15) == "outside"
 
@@ -208,8 +234,8 @@ def test_existing_scores_picks_and_feedback_exclude_jobs_from_triage(database, p
         connection.execute("UPDATE jobs SET first_seen_at = '2026-12-08T00:00:00Z'")
         connection.execute(
             """
-            INSERT INTO job_scores (job_id, model, track, fit, reason, evidence)
-            VALUES (1, 'fixture-model', 'da', 4, 'Product experiments', '[]')
+            INSERT INTO job_scores (job_id, model, track, fit, work_alignment, reason, evidence)
+            VALUES (1, 'fixture-model', 'da', 4, 3, 'Product experiments', '[]')
             """,
         )
         connection.execute("INSERT INTO picks VALUES (2, '2026-12-08', 'da', 1, '100')")

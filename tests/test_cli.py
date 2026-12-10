@@ -22,7 +22,7 @@ def test_init_and_status(tmp_path, capsys):
 
     output = capsys.readouterr().out
     assert (runtime_dir / "agent.db").is_file()
-    assert "Database schema v1" in output
+    assert "Database schema v2" in output
     assert " ".join(output.split()).endswith("jobs 0 job_scores 0 picks 0 feedback 0 runs 0")
 
 

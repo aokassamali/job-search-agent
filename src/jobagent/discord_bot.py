@@ -13,7 +13,7 @@ from jobagent.db import link_pick_message, save_discord_feedback
 from jobagent.pipeline.selection import DailySelection, Pick, read_daily_picks
 
 
-_TRACK_NAMES = {"da": "Data Analyst", "ds": "Data Scientist", "mle": "ML Engineer"}
+_TRACK_NAMES = {"da": "Data Analyst", "ds": "Data Scientist", "mle": "ML Engineer", "biz": "Business and Finance"}
 _SKIP_REASONS = {
     "too_senior": "Too senior",
     "too_junior": "Too junior",
@@ -107,8 +107,8 @@ async def deliver_daily(
         raise ValueError("Discord delivery requires the configured daily channel.")
     pending = {
         f"Job Agent · {selection.date} · Job {pick.job_id}": pick
-        for pick in selection.picks.values()
-        if pick is not None and pick.job_id not in delivered
+        for pick in selection.picks
+        if pick.job_id not in delivered
     }
     summary_key = f"Job Agent · {selection.date} · Daily slots"
     keys = {*pending, summary_key}
@@ -132,19 +132,17 @@ async def deliver_daily(
             sent += 1
         await asyncio.to_thread(link_pick_message, db_path, pick.job_id, str(message.id))
 
-    missing = [
-        f"{_TRACK_NAMES[track]} · No pick saved"
-        for track, pick in selection.picks.items() if pick is None
-    ]
+    count = len(selection.picks)
+    summary_text = "No qualifying picks today." if count == 0 else f"Ranked picks today · {count}"
     summary = discord.Embed(
         title=f"Daily shortlist · {selection.date}",
-        description="\n".join(missing) if missing else "All three tracks have a pick.",
+        description=summary_text,
     ).set_footer(text=summary_key)
     previous_summary = recent.get(summary_key)
     if previous_summary is not None:
         if previous_summary.embeds[0].description != summary.description:
             await previous_summary.edit(embed=summary, allowed_mentions=_NO_MENTIONS)
-    elif missing:
+    elif not selection.picks:
         await channel.send(embed=summary, nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
     return sent
 
@@ -156,11 +154,16 @@ def _nonce(channel_id: int, marker: str) -> str:
 def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
     mode = f" · {pick.work_mode.title()}" if pick.work_mode else ""
     quotes = [f"“{_display(quote, 250)}”" for quote in pick.evidence[:2]]
+    scores = (
+        f"Work alignment {pick.work_alignment}/5 · Resume fit {pick.fit}/5"
+        if pick.work_alignment is not None else f"Saved fit {pick.fit}/5"
+    )
     return discord.Embed(
         title=f"{_display(pick.company, 80)} · {_display(pick.title, 170)}",
         url=pick.url,
         description="\n".join([
-            f"**{_TRACK_NAMES[pick.track]}** · Fit {pick.fit}/5",
+            f"**#{pick.rank} · {_TRACK_NAMES[pick.track]}**",
+            scores,
             f"{_display(pick.location or 'Location unavailable', 250)}{mode}",
             f"{_display(pick.ats.title(), 40)} · {pick.effort.title()} effort",
             "",

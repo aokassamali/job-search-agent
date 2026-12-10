@@ -14,6 +14,8 @@ from jobagent.pipeline.titles import TitleMatcher, compile_query, contains_denie
 
 Effort = Literal["low", "high", "unknown"]
 _LOW_EFFORT = frozenset({"greenhouse", "lever", "ashby"})
+_REQUIRED_TRACKS = {"da", "ds", "mle"}
+_SUPPORTED_TRACKS = _REQUIRED_TRACKS | {"biz"}
 _ATS_DOMAINS = {
     "greenhouse": ("greenhouse.io",),
     "lever": ("lever.co",),
@@ -65,8 +67,8 @@ def load_filter_policy(path: Path) -> FilterPolicy:
     if type(radius) not in (int, float) or not isfinite(radius) or radius <= 0:
         raise ValueError("location.radius_miles must be a positive number")
     tracks = config.get("tracks")
-    if not isinstance(tracks, dict) or set(tracks) != {"da", "ds", "mle"}:
-        raise ValueError("tracks must define da, ds, and mle")
+    if not isinstance(tracks, dict) or not _REQUIRED_TRACKS <= tracks.keys() <= _SUPPORTED_TRACKS:
+        raise ValueError("tracks must define da, ds, and mle, with optional biz")
 
     rules = []
     for name, track in tracks.items():
@@ -119,17 +121,18 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> E
         return EligibilityDecision(job, ats, effort, "too_old")
 
     title = f" {words(posting.title)} "
-    matched = [track for track in policy.tracks if track.matches(title)]
-    match_source = "title"
-    if not matched:
-        duties = normalized_duties(posting.raw_text)
-        matched = [track for track in policy.tracks if matches_duties(duties, track.description_terms)]
-        match_source = "description"
+    title_matches = {track.name for track in policy.tracks if track.matches(title)}
+    duties = normalized_duties(posting.raw_text)
+    matched = [
+        track for track in policy.tracks
+        if track.name in title_matches or matches_duties(duties, track.description_terms)
+    ]
     if not matched:
         return EligibilityDecision(job, ats, effort, "title_mismatch")
     tracks = tuple(track.name for track in matched if not contains_denied_term(title, track.denied_terms))
     if not tracks:
         return EligibilityDecision(job, ats, effort, "title_denied")
+    match_source = "title" if title_matches.intersection(tracks) else "description"
 
     location_status = classify_location(posting.location, posting.raw_text, policy.radius_miles)
     reason = {

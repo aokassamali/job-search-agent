@@ -4,6 +4,9 @@
     {"name": "StackAdapt", "ats": "greenhouse", "board": "stackadapt"},
     {"name": "Wealthfront", "ats": "lever", "board": "wealthfront"},
     {"name": "Modal", "ats": "ashby", "board": "modal"},
-    {"name": "Vanta", "ats": "ashby", "board": "vanta"}
+    {"name": "Vanta", "ats": "ashby", "board": "vanta"},
+    {"name": "Chime", "ats": "greenhouse", "board": "chime"},
+    {"name": "Affirm", "ats": "greenhouse", "board": "affirm"},
+    {"name": "Faire", "ats": "greenhouse", "board": "faire"}
   ]
 }

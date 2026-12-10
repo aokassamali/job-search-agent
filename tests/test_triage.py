@@ -32,6 +32,7 @@ def _mock_local_model(monkeypatch, answer):
             track["properties"]["evidence"]["items"]["enum"]
         )
         assert other["properties"]["fit"]["maximum"] == 3
+        assert track["properties"]["work_alignment"]["maximum"] == 5
         assert "example-exp-01" in payload["messages"][-1]["content"]
         assert "Work on product experiments or evaluation of machine learning systems." in payload["messages"][-1]["content"]
         requests.append(payload)
@@ -52,6 +53,7 @@ def _score(evidence):
         "years_required": None,
         "work_mode": "remote",
         "qualification_fit": "direct",
+        "work_alignment": 3,
         "fit": 4,
         "reason": "Product experimentation matches the profile.",
         "evidence": [evidence],
@@ -80,8 +82,8 @@ def test_twenty_fixture_postings_save_valid_scores(database, postings, sample_da
     assert "queued 20, saved 20 scores, failed 0" in capsys.readouterr().out
     assert database_counts(database)["job_scores"] == 20
     with connect_db(database, read_only=True) as connection:
-        assert connection.execute("SELECT DISTINCT model, track, fit FROM job_scores").fetchall() == [
-            ("fixture-local", "da", 4)
+        assert connection.execute("SELECT DISTINCT model, track, fit, work_alignment FROM job_scores").fetchall() == [
+            ("fixture-local", "da", 4, 3)
         ]
     assert main(_args(database, sample_data)) == 0
     assert "queued 0" in capsys.readouterr().out

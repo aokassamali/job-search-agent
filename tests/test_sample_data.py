@@ -14,7 +14,7 @@ def test_config_refers_to_each_sample_rubric(sample_data):
     config_path = sample_data.parent / "config.yaml"
     config = json.loads(config_path.read_text(encoding="utf-8"))
 
-    assert set(config["tracks"]) == {"da", "ds", "mle"}
+    assert set(config["tracks"]) == {"da", "ds", "mle", "biz"}
     for track in config["tracks"].values():
         assert track["title_query"]
         assert (sample_data / track["rubric"]).is_file()

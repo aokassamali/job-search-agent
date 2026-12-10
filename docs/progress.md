@@ -61,3 +61,10 @@
 - Triage sends every resume entry and the complete stored posting to the local scorer. Resume IDs and verified posting quotes ground the explanation.
 - Added `triage --rescore` to refresh eligible, unshown scores. Valid responses update the score, and the save checks for picks or feedback before replacing it. The tests cover complete prompt inputs, a context limit error, and a pick saved during inference. All 132 tests passed.
 - Replayed the six scores with Qwen3.5 4B, the full professional resume, and two 8,192-token slots. All six scores refreshed. The largest completed request used 3,964 tokens with zero context truncation. The model flagged a qualification gap for each of the six, leaving the daily slots empty at the 4/5 selection threshold.
+
+### Ranked shortlist and broader discovery
+
+- Added independent work alignment and resume fit scores. The daily shortlist saves up to three picks across all tracks with default floors of 3 and 4 respectively. The average orders the list and equal averages favor stronger resume fit.
+- Schema 2 migrates old scores and dated picks and carries forward job IDs, Discord message IDs, and feedback. Eligible unshown jobs with a legacy score enter triage using the new rubric.
+- Expanded discovery to finance, strategy, and business operations. The 30-day intake and the Chime, Affirm, and Faire feeds produced a live snapshot of 1,276 unique listings and 16 eligible candidates across five employers. Nine candidates matched business and finance discovery. A repeat fetch added one new listing and skipped all previously seen rows.
+- The tests cover both score floors, several picks from one track, resuming Discord delivery, and migration of historical scores and feedback. All 141 tests passed. Qwen3.5 4B saved both scores on four live business and finance postings. Each scored below the resume fit floor. A fictional associate-level role matched to the profile scored 5/5 for work alignment and 4/5 for resume fit and reached the ranked shortlist.

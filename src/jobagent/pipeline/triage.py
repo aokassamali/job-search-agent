@@ -20,10 +20,11 @@ from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
 class TriageScore(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    track: Literal["da", "ds", "mle", "other"]
+    track: Literal["da", "ds", "mle", "biz", "other"]
     years_required: float | None = Field(ge=0, le=80, allow_inf_nan=False)
     work_mode: Literal["remote", "hybrid", "onsite"] | None
     qualification_fit: Literal["transferable", "gap", "direct"]
+    work_alignment: int = Field(ge=1, le=5)
     fit: int = Field(ge=1, le=5)
     reason: str = Field(min_length=1, max_length=240)
     evidence: list[str] = Field(min_length=1, max_length=3)
@@ -162,20 +163,24 @@ def _score_job(
     rubrics_text = "\n".join(f"{track}: {rubrics[track]}" for track in decision.tracks)
     prompt = (
         f"Choose from these tracks: {allowed}. da means data analysis, ds means applied data science, "
-        "and mle means ML engineering or research. Choose the track based on the job duties, "
+        "mle means ML engineering or research, and biz means business operations, strategy, or finance. "
+        "Choose the track based on the job duties, "
         "even if the candidate is missing qualifications. Use other only if the job itself is outside "
-        "the allowed tracks, with fit at most 3. Score fit using the actual responsibilities, "
-        "career goals, resume facts, and rubrics. Treat goals as preferences. Use only resume facts "
-        "to verify qualifications. For qualification_fit use direct only when resume facts demonstrate "
-        "the core requirements and scope of the role. Use transferable for adjacent experience or "
-        "unverified requirements, and gap for a clear blocker. 1 is a clear mismatch, "
-        "3 is plausible with important gaps, 4 is a strong match, and 5 is an exceptional match with "
-        "multiple direct links between key duties and resume facts. Consider required years, seniority, "
-        "deployment scale, and the focus of the work explicitly. Use null when years or work mode is unstated. "
+        "the allowed tracks, with fit at most 3. Score work_alignment against the day-to-day duties, "
+        "career goals, and work alignment rubrics. A 5 is a priority type of work, 3 is an acceptable "
+        "type of work including adjacent roles the candidate is open to, and 1 or 2 is poor alignment. "
+        "Score fit independently as resume fit. Use only resume facts to assess the core duties and "
+        "required qualifications. A 4 means the resume demonstrates the core work at a plausible scope. "
+        "A 5 requires multiple direct links between key duties and resume facts. Treat comparable "
+        "work across titles or industries as direct evidence where the responsibilities and scope match. "
+        "Use qualification_fit transferable for meaningful overlaps with an important required "
+        "responsibility still unproven, and gap for a clear essential blocker. Use direct for evidence "
+        "of the core required work. Treat preferred qualifications as preferences. Consider stated "
+        "required years, seniority, and scale. Use null when years or work mode is unstated. "
         "In evidence, copy 1 to 3 distinct verbatim phrases about the work or qualifications. "
         "In profile_evidence, copy relevant resume IDs. Use at least one ID for fit 4 or 5. "
         "Give a short one-line reason and put meaningful gaps in flags.\n"
-        f"Rubrics\n{rubrics_text}\n"
+        f"Work alignment rubrics\n{rubrics_text}\n"
         f"Career goals\n{json.dumps(profile.goals, ensure_ascii=False)}\n"
         f"Resume facts by ID\n{json.dumps(profile.facts, ensure_ascii=False)}\n"
         f"Job posting\n{excerpt}"

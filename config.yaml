@@ -5,25 +5,25 @@
     "post_at": "07:00"
   },
   "selection": {
-    "posting_max_age_days": 21,
+    "posting_max_age_days": 30,
     "unshown_retention_days": 14,
-    "minimum_fit": 4,
-    "max_daily_picks": 3,
-    "max_picks_per_track": 1
+    "minimum_resume_fit": 4,
+    "minimum_work_alignment": 3,
+    "max_daily_picks": 3
   },
   "location": {
     "radius_miles": 50
   },
   "tracks": {
     "da": {
-      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"operations analyst\"",
-      "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior"],
+      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"operations analyst\" OR \"analytics analyst\" OR \"analytics associate\" OR \"product analytics\" OR \"growth analyst\" OR \"risk analyst\" OR \"pricing analyst\" OR \"forecasting analyst\" OR \"marketing analyst\"",
+      "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior", "credit performance", "risk analytics", "pricing strategy", "experiment design"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/da.md"
     },
     "ds": {
-      "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\"",
-      "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects"],
+      "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"decision science\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\" OR \"marketing science\" OR \"pricing scientist\" OR \"forecasting scientist\"",
+      "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects", "optimization models", "credit risk models", "pricing experiments"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/ds.md"
     },
@@ -32,6 +32,12 @@
       "description_terms": ["language models", "model evaluation", "model training", "fine tuning", "post-training", "retrieval-augmented generation", "inference pipelines", "agentic workflows", "evaluation harnesses", "design and run evaluations", "MCP servers", "MCP server", "model serving", "LLM applications", "machine learning models", "LLM agents"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/mle.md"
+    },
+    "biz": {
+      "title_query": "\"strategic finance\" OR \"finance strategy\" OR \"corporate finance\" OR \"finance analyst\" OR \"financial analyst\" OR \"financial planning and analysis\" OR \"fp&a\" OR \"business operations\" OR \"bizops\" OR \"biz ops\" OR \"strategy and operations\" OR \"strategy operations\" OR \"strategic operations\" OR \"stratops\" OR \"strat ops\" OR \"strategy and analytics\" OR \"strategy analytics\" OR \"business strategy\" OR \"corporate strategy\" OR \"commercial strategy\"",
+      "description_terms": ["financial models", "financial modeling", "financial forecasting", "financial planning", "unit economics", "budget planning", "scenario planning", "strategic planning", "operating plans", "business cases", "operational metrics", "go to market strategy", "business performance", "resource allocation", "revenue forecasting", "business operations", "annual operating plan"],
+      "deny_title_terms": ["intern", "internship", "director", "principal", "distinguished"],
+      "rubric": "rubrics/biz.md"
     }
   },
   "providers": {

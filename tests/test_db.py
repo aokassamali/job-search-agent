@@ -3,7 +3,8 @@ import sqlite3
 
 import pytest
 
-from jobagent.db import DatabaseSchemaError, connect_db, database_counts, initialize_db
+from jobagent.cli import main
+from jobagent.db import DatabaseSchemaError, connect_db, database_counts, initialize_db, read_stored_jobs, save_job_score
 
 
 def _insert_job(connection, posting):
@@ -34,7 +35,7 @@ def test_initialization_preserves_existing_state(database, postings):
         "runs": 0,
     }
     with connect_db(database, read_only=True) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
 
 
 def test_concurrent_initializations_create_one_schema(tmp_path):
@@ -48,13 +49,13 @@ def test_concurrent_initializations_create_one_schema(tmp_path):
 def test_initialization_rejects_a_newer_schema(tmp_path):
     path = tmp_path / "newer.db"
     with connect_db(path) as connection:
-        connection.execute("PRAGMA user_version = 2")
+        connection.execute("PRAGMA user_version = 3")
 
-    with pytest.raises(DatabaseSchemaError, match="found 2"):
+    with pytest.raises(DatabaseSchemaError, match="found 3"):
         initialize_db(path)
 
     with connect_db(path, read_only=True) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
 
 
 def test_initialization_rolls_back_if_schema_creation_fails(tmp_path):
@@ -92,13 +93,71 @@ def test_picks_cannot_repeat_a_slot_or_job(database, postings):
         insert_pick = "INSERT INTO picks (job_id, pick_date, track, rank) VALUES (?, ?, ?, ?)"
         connection.execute(insert_pick, (first, "2026-01-01", "da", 1))
 
-        with pytest.raises(sqlite3.IntegrityError, match="picks.pick_date, picks.track"):
-            connection.execute(insert_pick, (second, "2026-01-01", "da", 1))
+        with pytest.raises(sqlite3.IntegrityError, match="picks.pick_date, picks.rank"):
+            connection.execute(insert_pick, (second, "2026-01-01", "ds", 1))
         with pytest.raises(sqlite3.IntegrityError, match="picks.job_id"):
             connection.execute(insert_pick, (first, "2026-01-02", "da", 1))
-        connection.execute(insert_pick, (second, "2026-01-02", "da", 1))
+        connection.execute(insert_pick, (second, "2026-01-01", "da", 2))
 
     assert database_counts(database)["picks"] == 2
+
+
+def test_cli_migrates_legacy_scores_picks_and_feedback(database, postings):
+    with connect_db(database) as connection:
+        first, second, unshown = (_insert_job(connection, posting) for posting in postings[:3])
+        connection.execute("DROP TABLE job_scores")
+        connection.execute("""
+            CREATE TABLE job_scores (
+                job_id INTEGER NOT NULL REFERENCES jobs(id), model TEXT NOT NULL,
+                track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle', 'other')),
+                fit INTEGER NOT NULL CHECK (fit BETWEEN 1 AND 5), years_required REAL, work_mode TEXT,
+                reason TEXT NOT NULL, evidence TEXT NOT NULL, flags TEXT NOT NULL DEFAULT '[]',
+                scored_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                PRIMARY KEY (job_id, model)
+            ) STRICT
+        """)
+        connection.execute("DROP TABLE picks")
+        connection.execute("""
+            CREATE TABLE picks (
+                job_id INTEGER NOT NULL UNIQUE REFERENCES jobs(id), pick_date TEXT NOT NULL,
+                track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle')),
+                rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3), discord_message_id TEXT UNIQUE,
+                PRIMARY KEY (pick_date, track)
+            ) STRICT
+        """)
+        connection.executemany(
+            "INSERT INTO job_scores (job_id, model, track, fit, reason, evidence) VALUES (?, 'fixture-model', ?, 4, 'Saved', '[]')",
+            [(first, "da"), (second, "ds"), (unshown, "da")],
+        )
+        connection.executemany(
+            "INSERT INTO picks VALUES (?, '2026-12-09', ?, 1, ?)",
+            [(first, "da", "100"), (second, "ds", "101")],
+        )
+        connection.execute(
+            "INSERT INTO feedback (job_id, action, discord_interaction_id) VALUES (?, 'later', '200')",
+            (first,),
+        )
+        connection.execute("PRAGMA user_version = 1")
+
+    assert main(["--data-dir", str(database.parent), "status"]) == 0
+    initialize_db(database)
+    with connect_db(database, read_only=True) as connection:
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute("SELECT job_id, rank, discord_message_id FROM picks ORDER BY rank").fetchall() == [
+            (first, 1, "100"), (second, 2, "101"),
+        ]
+        assert connection.execute("SELECT job_id, discord_interaction_id FROM feedback").fetchall() == [(first, "200")]
+        assert connection.execute("SELECT DISTINCT work_alignment FROM job_scores").fetchall() == [(None,)]
+    assert [job.id for job in read_stored_jobs(database) if not job.already_seen] == [unshown]
+
+    assert save_job_score(database, unshown, "fixture-model", {
+        "fit": 4, "work_alignment": 3, "track": "biz", "years_required": None, "work_mode": None,
+        "reason": "Verified business experience.", "evidence": ["Build financial models"], "flags": [],
+    })
+    with connect_db(database, read_only=True) as connection:
+        assert connection.execute(
+            "SELECT track, fit, work_alignment FROM job_scores WHERE job_id = ?", (unshown,),
+        ).fetchall() == [("biz", 4, 3)]
 
 
 def test_feedback_requires_a_job_and_deduplicates_discord_retries(database, postings):

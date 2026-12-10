@@ -8,7 +8,34 @@ import sqlite3
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+_SCORES_SCHEMA = """
+    CREATE TABLE job_scores (
+        job_id INTEGER NOT NULL REFERENCES jobs(id),
+        model TEXT NOT NULL,
+        track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle', 'biz', 'other')),
+        fit INTEGER NOT NULL CHECK (fit BETWEEN 1 AND 5),
+        work_alignment INTEGER CHECK (work_alignment BETWEEN 1 AND 5),
+        years_required REAL CHECK (years_required >= 0),
+        work_mode TEXT CHECK (work_mode IN ('remote', 'hybrid', 'onsite')),
+        reason TEXT NOT NULL,
+        evidence TEXT NOT NULL CHECK (json_valid(evidence) AND json_type(evidence) = 'array'),
+        flags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(flags) AND json_type(flags) = 'array'),
+        scored_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        PRIMARY KEY (job_id, model)
+    ) STRICT
+    """
+_PICKS_SCHEMA = """
+    CREATE TABLE picks (
+        job_id INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
+        pick_date TEXT NOT NULL,
+        track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle', 'biz')),
+        rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3),
+        discord_message_id TEXT UNIQUE,
+        PRIMARY KEY (pick_date, rank)
+    ) STRICT
+    """
 
 _SCHEMA = (
     """
@@ -26,31 +53,8 @@ _SCHEMA = (
         dedupe_key TEXT NOT NULL UNIQUE
     ) STRICT
     """,
-    """
-    CREATE TABLE job_scores (
-        job_id INTEGER NOT NULL REFERENCES jobs(id),
-        model TEXT NOT NULL,
-        track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle', 'other')),
-        fit INTEGER NOT NULL CHECK (fit BETWEEN 1 AND 5),
-        years_required REAL CHECK (years_required >= 0),
-        work_mode TEXT CHECK (work_mode IN ('remote', 'hybrid', 'onsite')),
-        reason TEXT NOT NULL,
-        evidence TEXT NOT NULL CHECK (json_valid(evidence) AND json_type(evidence) = 'array'),
-        flags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(flags) AND json_type(flags) = 'array'),
-        scored_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-        PRIMARY KEY (job_id, model)
-    ) STRICT
-    """,
-    """
-    CREATE TABLE picks (
-        job_id INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
-        pick_date TEXT NOT NULL,
-        track TEXT NOT NULL CHECK (track IN ('da', 'ds', 'mle')),
-        rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3),
-        discord_message_id TEXT UNIQUE,
-        PRIMARY KEY (pick_date, track)
-    ) STRICT
-    """,
+    _SCORES_SCHEMA,
+    _PICKS_SCHEMA,
     """
     CREATE TABLE feedback (
         id INTEGER PRIMARY KEY,
@@ -107,12 +111,43 @@ def initialize_db(path: Path) -> None:
         version = _schema_version(connection)
         if version == SCHEMA_VERSION:
             return
-        if version != 0:
+        if version == 0:
+            for statement in _SCHEMA:
+                connection.execute(statement)
+        elif version == 1:
+            _upgrade_ranked_picks(connection)
+        else:
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
-
-        for statement in _SCHEMA:
-            connection.execute(statement)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def upgrade_db_if_needed(path: Path) -> None:
+    with connect_db(path, read_only=True) as connection:
+        version = _schema_version(connection)
+    if version == 1:
+        initialize_db(path)
+
+
+def _upgrade_ranked_picks(connection: sqlite3.Connection) -> None:
+    connection.execute("ALTER TABLE job_scores RENAME TO job_scores_v1")
+    connection.execute(_SCORES_SCHEMA)
+    connection.execute("""
+        INSERT INTO job_scores (
+            job_id, model, track, fit, years_required, work_mode, reason, evidence, flags, scored_at
+        )
+        SELECT job_id, model, track, fit, years_required, work_mode, reason, evidence, flags, scored_at
+        FROM job_scores_v1 ORDER BY rowid
+    """)
+    connection.execute("DROP TABLE job_scores_v1")
+    connection.execute("ALTER TABLE picks RENAME TO picks_v1")
+    connection.execute(_PICKS_SCHEMA)
+    connection.execute("""
+        INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id)
+        SELECT job_id, pick_date, track,
+               ROW_NUMBER() OVER (PARTITION BY pick_date ORDER BY rank, job_id), discord_message_id
+        FROM picks_v1
+    """)
+    connection.execute("DROP TABLE picks_v1")
 
 
 def database_counts(path: Path) -> dict[str, int]:
@@ -155,7 +190,9 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False) -> Iterator[St
         rows = connection.execute(
             """
             SELECT jobs.*,
-                   (? AND EXISTS(SELECT 1 FROM job_scores WHERE job_id = jobs.id))
+                   (? AND EXISTS(
+                       SELECT 1 FROM job_scores WHERE job_id = jobs.id AND work_alignment IS NOT NULL
+                   ))
                    OR EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id)
                    OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
             FROM jobs
@@ -183,9 +220,9 @@ def save_job_score(
         cursor = connection.execute(
             """
             INSERT INTO job_scores (
-                job_id, model, track, fit, years_required, work_mode, reason, evidence, flags
+                job_id, model, track, fit, work_alignment, years_required, work_mode, reason, evidence, flags
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE NOT ? OR (
                 NOT EXISTS (SELECT 1 FROM picks WHERE job_id = ?)
                 AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = ?)
@@ -193,16 +230,19 @@ def save_job_score(
             ON CONFLICT (job_id, model) DO UPDATE SET
                 track = excluded.track,
                 fit = excluded.fit,
+                work_alignment = excluded.work_alignment,
                 years_required = excluded.years_required,
                 work_mode = excluded.work_mode,
                 reason = excluded.reason,
                 evidence = excluded.evidence,
                 flags = excluded.flags,
                 scored_at = excluded.scored_at
-            WHERE ?
+            WHERE (? OR (job_scores.work_alignment IS NULL AND excluded.work_alignment IS NOT NULL))
+              AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = job_scores.job_id)
+              AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = job_scores.job_id)
             """,
             (
-                job_id, model, score["track"], score["fit"], score["years_required"],
+                job_id, model, score["track"], score["fit"], score.get("work_alignment"), score["years_required"],
                 score["work_mode"], score["reason"], json.dumps(score["evidence"]),
                 json.dumps(score["flags"]),
                 refresh_unshown, job_id, job_id, refresh_unshown,

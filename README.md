@@ -1,10 +1,10 @@
 # Job Search Agent
 
-A local job-search pipeline for surfacing up to one data analyst, one data scientist, and one ML engineer role a day. Each pick should explain the fit with evidence from the posting. The owner handles application answers and submission.
+A local job-search pipeline that ranks up to three jobs a day by work alignment and resume fit. It searches data, ML, business operations, strategy, and finance roles. Each pick explains the fit with evidence from the posting. The owner handles application answers and submission.
 
 ## Current checkpoint
 
-Milestone 5 posts the saved shortlist to Discord and records feedback from its buttons. The starter boards are Anthropic and StackAdapt on Greenhouse, Wealthfront on Lever, and Modal and Vanta on Ashby.
+Milestone 5 posts the ranked shortlist to Discord and records feedback from its buttons. The default employer feeds are listed in [sample_data/public_boards.yaml](sample_data/public_boards.yaml).
 
 ## Run from a local clone
 
@@ -20,8 +20,8 @@ uv run --locked jobagent filter
 
 `filter` reads the database and prints eligible jobs and rejection counts. Use `filter --json` to inspect each posting's decision or `filter --config PATH` to use a custom policy.
 
-- The 21-day window uses the publication date when available and the first-seen time otherwise. Jobs already scored, picked, or acted on are excluded from another triage pass.
-- The track queries and deny lists in `config.yaml` match titles. A title miss can qualify when its duties contain at least two configured signals for a track. Overlapping matches remain one posting with multiple possible tracks.
+- The 30-day window uses the publication date when available and the first-seen time otherwise. Jobs with a current score, a saved pick, or feedback are excluded from the usual triage pass.
+- Title queries, deny lists, and job duties determine which tracks reach triage. Two configured duty signals can identify a track under an adjacent or generic title. Overlapping matches remain one posting with multiple possible tracks.
 - The location check accepts US-remote options or a listed place within 50 straight-line miles of the Fremont 94539 reference point. A posting needs a qualifying location before it reaches the model.
 - Greenhouse, Lever, and Ashby are low effort. Workday is high effort. Other application systems receive an unknown label.
 
@@ -49,7 +49,9 @@ uv run --locked jobagent triage
 uv run --locked jobagent status
 ```
 
-Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh previously scored roles that are still eligible and unshown, for example after updating your resume. Each replacement requires a valid new score. Triage validates quotes against the role details and resume IDs against the profile, then retries an invalid response once. A score of 4 or 5 requires a direct qualifications match. A 5 also requires multiple distinct pieces of evidence from the posting and the profile. The saved explanation uses the cited resume fact. Model calls and rejection reasons are written to `data/traces/`.
+Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh previously scored roles that are still eligible and unshown, for example after updating your resume. Each replacement requires a valid new score. Triage grades work alignment from the duties and goals, and grades resume fit from the documented work and required qualifications. Resume fit of 4 or 5 requires evidence of core qualifications. Triage validates the job quotes and resume IDs, then retries an invalid response once. Model calls and rejection reasons are written to `data/traces/`.
+
+On upgrade, the agent migrates the local database to schema 2. Existing picks, feedback, and Discord message IDs are carried forward. Eligible scores from the previous schema enter the next triage pass with the new rubric.
 
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 
@@ -61,9 +63,9 @@ Stop `llama-server` with Ctrl+C when triage finishes to release the model's memo
 uv run --locked jobagent select
 ```
 
-`select` saves up to one pick per track with fit 4 or higher. Ties favor lower application effort, fresher postings, and target companies, in that order. It keeps saved slots stable if you run it again on the same day and avoids jobs that already have a pick or feedback. Unshown scores are eligible for 14 days from scoring.
+`select` saves up to three picks overall. The default floors are work alignment 3 and resume fit 4. Sort by the average of those two scores, then higher resume fit, lower application effort, fresher postings, and target companies. Saved ranks hold for the day, and the agent skips past picks and jobs with feedback. Unshown scores are eligible for 14 days from scoring.
 
-Use `select --json` to read the daily slots, including a null for each empty track.
+Use `select --json` to read the ordered picks. The list is empty when no posting clears both floors.
 
 ## Deliver to Discord
 

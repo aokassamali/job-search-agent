@@ -15,8 +15,8 @@ _END_HEADING = re.compile(
 _DUTY = re.compile(
     r"(?:^|:\s*|\byou (?:will|must)\s*|\byou['’]ll\s*|\bresponsible for\s*)"
     r"\s*[-•]?\s*(?:advise|analy[sz]e|architect|benchmark|build|conduct|create|define|deliver|design|develop|"
-    r"estimate|evaluate|forecast|help|implement|improve|instrument|integrate|lead|measure|monitor|own|"
-    r"prototype|run|ship|train|use|write)\b",
+    r"estimate|evaluate|forecast|help|implement|improve|instrument|integrate|lead|manage|measure|model|"
+    r"monitor|own|partner|prepare|prototype|run|ship|support|train|use|write)\b",
     re.IGNORECASE,
 )
 _QUALIFICATION = re.compile(

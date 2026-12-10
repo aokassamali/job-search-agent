@@ -8,7 +8,7 @@ import sys
 
 import httpx
 
-from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, database_counts, initialize_db
+from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
 from jobagent.pipeline.fetch import ingest_boards
 from jobagent.pipeline.filters import filter_database, load_filter_policy
@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         if not db_path.is_file():
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
             return 1
+        upgrade_db_if_needed(db_path)
 
         if args.command == "filter":
             _filter(db_path, args.config, json_output=args.json)
@@ -193,11 +194,14 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
         print(json.dumps(asdict(selection), ensure_ascii=False))
         return
     print(f"Daily picks for {selection.date}")
-    for track, pick in selection.picks.items():
-        if pick is None:
-            print(f"  {track.upper()} — No pick today.")
-            continue
-        print(f"  {track.upper()} — {pick.company} — {pick.title} ({pick.fit}/5)")
+    if not selection.picks:
+        print("  No qualifying picks today.")
+    for pick in selection.picks:
+        print(f"  {pick.rank}. {pick.company} — {pick.title} [{pick.track.upper()}]")
+        if pick.work_alignment is None:
+            print(f"      Saved fit {pick.fit}/5")
+        else:
+            print(f"      Work alignment {pick.work_alignment}/5 · Resume fit {pick.fit}/5")
         print(f"      {pick.location or 'Location missing'}, {pick.ats}, {pick.effort} effort")
         print(f"      {pick.reason}")
         for quote in pick.evidence:

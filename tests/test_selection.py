@@ -19,7 +19,7 @@ def add_score(database, postings):
     posting = Job(**postings[0])
 
     def add(
-        name, *, track="da", fit=4, ats="greenhouse", company="Example Company",
+        name, *, track="da", fit=4, alignment=4, ats="greenhouse", company="Example Company",
         posted="2026-12-06T00:00:00Z", scored=NOW, location="San Francisco, CA",
     ):
         job = replace(
@@ -29,15 +29,15 @@ def add_score(database, postings):
         assert save_jobs(database, [job]) == 1
         with connect_db(database) as connection:
             job_id, = connection.execute("SELECT id FROM jobs WHERE dedupe_key = ?", (name,)).fetchone()
-        _score(database, job_id, "fixture-model", track, fit, scored)
+        _score(database, job_id, "fixture-model", track, fit, scored, alignment=alignment)
         return job_id
 
     return add
 
 
-def _score(database, job_id, model, track, fit, date):
+def _score(database, job_id, model, track, fit, date, *, alignment=4):
     assert save_job_score(database, job_id, model, {
-        "fit": fit, "track": track, "years_required": None, "work_mode": "hybrid",
+        "fit": fit, "work_alignment": alignment, "track": track, "years_required": None, "work_mode": "hybrid",
         "reason": "The job involves product experimentation.", "evidence": ["Design controlled experiments"],
         "flags": [],
     })
@@ -48,23 +48,33 @@ def _score(database, job_id, model, track, fit, date):
         )
 
 
-def test_select_orders_by_fit_effort_recency_then_target(database, sample_data, add_score):
+def test_select_orders_ties_by_effort_recency_and_target_without_track_quotas(database, sample_data, add_score):
     add_score("Data Analyst Recent Workday", ats="workday", posted="2026-12-09T00:00:00Z", company="Target")
-    add_score("Data Analyst Older Target", company="Target", posted="2026-12-05T00:00:00Z")
-    add_score("Data Analyst Unlisted")
+    older = add_score("Data Analyst Older Target", company="Target", posted="2026-12-05T00:00:00Z")
+    unlisted = add_score("Data Analyst Unlisted")
     chosen = add_score("Data Analyst Tied Target", company="Target")
-    add_score("Data Scientist Easy", track="ds", fit=4)
-    strong = add_score("Data Scientist Better", track="ds", fit=5, ats="workday")
-    add_score("Research Engineer Under Threshold", track="mle", fit=3)
-    add_score("Other Track", track="other", fit=5)
 
     result = select_daily(database, sample_data.parent / "config.yaml", {"Target"}, now=NOW)
 
     assert result.date == "2026-12-09"
-    assert result.picks["da"].job_id == chosen
-    assert result.picks["ds"].job_id == strong
-    assert result.picks["mle"] is None
-    assert database_counts(database)["picks"] == 2
+    assert [pick.job_id for pick in result.picks] == [chosen, unlisted, older]
+    assert [pick.rank for pick in result.picks] == [1, 2, 3]
+    assert {pick.track for pick in result.picks} == {"da"}
+    assert database_counts(database)["picks"] == 3
+
+
+def test_select_requires_both_score_floors_and_orders_by_average(database, sample_data, add_score):
+    first = add_score("Pricing Scientist", track="ds", fit=5, alignment=4, ats="workday")
+    second = add_score("Product Analyst", track="da", fit=4, alignment=5)
+    third = add_score("Strategic Finance Associate", track="biz", fit=4, alignment=3)
+    add_score("Poor Work Alignment", fit=5, alignment=2)
+    add_score("Insufficient Resume Fit", fit=3, alignment=5)
+    add_score("Outside Search Scope", track="other", fit=5, alignment=5)
+
+    result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
+
+    assert [pick.job_id for pick in result.picks] == [first, second, third]
+    assert (result.picks[2].work_alignment, result.picks[2].fit) == (3, 4)
 
 
 def test_select_is_repeatable_and_remembers_prior_picks(database, sample_data, add_score):
@@ -75,12 +85,11 @@ def test_select_is_repeatable_and_remembers_prior_picks(database, sample_data, a
 
     same_day = select_daily(database, config, set(), now=NOW + timedelta(hours=1))
     next_day = select_daily(database, config, set(), now=NOW + timedelta(days=1))
-    third_day = select_daily(database, config, set(), now=NOW + timedelta(days=2))
 
-    assert original.picks["da"].job_id == first
-    assert same_day == original
-    assert next_day.picks["da"].job_id == better
-    assert third_day.picks["da"] is None
+    assert original.picks[0].job_id == first
+    assert same_day.picks[0] == original.picks[0]
+    assert same_day.picks[1].job_id == better
+    assert next_day.picks == ()
     assert database_counts(database)["picks"] == 2
 
 
@@ -93,7 +102,7 @@ def test_concurrent_selects_save_one_set(database, sample_data, add_score):
     first, second = reports
 
     assert first == second
-    assert database_counts(database)["picks"] == 1
+    assert database_counts(database)["picks"] == 2
 
 
 def test_select_excludes_skipped_out_of_area_and_expired_scores(database, sample_data, add_score):
@@ -108,30 +117,29 @@ def test_select_excludes_skipped_out_of_area_and_expired_scores(database, sample
 
     result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
 
-    assert result.picks["da"].job_id == retained
-    assert result.picks["ds"] is None
+    assert [pick.job_id for pick in result.picks] == [retained]
 
 
 def test_select_uses_latest_score_instead_of_old_fit(database, sample_data, add_score):
     downgraded = add_score("Data Analyst Revised", fit=5, scored=NOW - timedelta(hours=1))
     _score(database, downgraded, "second-model", "da", 3, NOW)
     result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
-    assert result.picks["da"] is None
+    assert result.picks == ()
 
 
 def test_select_keeps_saved_track_after_another_model_score(database, sample_data, add_score):
     original = add_score("Data Analyst Saved", fit=5)
     config = sample_data.parent / "config.yaml"
-    assert select_daily(database, config, set(), now=NOW).picks["da"].job_id == original
+    assert select_daily(database, config, set(), now=NOW).picks[0].job_id == original
     _score(database, original, "second-model", "ds", 4, NOW + timedelta(minutes=10))
 
     result = select_daily(database, config, set(), now=NOW + timedelta(hours=1))
 
-    assert result.picks["da"].job_id == original
-    assert result.picks["ds"] is None
+    assert len(result.picks) == 1
+    assert (result.picks[0].job_id, result.picks[0].track) == (original, "da")
 
 
-def test_select_cli_saves_json_and_displays_empty_slots(database, sample_data, add_score, capsys):
+def test_select_cli_saves_an_ordered_list_with_both_scores(database, sample_data, add_score, capsys):
     add_score("Data Analyst Sample", scored=datetime.now(UTC))
     args = [
         "--data-dir", str(database.parent), "select", "--config", str(sample_data.parent / "config.yaml"),
@@ -139,10 +147,10 @@ def test_select_cli_saves_json_and_displays_empty_slots(database, sample_data, a
     ]
     assert main([*args, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["picks"]["da"]["fit"] == 4
-    assert report["picks"]["da"]["effort"] == "low"
-    assert report["picks"]["da"]["evidence"] == ["Design controlled experiments"]
-    assert report["picks"]["ds"] is None
+    pick, = report["picks"]
+    assert (pick["rank"], pick["work_alignment"], pick["fit"]) == (1, 4, 4)
+    assert pick["effort"] == "low"
+    assert pick["evidence"] == ["Design controlled experiments"]
     assert main(args) == 0
-    assert "DS — No pick today." in capsys.readouterr().out
+    assert "Work alignment 4/5 · Resume fit 4/5" in capsys.readouterr().out
     assert database_counts(database)["picks"] == 1

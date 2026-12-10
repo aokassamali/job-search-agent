@@ -22,19 +22,20 @@ BOT_ID = 103
 def add_pick(database, postings, sample_data):
     config = sample_data.parent / "config.yaml"
 
-    def add(track):
+    def add(track, *, key=None):
+        key = key or track
         job = replace(
             Job(**postings[0]),
-            title=f"Example {track} role @everyone",
+            title=f"Example {key} role @everyone",
             location="San Francisco, CA",
-            url=f"https://example.com/{track}",
-            dedupe_key=track,
+            url=f"https://example.com/{key}",
+            dedupe_key=key,
         )
         assert save_jobs(database, [job]) == 1
         with connect_db(database) as connection:
-            job_id, = connection.execute("SELECT id FROM jobs WHERE dedupe_key = ?", (track,)).fetchone()
+            job_id, = connection.execute("SELECT id FROM jobs WHERE dedupe_key = ?", (key,)).fetchone()
         assert save_job_score(database, job_id, "fixture-model", {
-            "track": track, "fit": 4, "years_required": None, "work_mode": "hybrid",
+            "track": track, "fit": 4, "work_alignment": 3, "years_required": None, "work_mode": "hybrid",
             "reason": "Experience in product experiments.",
             "evidence": ["Design controlled experiments", "Evaluate activation", "Work with product"],
             "flags": [],
@@ -134,31 +135,37 @@ def _feedback(database):
         ).fetchall()
 
 
-def test_delivery_links_picks_and_updates_empty_slots(database, sample_data, add_pick):
-    picked = add_pick("da")
+def test_delivery_links_ranked_picks_and_updates_an_empty_notice(database, sample_data, add_pick):
     channel = FakeChannel()
 
     async def run():
+        assert await _deliver(database, sample_data, channel) == 0
+        summary, = channel.posts
+        picked = add_pick("biz")
         assert await _deliver(database, sample_data, channel) == 1
-        post, summary = channel.posts
+        post = channel.posts[1]
         embed = post.embeds[0]
-        assert embed.url == "https://example.com/da"
+        assert embed.url == "https://example.com/biz"
         assert "@everyone" not in embed.title
-        for text in ("Data Analyst", "4/5", "San Francisco, CA · Hybrid", "Low effort", "Design controlled experiments"):
+        for text in (
+            "#1 · Business and Finance", "Work alignment 3/5 · Resume fit 4/5",
+            "San Francisco, CA · Hybrid", "Low effort", "Design controlled experiments",
+        ):
             assert text in embed.description
         assert "Work with product" not in embed.description
         assert [button.label for button in post.view.children] == ["Applied", "Skip", "Later"]
         assert post.view.is_persistent()
-        assert "Data Scientist · No pick saved" in summary.embeds[0].description
+        assert summary.embeds[0].description == "Ranked picks today · 1"
         _, ids = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
         assert ids == {picked: str(post.id)}
         assert await _deliver(database, sample_data, channel) == 0
         assert len(channel.posts) == 2
 
-        add_pick("ds")
+        add_pick("biz", key="second")
         assert await _deliver(database, sample_data, channel) == 1
         assert len(channel.posts) == 3
-        assert summary.embeds[0].description == "ML Engineer · No pick saved"
+        assert "#2 · Business and Finance" in channel.posts[2].embeds[0].description
+        assert summary.embeds[0].description == "Ranked picks today · 2"
 
     asyncio.run(run())
 
@@ -171,7 +178,7 @@ def test_empty_day_posts_one_summary_on_reruns(database, sample_data):
         assert await _deliver(database, sample_data, channel) == 0
         notice, = channel.posts
         assert notice.view is None
-        assert notice.embeds[0].description.count("No pick saved") == 3
+        assert notice.embeds[0].description == "No qualifying picks today."
 
     asyncio.run(run())
 
@@ -193,7 +200,7 @@ def test_restart_recovers_message_sent_before_database_write(database, sample_da
         assert await _deliver(database, sample_data, channel) == 0
         _, ids = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
         assert ids == {job_id: str(posted.id)}
-        assert len(channel.posts) == 3
+        assert len(channel.posts) == 2
 
     asyncio.run(run())
 
@@ -219,9 +226,9 @@ def test_skip_button_menu_replay_records_one_feedback_row(database, sample_data,
             await _choose(opened.view, "pay", repeated)
             assert repeated.reply == "Already recorded as Skipped."
         assert _feedback(database) == [("skip", "wrong_work", None, "202")]
-        assert select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW).picks["da"] is None
+        assert select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW).picks == ()
         assert await _deliver(database, sample_data, channel) == 0
-        assert len(channel.posts) == 2
+        assert len(channel.posts) == 1
 
     asyncio.run(run())
 
@@ -346,11 +353,10 @@ def test_discord_login_serializes_buttons_and_deduplication_nonce(database, samp
             await bot.login(SETTINGS.token)
             assert bot.persistent_views and not bot.intents.message_content
             assert all(payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse": []} for payload in payloads)
-            pick, summary = payloads
+            pick, = payloads
             assert [button["custom_id"] for button in pick["components"][0]["components"]] == [
                 "jobagent:applied", "jobagent:skip", "jobagent:later",
             ]
-            assert not summary.get("components")
             _, ids = read_daily_picks(database, config, now=NOW)
             assert ids == {job_id: "1001"}
 
