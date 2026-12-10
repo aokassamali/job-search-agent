@@ -1,7 +1,10 @@
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import asdict
 from pathlib import Path
 import sqlite3
+
+from jobagent.pipeline.normalize import Job
 
 
 SCHEMA_VERSION = 1
@@ -113,6 +116,24 @@ def database_counts(path: Path) -> dict[str, int]:
             table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             for table in _TABLES
         }
+
+
+def save_jobs(path: Path, jobs: list[Job]) -> int:
+    if not jobs:
+        return 0
+    with connect_db(path) as connection:
+        result = connection.executemany(
+            """
+            INSERT INTO jobs (
+                source, company, title, location, url, ats, posted_at, raw_text, dedupe_key
+            ) VALUES (
+                :source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key
+            )
+            ON CONFLICT DO NOTHING
+            """,
+            (asdict(job) for job in jobs),
+        )
+        return result.rowcount
 
 
 def _schema_version(connection: sqlite3.Connection) -> int:

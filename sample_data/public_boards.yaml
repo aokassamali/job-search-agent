@@ -1,0 +1,9 @@
+{
+  "companies": [
+    {"name": "Anthropic", "ats": "greenhouse", "board": "anthropic"},
+    {"name": "StackAdapt", "ats": "greenhouse", "board": "stackadapt"},
+    {"name": "Wealthfront", "ats": "lever", "board": "wealthfront"},
+    {"name": "Modal", "ats": "ashby", "board": "modal"},
+    {"name": "Vanta", "ats": "ashby", "board": "vanta"}
+  ]
+}
