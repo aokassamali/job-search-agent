@@ -9,12 +9,20 @@ Use the Ubuntu clone that already has your private profile, working llama.cpp ex
 ```sh
 cd ~/job-search-agent
 git pull --ff-only
-uv run --locked python ops/install-wsl.py --model "$HOME/models/Qwen3.5-4B-Q6_K.gguf"
+uv run --locked --env-file .env python ops/install-wsl.py --model "$HOME/models/Qwen3.5-4B-Q6_K.gguf"
 systemctl --user is-active jobagent.service
 uv run --locked jobagent status
 ```
 
-Use the path to your own GGUF. The installer finds the executable on the Ubuntu PATH. If you launch it by full path, add `--llama-server /absolute/path/to/llama-server` to the install command. An installation without `--model` uses the local server provided at `providers.triage.base_url`. The chat and status messages stay in your configured Discord server.
+Use the path to your own GGUF. The installer prints the `llama-server` executable it selected and saves its absolute path for the service. To switch builds, rerun the installer with `--llama-server /absolute/path/to/llama-server` or set `JOBAGENT_LLAMA_SERVER` in `.env` before running it. The command-line option takes priority.
+
+With no override, the installer checks the exported Ubuntu PATH, `~/.local/bin`, `~/bin`, and source builds or unpacked releases under `~/llama.cpp`. This includes releases such as `~/llama.cpp/llama-b13132/llama-server`. If it finds multiple distinct builds, it lists their paths. Run the candidate's `--list-devices` command to identify your GPU build, then pass that executable to the installer. To locate executables elsewhere in Ubuntu, run this command.
+
+```sh
+find "$HOME" /opt /usr/local -name llama-server -xtype f -executable -print 2>/dev/null
+```
+
+An installation without a managed model uses the local server provided at `providers.triage.base_url`. The chat and status messages stay in your configured Discord server.
 
 The installer enables a systemd service for your Linux user and registers a Windows task named `Job Search Agent (<distribution>)` for your Windows sign-in. The task holds a foreground WSL client open after terminal windows close. The service checks for due work as soon as it starts. Sleep and power-off pause execution. On a reboot the Windows task runs at sign-in. The installation uses the existing user accounts. [Microsoft WSL systemd guide](https://learn.microsoft.com/en-us/windows/wsl/systemd) · [WSL instance lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/)
 

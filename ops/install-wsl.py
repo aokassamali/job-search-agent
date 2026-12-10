@@ -58,6 +58,40 @@ def required(name: str) -> str:
     return path
 
 
+def find_llama_server(override: str | None) -> str:
+    requested = override or os.environ.get("JOBAGENT_LLAMA_SERVER")
+    name = os.path.expanduser(requested or "llama-server")
+    found = shutil.which(name)
+    if found:
+        return os.path.abspath(found)
+    if requested:
+        raise ValueError(f"Could not execute {requested!r}. Pass the Ubuntu executable file with --llama-server.")
+
+    home = Path.home()
+    for directory in (home / ".local/bin", home / "bin"):
+        user_bin = directory / "llama-server"
+        if shutil.which(str(user_bin)):
+            return str(user_bin)
+
+    # Unpacked releases keep the binary at their root. CMake builds put it in bin.
+    checkout = home / "llama.cpp"
+    matches = {}
+    for pattern in ("llama-server", "*/llama-server", "*/bin/llama-server"):
+        for candidate in sorted(checkout.glob(pattern)):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                matches.setdefault(candidate.resolve(), str(candidate))
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    if matches:
+        choices = "\n  ".join(matches.values())
+        raise ValueError(f"Found multiple llama.cpp builds. Pass your working executable with --llama-server:\n  {choices}")
+    raise ValueError(
+        "Could not find llama-server on the exported PATH, in ~/.local/bin or ~/bin, or under ~/llama.cpp. "
+        "Locate the binary with 'find \"$HOME\" /opt /usr/local -name llama-server -xtype f -executable -print "
+        "2>/dev/null' and pass its path with --llama-server."
+    )
+
+
 def winpath(path: Path) -> str:
     return subprocess.check_output(["wslpath", "-w", str(path)], text=True).strip()
 
@@ -73,9 +107,9 @@ def install(model: Path | None, server: str | None) -> None:
         model = model.expanduser().resolve(strict=True)
         if not model.is_file():
             raise ValueError("--model must be a GGUF file.")
-        server = required(server or "llama-server")
-    if server:
-        server = str(Path(required(server)).absolute())
+    if model or server or os.environ.get("JOBAGENT_MODEL_PATH", "").strip():
+        server = find_llama_server(server)
+        print(f"Using llama-server at {server}", flush=True)
     uv = required("uv")
     tasks = required("schtasks.exe")
     wsl = winpath(Path(required("wsl.exe")))

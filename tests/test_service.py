@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 import os
 from pathlib import Path
 import runpy
+import shutil
 import socket
 import subprocess
 import sys
@@ -163,3 +164,82 @@ def test_wsl_launcher_preserves_paths_and_windows_logon_task_keeps_a_foreground_
     assert "-WindowStyle Hidden" in args
     assert "'--distribution' 'Ubuntu Dev' '--user' 'owner' '--exec' '/bin/sh' '-c'" in args
     assert "systemctl --user start jobagent.service && exec /bin/sleep infinity" in args
+
+
+@pytest.fixture
+def wsl_executables(tmp_path, monkeypatch):
+    def executable(relative, script="exit 0"):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o755)
+        return path
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "path"))
+    monkeypatch.delenv("JOBAGENT_MODEL_PATH", raising=False)
+    monkeypatch.delenv("JOBAGENT_LLAMA_SERVER", raising=False)
+    return executable
+
+
+def test_installer_prefers_an_override_then_exported_path_over_other_builds(wsl_executables, monkeypatch):
+    find = runpy.run_path(str(Path(__file__).resolve().parents[1] / "ops/install-wsl.py"))["find_llama_server"]
+    from_flag = wsl_executables("custom server")
+    from_env = wsl_executables("configured/llama-server")
+    from_path = wsl_executables("path/llama-server")
+    wsl_executables("llama.cpp/build/bin/llama-server")
+    assert find(None) == str(from_path)
+    monkeypatch.setenv("JOBAGENT_LLAMA_SERVER", str(from_env))
+    assert find(None) == str(from_env)
+    assert find(str(from_flag)) == str(from_flag)
+    with pytest.raises(ValueError, match="--llama-server"):
+        find("/missing/explicit/server")
+
+
+def test_discovery_preserves_link_ignores_nonexecutables_and_identifies_distinct_builds(wsl_executables, tmp_path):
+    find = runpy.run_path(str(Path(__file__).resolve().parents[1] / "ops/install-wsl.py"))["find_llama_server"]
+    cpu = wsl_executables("llama.cpp/build/bin/llama-server")
+    cpu.chmod(0o644)
+    with pytest.raises(ValueError, match="exported PATH"):
+        find(None)
+    gpu = wsl_executables("llama.cpp/build-cuda/bin/llama-server")
+    alias = tmp_path / "llama.cpp/llama-server"
+    alias.symlink_to(gpu)
+    assert find(None) == str(alias)
+    cpu.chmod(0o755)
+    with pytest.raises(ValueError, match="multiple") as error:
+        find(None)
+    assert str(alias) in str(error.value) and str(cpu) in str(error.value)
+    shim = wsl_executables(".local/bin/llama-server")
+    assert find(None) == str(shim)
+
+
+@pytest.mark.parametrize("model_source", ["flag", "environment"])
+def test_installer_pins_discovered_build_for_a_service_with_a_clean_path(
+    model_source, wsl_executables, tmp_path, monkeypatch, capsys,
+):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "clone"
+    ops = repo / "ops"
+    ops.mkdir(parents=True)
+    for name in ("install-wsl.py", "jobagent.service"):
+        shutil.copyfile(root / "ops" / name, ops / name)
+    (repo / ".env").touch()
+    model = tmp_path / "test model.gguf"
+    model.touch()
+    server = wsl_executables("llama.cpp/llama-b13132/llama-server", "echo 'fixture server started'")
+    wsl_executables("path/uv", 'exec "$JOBAGENT_LLAMA_SERVER" --version')
+    for name in ("schtasks.exe", "wsl.exe", "powershell.exe", "systemctl"):
+        wsl_executables("path/" + name)
+    wsl_executables("path/wslpath", 'echo "$2"')
+    wsl_executables("path/id", "echo owner")
+    wsl_executables("path/whoami.exe", """echo '"owner","S-1-5-21-100"'""")
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    if model_source == "environment":
+        monkeypatch.setenv("JOBAGENT_MODEL_PATH", str(model))
+    runpy.run_path(str(ops / "install-wsl.py"))["install"](model if model_source == "flag" else None, None)
+    assert f"Using llama-server at {server}" in capsys.readouterr().out
+    start = tmp_path / ".local/share/jobagent/start"
+    result = subprocess.run([str(start)], env={"PATH": "/nonexistent"}, check=True, text=True, capture_output=True)
+    assert result.stdout.strip() == "fixture server started"

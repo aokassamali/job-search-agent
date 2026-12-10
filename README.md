@@ -12,7 +12,7 @@ Stop the manual `jobagent post` process with Ctrl+C. From your Ubuntu clone, pul
 
 ```sh
 git pull --ff-only
-uv run --locked python ops/install-wsl.py --model "$HOME/models/Qwen3.5-4B-Q6_K.gguf"
+uv run --locked --env-file .env python ops/install-wsl.py --model "$HOME/models/Qwen3.5-4B-Q6_K.gguf"
 systemctl --user is-active jobagent.service
 ```
 
