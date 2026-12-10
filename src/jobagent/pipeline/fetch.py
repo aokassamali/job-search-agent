@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import date
 import json
 from pathlib import Path
 
@@ -41,6 +42,30 @@ class FetchResult:
 def fetch_boards(db_path: Path, boards: list[Board]) -> list[FetchResult]:
     with httpx.Client(timeout=15.0) as client:
         return ingest_boards(db_path, boards, PublicBoardClient(client))
+
+
+def boards_for_night(db_path: Path, boards: list[Board], limit: int | None, day: date) -> list[Board]:
+    """Reuse this night's plan and take the least recently scheduled employers first."""
+    if limit is None or not boards:
+        return boards
+    initialize_db(db_path)
+    with connect_db(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        stamp = day.isoformat()
+        selected = {row[0] for row in conn.execute(
+            "SELECT board_key FROM employer_board_plan WHERE run_date=?", (stamp,)
+        )}
+        slots = max(limit - len(selected), 0)
+        if slots:
+            history = dict(conn.execute(
+                "SELECT board_key, MAX(run_date) FROM employer_board_plan WHERE run_date<? GROUP BY board_key", (stamp,)
+            ))
+            remaining = sorted((b for b in boards if b.key not in selected), key=lambda b: history.get(b.key, ""))
+            fresh = [b.key for b in remaining[:slots]]
+            conn.executemany("INSERT INTO employer_board_plan(run_date,board_key) VALUES (?,?)",
+                             ((stamp, key) for key in fresh))
+            selected.update(fresh)
+    return [board for board in boards if board.key in selected]
 
 
 def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed | himalayas.HimalayasFeed]) -> list[FetchResult]:

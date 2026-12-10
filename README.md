@@ -4,7 +4,7 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-Nightly discovery reads eight employer boards by default, pages through US-remote openings on Himalayas, and rotates title and location searches on HiringCafe. SQLite holds the IDs, postings, scores, and delivery receipts. The agent reviews the newest eligible jobs until three qualify for Discord. [Default employer boards](sample_data/public_boards.yaml)
+Nightly discovery checks eight of 16 named employers, pages through US-remote openings on Himalayas, and rotates title and location searches on HiringCafe. Greenhouse, Ashby and Lever expose a separate board for each customer. The agent’s direct coverage is the employer list configured on your machine. Both aggregators search across additional employers. SQLite holds the IDs, postings, scores and delivery receipts. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
@@ -111,11 +111,11 @@ The agent keeps its inventory and review history in `data/agent.db`. Newest elig
 
 | Source | What a successful fetch covers | Nightly behavior |
 | --- | --- | --- |
-| Direct employer boards | Greenhouse hosts Anthropic, StackAdapt, Chime, Affirm and Faire. Ashby hosts Modal and Vanta. Lever hosts Wealthfront. | Fetch each configured board’s public listings and follow Lever pages to the end. |
+| Direct employer boards | Greenhouse hosts Airbnb, Affirm, Anthropic, Chime, Coinbase, DoorDash, Faire, Mercury, Oscar Health and StackAdapt. Ashby hosts Modal, Plaid, Ramp, Snowflake and Vanta. Lever hosts Wealthfront. | Fetch each selected employer’s public listings and follow Lever pages to the end. The default schedules eight employers per night and remembers its place after missed nights. |
 | Himalayas | Remote job board that gathers employer openings and also accepts direct posts. The agent searches its US-remote feed. | Refresh page one and resume older numbered pages for Data Analyst and one rotating phrase. Allow four HTTP requests per local calendar day, including failed attempts. |
 | HiringCafe | Cross-employer search returning up to 25 results per query. | Rotate titles through US-remote, nationwide hybrid/onsite, and metro-centered searches. Allow up to eight searches and ten full descriptions within 20 total HTTP requests per local calendar day, including setup and retries. |
 
-Run `uv run --locked jobagent sources` to see the boards and aggregators enabled on your machine. Every full posting faces the same local title or duties, age, location, pay and required-experience checks before scoring. The query radius helps HiringCafe discover jobs around a metro center. The local office screen checks metro membership from the full posting.
+Run `uv run --locked jobagent sources` to see your employer list, nightly board count and enabled aggregators. The local database tracks the employers selected for each search night. A retry reuses that night’s group. The next run prioritizes employers least recently scheduled, including any newly added employers. Every full posting faces the same local title or duties, age, location, pay and required-experience checks before scoring. The query radius helps HiringCafe find jobs around a metro center.
 
 **Himalayas.** Set the first item in `himalayas.phrases` to the search to run nightly. The remaining phrases rotate. Each page's stable IDs and full descriptions are saved in the same transaction as its page number. Successful pages survive restarts. An empty page ends the walk and the next visit begins a fresh pass. A short page or a repeated ID can occur before the end. Provider estimates and page contents change as employers add and close jobs. Only the US-remote search uses this source. [Himalayas public API](https://himalayas.app/api)
 
@@ -125,7 +125,7 @@ For a read-only report, run `uv run --locked jobagent coverage`. Add `--phrase "
 
 ## Board lists and checks
 
-For a local board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers, and board slugs. Use `fetch --source boards` for just the configured boards, `fetch --boards PATH` for a specific board list, or `fetch --source all --boards PATH` to combine that list with the enabled aggregators. The YAML files use JSON syntax so the standard library can read them.
+For your own board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers and board slugs. Your local file takes precedence over the defaults. Set `employer_boards.per_night` in `config.yaml` to the desired number of employers or `null` to check the whole list every night. One board can require multiple requests for pagination or retries. Use `fetch --source boards` for the scheduled group or `fetch --boards PATH` to explicitly fetch every board in that file. The YAML files use JSON syntax so the standard library can read them.
 
 Run `uv run --locked pytest` to test with fictional postings. For a live smoke test that uses a disposable database, run the following commands.
 

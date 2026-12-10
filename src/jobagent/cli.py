@@ -1,6 +1,7 @@
 import argparse
 from collections import Counter
 from dataclasses import asdict
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 import sqlite3
@@ -9,15 +10,15 @@ import sys
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, connect_db, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
 from jobagent.pipeline.coverage import show_coverage
-from jobagent.pipeline.fetch import fetch_sources
+from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
-from jobagent.scheduler import Pipeline
+from jobagent.scheduler import Pipeline, Schedule
 from jobagent.service import run_service
 from jobagent.sources import himalayas
-from jobagent.sources.boards import load_boards
+from jobagent.sources.boards import load_boards, nightly_board_limit
 from jobagent.sources.hiringcafe_mcp import MAX_REQUESTS_PER_DAY, HiringCafeFeed, cafe_feeds
 
 
@@ -88,8 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     db_path = args.data_dir / "agent.db"
     try:
         if args.command == "sources":
-            boards = load_boards(_board_config(db_path, args.boards))
-            print(f"Direct company boards ({len(boards)})")
+            board_file = _board_config(db_path, args.boards)
+            boards = load_boards(board_file)
+            limit = nightly_board_limit(args.config)
+            nightly = min(limit, len(boards)) if limit is not None else len(boards)
+            print(f"Direct company boards ({len(boards)}) · {nightly} employers per scheduled night")
+            print(f"  Employer list from {board_file}")
             for ats in dict.fromkeys(b.ats for b in boards):
                 print(f"  {ats} · " + ", ".join(b.name for b in boards if b.ats == ats))
             if cafe_feeds(args.config):
@@ -178,11 +183,17 @@ def _board_config(db_path: Path, override: Path | None) -> Path:
 
 def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) -> int:
     feeds = load_boards(_board_config(db_path, board_config)) if source in ("all", "boards") else []
+    if feeds and board_config is None:
+        day = Schedule.load(config).cycle(datetime.now(UTC))
+        feeds = boards_for_night(db_path, feeds, nightly_board_limit(config), day)
     if source in ("all", "hiringcafe"):
         feeds.extend(cafe_feeds(config))
     if source in ("all", "himalayas"):
         feeds.extend(himalayas.feeds_for(config))
     if not feeds:
+        if source == "boards":
+            print("All employer board slots for this search night have been allocated.")
+            return 0
         raise ValueError(f"Enable {source}.enabled in the fetch configuration.")
     results = fetch_sources(db_path, feeds)
 

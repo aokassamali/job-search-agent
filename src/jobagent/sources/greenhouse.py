@@ -39,12 +39,16 @@ def _pay_ranges(ranges, description: str) -> str | None:
         low, high = (item.get(k) for k in ("min_cents", "max_cents"))
         low = low / 100 if type(low) in (int, float) else None
         high = high / 100 if type(high) in (int, float) else None
-        if "per hour" in context or "hourly" in context or "/hr" in context:
+        # Pay periods in an employer's benefits policy may apply to other employees.
+        hourly = r"\bhourly\b|\bper hour\b|/hr\b"
+        if re.search(hourly, title, re.I) or re.search(r"\bhourly (?:base )?(?:pay|rate|wage)\b|\bpaid per hour\b", context):
             period = "hour"
-        elif "monthly" in context:
+        elif "monthly" in title.casefold() or re.search(r"\bmonthly (?:base )?(?:pay|salary|rate)\b", context):
             period = "month"
-        elif "annual" in context or "year" in context or max(low or 0, high or 0) >= 10000:
+        elif max(low or 0, high or 0) >= 10000 or re.search(r"\b(?:annual|yearly) (?:base )?(?:pay|salary)\b", context):
             period = "year"
+        elif re.search(hourly, context) and max(low or 0, high or 0) < 1000:
+            period = "hour"
         else:
             continue
         bands.append(annual_band(low, high, item.get("currency_type"), period, title, work_schedule=description))

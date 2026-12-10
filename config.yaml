@@ -22,6 +22,7 @@
     "enabled": true,
     "results_per_search": 25
   },
+  "employer_boards": {"per_night": 8},
   "himalayas": {
     "enabled": true,
     "phrases": ["data analyst", "data scientist", "business operations", "machine learning engineer", "product analyst", "operations research analyst", "strategic finance", "corporate strategy"]
@@ -29,15 +30,15 @@
   "tracks": {
     "da": {
       "discovery_phrases": ["data analyst", "product analyst", "business analyst", "risk analyst", "BI analyst", "business intelligence analyst"],
-      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"BI analyst\" OR \"business intelligence analyst\" OR \"operations analyst\" OR \"analytics analyst\" OR \"analytics associate\" OR \"product analytics\" OR \"growth analyst\" OR \"risk analyst\" OR \"pricing analyst\" OR \"forecasting analyst\" OR \"marketing analyst\"",
-      "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior", "credit performance", "risk analytics", "pricing strategy", "experiment design"],
+      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"BI analyst\" OR \"business intelligence analyst\" OR \"operations analyst\" OR \"analytics analyst\" OR \"analytics associate\" OR \"product analytics\" OR \"growth analyst\" OR \"risk analyst\" OR \"pricing analyst\" OR \"forecasting analyst\" OR \"marketing analyst\" OR \"data solutions analyst\" OR \"analyst data analytics\" OR \"marketing insights analyst\"",
+      "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior", "credit performance", "risk analytics", "pricing strategy", "experiment design", "write SQL", "metric definitions", "self serve reporting", "self service analytics"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/da.md"
     },
     "ds": {
       "discovery_phrases": ["data scientist", "operations research analyst", "quantitative analyst"],
-      "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"decision science\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\" OR \"marketing science\" OR \"pricing scientist\" OR \"forecasting scientist\"",
-      "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects", "optimization models", "credit risk models", "pricing experiments"],
+      "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"decision science\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\" OR \"marketing science\" OR \"pricing scientist\" OR \"forecasting scientist\" OR \"ML scientist\"",
+      "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects", "optimization models", "credit risk models", "pricing experiments", "causal measurement", "quasi experimental methods"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/ds.md"
     },
@@ -51,7 +52,7 @@
     "biz": {
       "discovery_phrases": ["business operations", "strategy and operations", "strategic finance", "corporate strategy", "corporate development"],
       "title_query": "\"strategic finance\" OR \"finance strategy\" OR \"corporate finance\" OR \"finance analyst\" OR \"financial analyst\" OR \"financial planning and analysis\" OR \"fp&a\" OR \"business operations\" OR \"bizops\" OR \"biz ops\" OR \"strategy and operations\" OR \"strategy operations\" OR \"strategic operations\" OR \"stratops\" OR \"strat ops\" OR \"strategy and analytics\" OR \"strategy analytics\" OR \"business strategy\" OR \"corporate strategy\" OR \"corporate development\" OR \"strategy & operations\" OR \"commercial strategy\"",
-      "description_terms": ["financial models", "financial modeling", "financial forecasting", "financial planning", "unit economics", "budget planning", "scenario planning", "strategic planning", "operating plans", "business cases", "operational metrics", "go to market strategy", "business performance", "resource allocation", "revenue forecasting", "business operations", "annual operating plan"],
+      "description_terms": ["financial models", "financial modeling", "financial forecasting", "financial planning", "unit economics", "budget planning", "scenario planning", "strategic planning", "operating plans", "business cases", "operational metrics", "go to market strategy", "business performance", "resource allocation", "revenue forecasting", "business operations", "annual operating plan", "valuation models", "commercial due diligence", "market sizing analyses"],
       "deny_title_terms": ["intern", "internship", "director", "principal", "distinguished"],
       "rubric": "rubrics/biz.md"
     }

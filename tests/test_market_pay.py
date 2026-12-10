@@ -98,6 +98,36 @@ def test_structured_hourly_pay_respects_the_published_schedule():
     assert normalize_posting(Board("Example", "ashby", "ex"), raw).salary_bands == "[]"
 
 
+def test_greenhouse_national_salary_and_unrelated_hourly_benefits(cfg):
+    national = "The national base pay range in the United States, including Illinois and Colorado."
+    band = {"title": national, "currency_type": "USD", "min_cents": 7_480_000, "max_cents": 11_000_000,
+            "blurb": "Base salary varies by office. For hourly employees, paid time off accrues per hour worked."}
+    encoded = greenhouse._pay_ranges([band], "")
+    decision, label = assess_salary(encoded, "", 80_000, load_filter_policy(cfg).markets, "San Francisco, CA")
+    assert decision == "eligible" and "$74,800–$110,000 USD annual base" in label and "crosses" in label
+    small = dict(band, min_cents=6_000_000, max_cents=7_500_000)
+    assert assess_salary(greenhouse._pay_ranges([small], ""), "", 80_000, (), "")[0] == "salary_below_floor"
+
+
+def test_ashby_resolves_the_worksite_from_each_office_address(cfg):
+    def office(label, city, state):
+        return {"location": label, "address": {"postalAddress": {
+            "addressLocality": city, "addressRegion": state, "addressCountry": "United States"}}}
+
+    markets = load_filter_policy(cfg).markets
+    job = {**office("New York", "new york", "new york"), "title": "Data Analyst",
+           "applyUrl": "https://example.org/role", "secondaryLocations": [office("Seattle Office", "Seattle", "WA")]}
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"jobs": [job]}))) as http:
+        posting, = ashby.fetch(Board("Example", "ashby", "ex"), PublicBoardClient(http))
+    assert posting.locations == ("New York, New York, United States", "Seattle, WA, United States")
+    assert all(classify_location(label, "", markets=markets) == "target_market" for label in posting.locations)
+    assert classify_location(ashby._location(office("New York", "Albany", "New York"), False), "",
+                             markets=markets) != "target_market"
+    assert ashby._location({"location": "New York"}, False) == "New York"
+    assert ashby._location(office("US-CA-Dublin", "Dublin", "California"), False) == "Dublin, California, United States"
+    assert ashby._location(office("Remote, Canada", "Seattle", "WA"), True) == "Remote, Canada"
+
+
 def test_all_filters_apply_to_unscored_scored_and_pending_deliveries(database, cfg, postings, capsys):
     now = datetime.now(UTC)
     base = replace(Job(**postings[0]), title="Data Analyst", location="Jersey City, NJ", posted_at=now.isoformat())

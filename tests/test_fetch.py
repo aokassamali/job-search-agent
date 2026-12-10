@@ -1,15 +1,73 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 import json
 
 import httpx
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import connect_db, database_counts, save_jobs
-from jobagent.pipeline.fetch import ingest_boards
+from jobagent.db import connect_db, database_counts, initialize_db, save_jobs
+from jobagent.pipeline.fetch import boards_for_night, ingest_boards
 from jobagent.pipeline.normalize import normalize_posting
+from jobagent.scheduler import Pipeline
 from jobagent.sources import lever
 from jobagent.sources.boards import Board, load_boards
 from jobagent.sources.common import PublicBoardClient, RawPosting
+
+
+def test_board_rotation_reuses_a_date_and_resumes_after_days_off(database):
+    boards = [Board(name, "greenhouse", name) for name in "abcde"]
+    start = date(2026, 12, 10)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        batches = list(pool.map(lambda _: boards_for_night(database, boards, 2, start), range(2)))
+    assert batches == [boards[:2], boards[:2]]
+    assert boards_for_night(database, boards, 2, start + timedelta(days=4)) == boards[2:4]
+    assert boards_for_night(database, boards, 2, start + timedelta(days=9)) == [boards[0], boards[4]]
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM employer_board_plan").fetchone()[0] == 6
+    assert boards_for_night(database, boards, None, start) == boards
+
+
+def test_upgrade_preserves_prior_scheduled_employers_and_favors_unseen_boards(database):
+    day = date(2026, 12, 10)
+    boards = [Board(name, "ashby", name) for name in ("a", "b", "c", "d")]
+    with connect_db(database) as conn:
+        conn.execute("DROP TABLE employer_board_plan")
+        conn.execute("PRAGMA user_version=9")
+        conn.execute("INSERT INTO runs(kind,run_date,status,counts) VALUES ('fetch',?,'succeeded',?)",
+                     (day.isoformat(), json.dumps({"sources": {"ashby/a": {}, "ashby/b": {}, "himalayas/search": {}}})))
+    initialize_db(database)
+    assert boards_for_night(database, boards, 2, day) == boards[:2]
+    assert boards_for_night(database, boards, 2, day + timedelta(days=1)) == boards[2:]
+
+
+def test_default_manual_fetch_uses_the_same_board_plan_as_the_scheduler(tmp_path, sample_data, monkeypatch):
+    config = tmp_path / "config.yaml"
+    settings = json.loads((sample_data.parent / "config.yaml").read_text())
+    settings["employer_boards"]["per_night"] = 1
+    settings["hiringcafe"]["enabled"] = settings["himalayas"]["enabled"] = False
+    config.write_text(json.dumps(settings))
+    board_file = tmp_path / "companies.yaml"
+    board_file.write_text(json.dumps({"companies": [
+        {"name": name, "ats": "ashby", "board": name} for name in ("one", "two")
+    ]}))
+    observed = []
+
+    def record(db, feeds):
+        observed.append([feed.key for feed in feeds])
+        return []
+
+    monkeypatch.setattr("jobagent.cli.fetch_sources", record)
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", record)
+    assert main(["--data-dir", str(tmp_path), "fetch", "--config", str(config)]) == 0
+    db = tmp_path / "agent.db"
+    pipeline = Pipeline(db, config, load_boards(board_file), sample_data / "master_resume.yaml")
+    with connect_db(db) as conn:
+        planned, = conn.execute("SELECT run_date FROM employer_board_plan").fetchone()
+    asyncio.run(pipeline.fetch({}, date.fromisoformat(planned)))
+    assert main(["--data-dir", str(tmp_path), "fetch", "--config", str(config), "--boards", str(board_file)]) == 0
+    assert observed == [["ashby/one"], ["ashby/one"], ["ashby/one", "ashby/two"]]
 
 
 def _lever_job(posting, posting_id="example-1"):

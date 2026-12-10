@@ -68,6 +68,9 @@ def hours_per_week(text: str) -> tuple[int, int] | None:
 
 
 def _region(label: str) -> str:
+    if (re.search(r"\b(?:national|nationwide)\b", label, re.I)
+            and not re.search(r"\b(?:except|excluding|outside|other than)\b", label, re.I)):
+        return ""
     value = re.sub(r"\b(?:annual|base|salary|pay|band|range|wage|notice|tier|for|the|in)\b", " ", label, flags=re.I)
     return " ".join(value.strip(" :,-–—").split())
 

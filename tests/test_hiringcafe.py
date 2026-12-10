@@ -17,6 +17,7 @@ from jobagent.pipeline.fetch import ingest_hiringcafe
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job, normalize_job, normalize_posting
+from jobagent.pipeline.titles import title_alternatives
 from jobagent.sources.boards import Board
 from jobagent.sources.common import BoardFetchError, RawPosting
 from jobagent.sources.hiringcafe_mcp import (
@@ -139,7 +140,11 @@ def test_missing_experience_searches_rotate_without_displacing_targeted_queries_
         assert len(plan) + MAX_DETAILS_PER_DAY + 2 <= MAX_REQUESTS_PER_DAY == 20
         for s in plan:
             variants[(s.phrase, s.remote)].add(s.maximum_required_years)
-    assert len(variants) == 138
+    phrases = set()
+    for rule in json.loads(config.read_text())["tracks"].values():
+        phrases.update(phrase.casefold() for phrase in rule["discovery_phrases"])
+        phrases.update(" ".join(terms).casefold() for terms in title_alternatives(rule["title_query"]))
+    assert set(variants) == {(phrase, remote) for phrase in phrases for remote in (False, True)}
     assert all(v == {None, 5} for v in variants.values())
 
 

@@ -47,6 +47,11 @@ def stored_job(postings):
         ("Business Intelligence Analyst", "eligible", ("da",)),
         ("Operations Research Analyst", "eligible", ("ds",)),
         ("Quantitative Analyst", "eligible", ("ds",)),
+        ("Senior Data Solutions Analyst, People Analytics", "eligible", ("da",)),
+        ("Senior Analyst, Data Analytics", "eligible", ("da",)),
+        ("Marketing Insights Analyst, Growth Marketing", "eligible", ("da",)),
+        ("Senior Applied AI/ML Scientist - Retailer Growth", "eligible", ("ds",)),
+        ("Staff Applied AI/ML Scientist", "title_denied", ()),
         ("Business Operations Associate", "eligible", ("biz",)),
         ("Corporate Strategy Analyst", "eligible", ("biz",)),
         ("Corporate Development Associate", "eligible", ("biz",)),
@@ -60,6 +65,22 @@ def test_track_queries_and_deny_terms(stored_job, policy, title, reason, tracks)
 
     assert decision.reason == reason
     assert decision.tracks == tracks
+
+
+def test_adjacent_analytics_title_needs_multiple_quantitative_duties(stored_job, policy):
+    job = replace(stored_job.posting, title="Operations Partner",
+                  raw_text="Write SQL to build client datasets.\nBuild self-serve reporting for leaders.")
+    result = evaluate_job(replace(stored_job, posting=job), policy, cutoff=CUTOFF)
+    assert (result.match_source, result.tracks) == ("description", ("da",))
+    limited = replace(job, raw_text="Write SQL for the team.\nManage the office calendar.")
+    assert evaluate_job(replace(stored_job, posting=limited), policy, cutoff=CUTOFF).reason == "title_mismatch"
+
+
+def test_acquisition_duties_can_qualify_for_corporate_development(stored_job, policy):
+    job = replace(stored_job.posting, title="Senior Analyst, Mergers and Acquisitions",
+                  raw_text="Develop valuation models.\nConduct commercial due diligence.")
+    result = evaluate_job(replace(stored_job, posting=job), policy, cutoff=CUTOFF)
+    assert (result.match_source, result.tracks) == ("description", ("biz",))
 
 
 def test_deny_list_is_track_specific(stored_job, policy):

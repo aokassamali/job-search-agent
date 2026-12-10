@@ -10,13 +10,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from jobagent.db import SCORE_REVISION, connect_db
-from jobagent.pipeline.fetch import fetch_sources
+from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import schedule_timezone
 from jobagent.pipeline.selection import select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
 from jobagent.sources import himalayas
-from jobagent.sources.boards import Board
+from jobagent.sources.boards import Board, nightly_board_limit
 from jobagent.sources.hiringcafe_mcp import MAX_REQUESTS_PER_DAY, HiringCafeFeed, cafe_feeds
 
 
@@ -136,7 +136,8 @@ class Pipeline:
     async def fetch(self, counts: dict, day: date) -> Result:
         sources = {}
         pending = []
-        feeds = [*self.boards, *cafe_feeds(self.config, day), *himalayas.feeds_for(self.config, day)]
+        boards = boards_for_night(self.db, self.boards, nightly_board_limit(self.config), day)
+        feeds = [*boards, *cafe_feeds(self.config, day), *himalayas.feeds_for(self.config, day)]
         for feed in feeds:
             saved = counts.get("sources", {}).get(feed.key)
             if saved and saved["ok"]:

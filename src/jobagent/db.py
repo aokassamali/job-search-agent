@@ -10,7 +10,7 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -91,6 +91,9 @@ _SCHEMA = (
 _TABLES = ("jobs", "job_scores", "picks", "feedback", "runs")
 
 _DISCOVERY_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS employer_board_plan (
+        run_date TEXT NOT NULL, board_key TEXT NOT NULL, PRIMARY KEY(run_date, board_key)
+    ) STRICT""",
     """CREATE TABLE IF NOT EXISTS hiringcafe_jobs (
         external_id TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id)
     ) STRICT""",
@@ -176,10 +179,14 @@ def initialize_db(path: Path) -> None:
             # Older runs counted only total HTTP requests. Allow for the handshake and each successful search.
             connection.execute("""UPDATE hiringcafe_runs SET details=MAX(0, requests - 2 -
                                   (SELECT COUNT(*) FROM json_each(hiringcafe_runs.searches)))""")
-        elif version not in (5, 7, 8):
+        elif version not in (5, 7, 8, 9):
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         for statement in _DISCOVERY_SCHEMA:
             connection.execute(statement)
+        if version:
+            connection.execute("""INSERT OR IGNORE INTO employer_board_plan(run_date,board_key)
+                SELECT r.run_date, s.key FROM runs r, json_each(r.counts, '$.sources') s
+                WHERE r.kind='fetch' AND (s.key LIKE 'greenhouse/%' OR s.key LIKE 'ashby/%' OR s.key LIKE 'lever/%')""")
         job_columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
         if "salary_bands" not in job_columns:
             connection.execute("ALTER TABLE jobs ADD COLUMN salary_bands TEXT CHECK (salary_bands IS NULL OR json_valid(salary_bands))")

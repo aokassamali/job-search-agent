@@ -15,6 +15,16 @@ class Board:
         return f"{self.ats}/{self.slug}"
 
 
+def nightly_board_limit(config_path: Path) -> int | None:
+    settings = json.loads(config_path.read_text(encoding="utf-8")).get("employer_boards", {})
+    if not isinstance(settings, dict):
+        raise ValueError("Set employer_boards to an object.")
+    limit = settings.get("per_night")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("Set employer_boards.per_night to a positive integer or null.")
+    return limit
+
+
 def load_boards(path: Path) -> list[Board]:
     config = json.loads(path.read_text(encoding="utf-8"))
     companies = config.get("companies") if isinstance(config, dict) else None

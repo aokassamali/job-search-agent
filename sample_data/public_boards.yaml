@@ -1,12 +1,20 @@
 {
   "companies": [
-    {"name": "Anthropic", "ats": "greenhouse", "board": "anthropic"},
-    {"name": "StackAdapt", "ats": "greenhouse", "board": "stackadapt"},
-    {"name": "Wealthfront", "ats": "lever", "board": "wealthfront"},
-    {"name": "Modal", "ats": "ashby", "board": "modal"},
-    {"name": "Vanta", "ats": "ashby", "board": "vanta"},
     {"name": "Chime", "ats": "greenhouse", "board": "chime"},
+    {"name": "Snowflake", "ats": "ashby", "board": "snowflake"},
     {"name": "Affirm", "ats": "greenhouse", "board": "affirm"},
-    {"name": "Faire", "ats": "greenhouse", "board": "faire"}
+    {"name": "Oscar Health", "ats": "greenhouse", "board": "oscar"},
+    {"name": "Faire", "ats": "greenhouse", "board": "faire"},
+    {"name": "DoorDash", "ats": "greenhouse", "board": "doordashusa"},
+    {"name": "Wealthfront", "ats": "lever", "board": "wealthfront"},
+    {"name": "Ramp", "ats": "ashby", "board": "ramp"},
+    {"name": "Modal", "ats": "ashby", "board": "modal"},
+    {"name": "Plaid", "ats": "ashby", "board": "plaid"},
+    {"name": "StackAdapt", "ats": "greenhouse", "board": "stackadapt"},
+    {"name": "Mercury", "ats": "greenhouse", "board": "mercury"},
+    {"name": "Vanta", "ats": "ashby", "board": "vanta"},
+    {"name": "Airbnb", "ats": "greenhouse", "board": "airbnb"},
+    {"name": "Anthropic", "ats": "greenhouse", "board": "anthropic"},
+    {"name": "Coinbase", "ats": "greenhouse", "board": "coinbase"}
   ]
 }
