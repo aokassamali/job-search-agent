@@ -51,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     triage_parser = commands.add_parser("triage", help="Score eligible postings against a resume profile")
     triage_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Triage configuration")
     triage_parser.add_argument("--profile", type=Path, help="Resume profile (default: master_resume.yaml in the data directory)")
-    triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of unscored postings to process")
+    triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of eligible postings to process")
+    triage_parser.add_argument("--rescore", action="store_true", help="Refresh eligible, unshown scores")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -87,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "triage":
             profile = args.profile or args.data_dir / "master_resume.yaml"
-            summary = triage_database(db_path, args.config, profile, limit=args.limit)
+            summary = triage_database(db_path, args.config, profile, limit=args.limit, rescore=args.rescore)
             for job_id, error in summary.failed:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
             print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")

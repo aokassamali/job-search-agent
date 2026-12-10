@@ -30,8 +30,10 @@ uv run --locked jobagent filter
 Start a llama.cpp server with a local instruct GGUF and keep its terminal open while triage runs. The configured API is `http://127.0.0.1:8080/v1`. The server reports the default model through `/v1/models`.
 
 ```sh
-llama-server -m /path/to/instruct-model.gguf -ngl 99 -c 8192 -np 2 --host 127.0.0.1 --port 8080
+llama-server -m /path/to/instruct-model.gguf -ngl 99 -c 16384 -np 2 --host 127.0.0.1 --port 8080
 ```
+
+With llama.cpp build 13132, these settings give each of the two slots 8,192 tokens. That leaves room for a complete resume, a long posting, and the structured answer.
 
 Run the server in the same WSL distribution as the agent. If triage cannot reach `/v1/models`, wait for the model to load and check the address from a second WSL terminal.
 
@@ -40,14 +42,14 @@ curl -fsS http://127.0.0.1:8080/health
 curl -fsS http://127.0.0.1:8080/v1/models
 ```
 
-Place your short resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Put your strongest bullets first. The scorer reads up to ten and uses their IDs to ground strong matches. Optional `goals` guide how it weighs the job's duties and career value. An optional `experience_years_upper_bound` caps fit at 3 when a stated minimum exceeds the total experience documented by the resume. You can add private copies of the track rubrics under `data/rubrics/`.
+Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Include the experience, research, education, and skills you want scored. Triage sends every resume entry and the full stored posting to the model. It uses resume IDs to ground strong matches. Optional `goals` guide how it weighs the job's duties and career value. An optional `experience_years_upper_bound` caps fit at 3 when a stated minimum exceeds the total experience documented by the resume. You can add private copies of the track rubrics under `data/rubrics/`.
 
 ```sh
 uv run --locked jobagent triage
 uv run --locked jobagent status
 ```
 
-Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Triage validates quotes against the role excerpt and resume IDs against the profile, then retries an invalid response once. A score of 4 or 5 requires a direct qualifications match. A 5 also requires multiple distinct pieces of evidence from the posting and the profile. The saved explanation uses the cited resume fact. Model calls and rejection reasons are written to `data/traces/`.
+Use `--profile PATH` to choose a different profile or `--limit N` to try a small batch. Use `--rescore` to refresh previously scored roles that are still eligible and unshown, for example after updating your resume. Each replacement requires a valid new score. Triage validates quotes against the role details and resume IDs against the profile, then retries an invalid response once. A score of 4 or 5 requires a direct qualifications match. A 5 also requires multiple distinct pieces of evidence from the posting and the profile. The saved explanation uses the cited resume fact. Model calls and rejection reasons are written to `data/traces/`.
 
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 

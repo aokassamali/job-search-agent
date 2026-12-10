@@ -94,9 +94,18 @@ def load_filter_policy(path: Path) -> FilterPolicy:
     return FilterPolicy(age, tuple(rules), radius)
 
 
-def filter_database(path: Path, policy: FilterPolicy, *, now: datetime | None = None) -> list[EligibilityDecision]:
+def filter_database(
+    path: Path,
+    policy: FilterPolicy,
+    *,
+    now: datetime | None = None,
+    include_scored: bool = False,
+) -> list[EligibilityDecision]:
     cutoff = (now if now is not None else datetime.now(UTC)) - timedelta(days=policy.max_age_days)
-    return [evaluate_job(job, policy, cutoff=cutoff) for job in read_stored_jobs(path)]
+    return [
+        evaluate_job(job, policy, cutoff=cutoff)
+        for job in read_stored_jobs(path, include_scored=include_scored)
+    ]
 
 
 def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime) -> EligibilityDecision:

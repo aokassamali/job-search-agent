@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+from textwrap import shorten
 from time import monotonic
 from typing import Literal
 
@@ -57,7 +58,7 @@ def load_profile(path: Path) -> CandidateProfile:
     if not isinstance(bullets, list) or not bullets:
         raise ValueError(f"{path} must contain a nonempty bullets list with id and text fields.")
     profile = {}
-    for bullet in bullets[:10]:
+    for bullet in bullets:
         if not isinstance(bullet, dict):
             raise ValueError("Each resume bullet must contain an id and text.")
         identifier, text = bullet.get("id"), bullet.get("text")
@@ -65,7 +66,7 @@ def load_profile(path: Path) -> CandidateProfile:
             raise ValueError("A resume bullet has a missing or invalid id.")
         if identifier in profile or not isinstance(text, str) or not text.strip():
             raise ValueError("Resume bullets must have unique ids and nonempty text.")
-        profile[identifier] = " ".join(text.split())[:220]
+        profile[identifier] = " ".join(text.split())
     goals = data.get("goals", [])
     if not isinstance(goals, list) or any(not isinstance(goal, str) or not goal.strip() for goal in goals):
         raise ValueError("Resume profile goals must be a list of nonempty strings.")
@@ -81,9 +82,13 @@ def triage_database(
     profile_path: Path,
     *,
     limit: int | None = None,
+    rescore: bool = False,
 ) -> TriageRun:
     policy = load_filter_policy(config_path)
-    candidates = [candidate for candidate in filter_database(db_path, policy) if candidate.eligible]
+    candidates = [
+        candidate for candidate in filter_database(db_path, policy, include_scored=rescore)
+        if candidate.eligible
+    ]
     candidates = candidates[:limit]
     if not candidates:
         return TriageRun(0, 0, ())
@@ -119,7 +124,7 @@ def triage_database(
                         failed.append((job.id, attempts[-1]["error"]))
                     else:
                         grounded = _grounded_score(score, profile, job.posting.raw_text)
-                        scored += save_job_score(db_path, job.id, model.model, grounded)
+                        scored += save_job_score(db_path, job.id, model.model, grounded, refresh_unshown=rescore)
     return TriageRun(len(candidates), scored, tuple(sorted(failed)))
 
 
@@ -152,8 +157,7 @@ def _score_job(
     rubrics: dict[str, str],
 ) -> tuple[TriageScore | None, list[dict]]:
     posting = decision.job.posting
-    raw = role_description(posting.raw_text)
-    excerpt = f"{posting.title}\n{posting.location or ''}\n{raw}"
+    excerpt = f"{posting.title}\n{posting.location or ''}\n{posting.raw_text}"
     allowed = ", ".join(decision.tracks)
     rubrics_text = "\n".join(f"{track}: {rubrics[track]}" for track in decision.tracks)
     prompt = (
@@ -176,7 +180,7 @@ def _score_job(
         f"Resume facts by ID\n{json.dumps(profile.facts, ensure_ascii=False)}\n"
         f"Job posting\n{excerpt}"
     )
-    quotes = _quote_choices(raw) or [posting.title]
+    quotes = _quote_choices(role_description(posting.raw_text)) or [posting.title]
     schema = _job_schema(decision.tracks, profile.facts, quotes)
     attempts = []
     for attempt in range(1, 3):
@@ -273,7 +277,10 @@ def _grounded_score(score: TriageScore, profile: CandidateProfile, description: 
     }[score.qualification_fit]
     stored["fit"] = min(score.fit, cap)
     stored["evidence"] = evidence
-    stored["reason"] = f"{label}. {facts[0]}" if facts else f"{label}. Review the stated qualifications."
+    stored["reason"] = (
+        f"{label}. {shorten(facts[0], width=220, placeholder='…')}"
+        if facts else f"{label}. Review the stated qualifications."
+    )
     minimum = experience_minimum(role_description(description))
     if minimum is not None:
         stored["years_required"] = minimum

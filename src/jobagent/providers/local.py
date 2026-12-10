@@ -94,6 +94,11 @@ def _request(client: httpx.Client, method: str, url: str, **kwargs) -> dict:
         response.raise_for_status()
         data = response.json()
     except httpx.HTTPStatusError as error:
+        if _is_context_size_error(error.response):
+            raise LocalModelError(
+                "The full posting and resume exceed the server's context window. "
+                "Increase llama-server's context with -c or use fewer parallel slots."
+            ) from error
         raise LocalModelError(f"The local model returned HTTP {error.response.status_code}.") from error
     except httpx.RequestError as error:
         raise LocalModelError(f"Could not reach the local model at {url}.") from error
@@ -102,3 +107,12 @@ def _request(client: httpx.Client, method: str, url: str, **kwargs) -> dict:
     if not isinstance(data, dict):
         raise LocalModelError("The local server returned an invalid response object.")
     return data
+
+
+def _is_context_size_error(response: httpx.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    try:
+        return response.json()["error"]["type"] == "exceed_context_size_error"
+    except (KeyError, TypeError, ValueError):
+        return False

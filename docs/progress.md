@@ -55,3 +55,9 @@
 - Reproduced the empty response on Qwen3.5 4B Q6_K with llama.cpp build 13132. The previous request spent its 384-token budget on reasoning and returned an empty answer. Requesting reasoning effort `none` let the same posting produce a valid structured score.
 - Added a diagnostic for a server that returns reasoning without an answer. All 128 tests passed, and the earlier Qwen2.5 3B setup still scored a fixture successfully.
 - Replayed the six eligible postings from the five-board snapshot with Qwen3.5 4B. All six scores saved, and the highest score was 3/5, leaving all daily slots empty.
+
+### Complete resume and posting evidence
+
+- Triage sends every resume entry and the complete stored posting to the local scorer. Resume IDs and verified posting quotes ground the explanation.
+- Added `triage --rescore` to refresh eligible, unshown scores. Valid responses update the score, and the save checks for picks or feedback before replacing it. The tests cover complete prompt inputs, a context limit error, and a pick saved during inference. All 132 tests passed.
+- Replayed the six scores with Qwen3.5 4B, the full professional resume, and two 8,192-token slots. All six scores refreshed. The largest completed request used 3,964 tokens with zero context truncation. The model flagged a qualification gap for each of the six, leaving the daily slots empty at the 4/5 selection threshold.

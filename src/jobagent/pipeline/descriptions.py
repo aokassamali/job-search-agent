@@ -44,17 +44,18 @@ _OPTIONAL_EXPERIENCE = re.compile(r"\b(?:preferred|desirable|is a plus|or equiva
 
 
 def role_description(description: str) -> str:
-    """Keep the role details and qualifications within the model's input budget."""
+    """Extract the parts most likely to contain duties and qualifications."""
     role = _ROLE_HEADING.search(description)
     content = description[role.start():] if role else description
     end = _END_HEADING.search(content)
     if end:
         content = content[:end.start()]
-    return content.encode("utf-8")[:5500].decode("utf-8", errors="ignore")
+    return content
 
 
 def normalized_duties(description: str) -> tuple[str, ...]:
-    lines = re.split(r"\n|(?<=[.!?])\s+", role_description(description))
+    excerpt = role_description(description).encode("utf-8")[:5500].decode("utf-8", errors="ignore")
+    lines = re.split(r"\n|(?<=[.!?])\s+", excerpt)
     return tuple(f" {words(line)} " for line in lines if _DUTY.search(line))
 
 

@@ -147,7 +147,7 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
         return inserted.rowcount
 
 
-def read_stored_jobs(path: Path) -> Iterator[StoredJob]:
+def read_stored_jobs(path: Path, *, include_scored: bool = False) -> Iterator[StoredJob]:
     with connect_db(path, read_only=True) as connection:
         connection.execute("BEGIN")
         check_schema(connection)
@@ -155,12 +155,13 @@ def read_stored_jobs(path: Path) -> Iterator[StoredJob]:
         rows = connection.execute(
             """
             SELECT jobs.*,
-                   EXISTS(SELECT 1 FROM job_scores WHERE job_id = jobs.id)
+                   (? AND EXISTS(SELECT 1 FROM job_scores WHERE job_id = jobs.id))
                    OR EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id)
                    OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
             FROM jobs
             ORDER BY jobs.id
             """,
+            (not include_scored,),
         )
         for row in rows:
             fields = dict(row)
@@ -170,19 +171,41 @@ def read_stored_jobs(path: Path) -> Iterator[StoredJob]:
             yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen)
 
 
-def save_job_score(path: Path, job_id: int, model: str, score: dict) -> bool:
+def save_job_score(
+    path: Path,
+    job_id: int,
+    model: str,
+    score: dict,
+    *,
+    refresh_unshown: bool = False,
+) -> bool:
     with connect_db(path) as connection:
         cursor = connection.execute(
             """
             INSERT INTO job_scores (
                 job_id, model, track, fit, years_required, work_mode, reason, evidence, flags
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (job_id, model) DO NOTHING
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE NOT ? OR (
+                NOT EXISTS (SELECT 1 FROM picks WHERE job_id = ?)
+                AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = ?)
+            )
+            ON CONFLICT (job_id, model) DO UPDATE SET
+                track = excluded.track,
+                fit = excluded.fit,
+                years_required = excluded.years_required,
+                work_mode = excluded.work_mode,
+                reason = excluded.reason,
+                evidence = excluded.evidence,
+                flags = excluded.flags,
+                scored_at = excluded.scored_at
+            WHERE ?
             """,
             (
                 job_id, model, score["track"], score["fit"], score["years_required"],
                 score["work_mode"], score["reason"], json.dumps(score["evidence"]),
                 json.dumps(score["flags"]),
+                refresh_unshown, job_id, job_id, refresh_unshown,
             ),
         )
         return cursor.rowcount == 1
