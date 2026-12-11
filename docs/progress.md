@@ -148,3 +148,30 @@
 - Replaying the original jobs with the corrected screen passed 16. The four recovered openings were at Chime, Faire, Modal and Affirm. The eight additional employers were Airbnb, Coinbase, DoorDash, Mercury, Oscar Health, Plaid, Ramp and Snowflake. All eight responded on their verified boards. Their 1,778 distinct listings contributed another 16 eligible openings. Across both samples, 32 jobs at 11 employers passed intake. These counts precede personal scoring.
 - The default schedules eight of the 16 employers per night. Schema 10 recovers company board history from earlier scheduler runs. Replaying the public snapshots on two simulated run dates four days apart covered all 16 employers and 3,051 jobs. Replaying each group on the same date added zero duplicates.
 - All 365 tests passed, including concurrent selection, recovery of the previous board list, omitted nights, manual and scheduled fetches and read-only source reporting. The wheel built. The public verification did not use the owner's résumé, WSL service or Discord.
+
+### FreeHire and Headcount Labs source pilot
+
+Version 0.0.14 adds an opt-in `jobagent source-pilot` command. On December 10, 2026 (Pacific), the live pilot submitted the same 17 batches of title alternatives across all four tracks. It requested one page per batch from each source after counting. FreeHire used its public agent search, newest first by first-recorded time. Headcount used its keyless public MCP, ordered by update time with full descriptions and posting fields. Its response-size limit fit one to four jobs per page. The public comparison consumed zero records from the owner's Headcount account.
+
+The baseline contained 3,170 previously fetched public records from the 16 direct boards (3,051), Himalayas (60) and HiringCafe (59). Each candidate passed through the configured 30-day, metro or US-remote, pay, title or duties, and experience checks. This stage measures the supply of candidates for résumé scoring.
+
+| Live sample | FreeHire | Headcount public MCP |
+| --- | ---: | ---: |
+| Rows returned across the batches | 170 | 43 |
+| Distinct provider IDs | 146 | 42 |
+| Eligible openings after exact ID/link deduplication | 39 | 24 |
+| Exact eligible matches to baseline | 0 | 0 |
+| Additional possible matches by employer and title | 2 | 0 |
+| Eligible with no baseline match by either check | 37 | 24 |
+| Descriptions present / at least 500 characters | 146 / 144 | 42 / 42 |
+| Published in last 7 days / publication date available | 136 / 146 | 11 / 34 |
+| Median age where publication date was available | 0.8 days | 10.3 days |
+| Known application-link types | 146 FreeHire redirects | 23 recognized ATS, 19 other external links |
+
+Across both samples there were 63 eligible openings by exact identity, zero cross-source exact matches and no further cross-source employer/title matches. Sixty-one had no identified counterpart in the baseline. One FreeHire candidate carried an explicit integration-sandbox employer name. Three Headcount employer/title combinations each had multiple eligible requisitions. Different employer names and reposts can conceal additional duplicates. The pages represent different sort orders and sizes. These figures describe that sample and do not estimate catalog sizes, employer verification rates or interview fit.
+
+FreeHire's live search returned 2,421 US results for each of `title:"data analyst"` and `title:"analyst data"` with a 30-day publication filter. `title:"product analyst"` returned 459 and the title-scoped union returned 2,837. A made-up control term returned zero. A follow-up FreeHire pilot run with a ten-record budget resumed the saved offset and added ten previously unseen provider IDs in two requests. Employer career pages corroborated the sampled Leprino Foods Data Scientist I and Mount Sinai Data Analyst II postings. Link-type measurements come from the returned URLs.
+
+Automated tests cover both provider contracts, two search languages, independent source failures, quota uncertainty, concurrent processes, monthly rollover, timestamp windows, stale cursor recovery, overlapping pages, FreeHire's offset ceiling, sparse fields, eligibility, link identity, and read-only baseline comparison. The full suite passed (386 tests) and the wheel built. The owner's authenticated REST run and the incremental yield on subsequent days remain to be measured before deciding whether to enable either source nightly.
+
+[FreeHire API](https://freehire.me/docs/api) · [Headcount query language](https://headcountlabs.com/docs/query-language/) · [Headcount count endpoint](https://headcountlabs.com/docs/job-counts/) · [Headcount quotas](https://headcountlabs.com/docs/rate-limits/) · [Headcount public MCP](https://headcountlabs.com/docs/mcp-tools/)

@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -44,6 +45,14 @@ def main(argv: list[str] | None = None) -> int:
     sources = commands.add_parser("sources", help="List enabled job sources and the configured company boards")
     sources.add_argument("--config", type=Path, default=Path("config.yaml"))
     sources.add_argument("--boards", type=Path, help="Override the local company board list")
+    pilot = commands.add_parser("source-pilot", help="Benchmark FreeHire and Headcount separately from daily picks")
+    pilot.add_argument("--source", choices=("both", "freehire", "headcount"), default="both")
+    pilot.add_argument("--config", type=Path, default=Path("config.yaml"))
+    pilot.add_argument("--baseline-db", type=Path, action="append", help="Read-only inventory to compare (repeatable)")
+    pilot.add_argument("--count-only", action="store_true", help="Count matching pools without fetching job rows")
+    pilot.add_argument("--max-records", type=_positive_int, default=200, help="Maximum rows per source this run")
+    pilot.add_argument("--page-size", type=_positive_int, default=10, help="One page per title batch per run, 1–100")
+    pilot.add_argument("--json", action="store_true", help="Print aggregate metrics and counts by query as JSON")
     coverage = commands.add_parser("coverage", help="Show discovery history, saved pages and review progress")
     coverage.add_argument("--config", type=Path, default=Path("config.yaml"))
     coverage.add_argument("--phrase", help="Limit the search history to this exact phrase")
@@ -88,6 +97,19 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "source-pilot":
+            from jobagent.pipeline.source_pilot import run_pilot
+            from jobagent.pipeline.source_report import show_report
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            result = run_pilot(db_path.with_name("source-pilot.db"), args.config, args.baseline_db or [db_path],
+                               ("freehire", "headcount") if args.source == "both" else (args.source,),
+                               os.getenv("HEADCOUNT_LABS_API_KEY"), max_records=args.max_records,
+                               page_size=args.page_size, count_only=args.count_only)
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                show_report(result)
+            return int(any(r["status"] != "ok" for r in result["run"].values()))
         if args.command == "sources":
             board_file = _board_config(db_path, args.boards)
             boards = load_boards(board_file)

@@ -28,6 +28,23 @@ systemctl --user is-active jobagent.service
 
 The service uses your existing profile and Discord settings. It fetches and scores at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
 
+## Compare FreeHire and Headcount Labs
+
+The optional source pilot compares live listings with your existing SQLite inventory using your current title, duties, metro, US remote, salary and experience rules. It runs independently of the nightly schedule, model and Discord. FreeHire works without a key. For Headcount, add `HEADCOUNT_LABS_API_KEY=your-key` to your local `.env` in WSL. The command reads that variable and sends it only to the Headcount API.
+
+```sh
+uv run --locked --env-file .env jobagent source-pilot
+```
+
+Use `--source freehire` to try just FreeHire, `--count-only` to see the size of each current query window without retrieving job records, or `--json` for the aggregate report. Counts from overlapping title batches can include the same jobs. The default reads up to ten rows from each batch, with at most 200 rows and 60 HTTP requests per source per run. Adjust `--page-size` (1–100) and `--max-records` for a larger pilot. Repeating the command resumes the saved searches.
+
+- Headcount uses `title_advanced`. Each request stays within 200 characters and 64 tokens. The pilot counts the window before fetching rows and splits dense windows by first-seen time to keep short-lived cursors from restarting an entire backfill. After a window is fully covered, the next incremental pass uses `first_seen_since` with six hours of overlap. A rejected cursor restarts its pending time slice.
+- Headcount has a fixed ceiling of **90,000 records per UTC calendar month** for this client. Before each page it checks the account's reported usage and reserves the whole page in SQLite. Missing quota information stops retrieval. A failed request whose charge is uncertain keeps its reservation. The client uses only the jobs count and list GET endpoints. Other clients using the same Headcount account spend from the same allowance.
+- FreeHire uses title-scoped, quoted word groups with at most five alternatives. FreeHire quotes allow words in any order. The agent rechecks the configured Boolean expressions locally and leaves unstated pay and experience eligible. The guest agent endpoint returns descriptions and attributed application redirects. The pilot counts each query, pages by first-recorded date and saves its offset. The live index can shift between offset pages. A search that reaches FreeHire's 10,000-row limit records an incomplete historical window and continues looking for newer postings.
+- `data/source-pilot.db` holds the records, checkpoints and budget. The baseline defaults to a read-only connection to `data/agent.db`. Supply `--baseline-db PATH` to compare another inventory. The report distinguishes stable ID or URL matches from possible employer/title overlaps, counts publication dates separately from first-seen dates, flags explicit test-posting markers, and groups application links by destination type. The 500-character description count measures how much text is available. Personal résumé scores and delivered picks are outside this pilot.
+
+The [December 10 source comparison](docs/progress.md#freehire-and-headcount-labs-source-pilot) records the live results.
+
 ## Run from a local clone
 
 From the repository root with Python 3.12 and uv, run the following commands.
