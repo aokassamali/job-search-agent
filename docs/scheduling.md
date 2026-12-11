@@ -8,6 +8,8 @@ The shipped configuration enables this behavior in `discovery_fallback`. Setting
 
 ## Install once
 
+The default shortlist reviewer uses your Codex sign-in in the same Ubuntu distribution. Run `codex login` once, then `uv run --locked --env-file .env jobagent ranker-status`. The nightly health line records the reviewer or the reason for local fallback when at least two finalists needed ordering. After changing a provider or executable in `.env`, restart `jobagent.service`. [Provider and fallback settings](../README.md#rank-the-finalists-with-a-subscription-cli)
+
 Use the Ubuntu clone that already has your private profile, working llama.cpp executable, and Discord `.env`. Stop any manual `jobagent post` process with Ctrl+C. To have the service release the GPU after scoring, stop your manually started `llama-server` too.
 
 ```sh

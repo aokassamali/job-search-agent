@@ -1,7 +1,10 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import json
+import sys
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,9 +12,17 @@ from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import read_daily_picks, select_daily
+from jobagent.providers import shortlist
+from jobagent.scheduler import Pipeline, read_stages
 
 
 NOW = datetime(2026, 12, 10, 3, tzinfo=UTC)
+
+
+def _enable_review(monkeypatch, review, *, fallback="local"):
+    monkeypatch.setenv("JOBAGENT_SHORTLIST_PROVIDER", "codex_cli")
+    monkeypatch.setenv("JOBAGENT_SHORTLIST_FALLBACK", fallback)
+    monkeypatch.setattr(shortlist, "complete", review)
 
 
 @pytest.fixture
@@ -46,6 +57,215 @@ def _score(database, job_id, model, track, fit, date, *, alignment=7):
             "UPDATE job_scores SET scored_at = ? WHERE job_id = ? AND model = ? AND score_revision = ?",
             (date.isoformat(), job_id, model, SCORE_REVISION),
         )
+
+
+def test_reviewer_only_reorders_first_three_and_does_not_repeat_calls(database, sample_data, add_score, monkeypatch):
+    config = sample_data.parent / "config.yaml"
+    ids = [add_score(f"Data Analyst Candidate {i}", posted=f"2026-12-0{8-i}") for i in range(4)]
+    add_score("Data Analyst Below Fit", posted="2026-12-09", fit=7)
+    add_score("Data Analyst Below Alignment", posted="2026-12-09", alignment=5)
+    with connect_db(database) as conn:
+        conn.execute("UPDATE jobs SET raw_text='Duties: Analyze product metrics using SQL. PRIVATE_SENTINEL' WHERE id=?", (ids[0],))
+        conn.execute("UPDATE job_scores SET reason='Secret resume accomplishment' WHERE job_id=?", (ids[0],))
+    requests = []
+
+    def review(backend, prompt, schema):
+        requests.append(backend)
+        listed = json.loads(prompt.split("Finalists in local order\n")[1])
+        assert [r["id"] for r in listed] == ids[:3]
+        assert {"product metrics", "sql"} <= set(listed[0]["duties_mentioned"])
+        assert not any(s in prompt for s in ("PRIVATE_SENTINEL", "Secret resume", "Candidate 0", "example.com"))
+        return {"order": [ids[1], ids[2], ids[0]]}
+
+    _enable_review(monkeypatch, review, fallback="claude_cli")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: select_daily(database, config, set(), now=NOW), range(2)))
+    assert results[0] == results[1] and [p.job_id for p in results[0].picks] == [ids[1], ids[2], ids[0]]
+    assert results[0].picks[-1].reason == "Secret resume accomplishment"
+    assert read_daily_picks(database, config, now=NOW)[0] == results[0]
+    assert results[0].ranking == "Finalists ranked by codex_cli."
+    assert [p.job_id for p in select_daily(database, config, set(), now=NOW + timedelta(days=1)).picks] == [ids[3]]
+    assert requests == ["codex_cli"]
+    trace, = (database.parent / "traces").glob("*.jsonl")
+    entry = json.loads(trace.read_text())
+    assert entry["job_ids"] == ids[:3] and entry["output"]["order"] == [ids[1], ids[2], ids[0]]
+    assert "Secret resume" not in trace.read_text() and "PRIVATE_SENTINEL" not in trace.read_text()
+
+
+@pytest.mark.parametrize("secondary", [False, True])
+def test_rate_limit_falls_back_to_chosen_provider_then_local(database, sample_data, add_score, monkeypatch, secondary):
+    config = sample_data.parent / "config.yaml"
+    ids = [add_score("Data Analyst One"), add_score("Data Analyst Two")]
+    calls = []
+
+    def review(backend, prompt, schema):
+        calls.append(backend)
+        if backend == "codex_cli":
+            raise shortlist.ReviewFailure("rate limited")
+        assert "Data Analyst One" in prompt and "Analyze activation funnels and product metrics." in prompt
+        assert "The job involves product experimentation." not in prompt
+        return {"order": ids[::-1]}
+
+    _enable_review(monkeypatch, review, fallback="claude_cli" if secondary else "local")
+    result = select_daily(database, config, set(), now=NOW)
+    assert [p.job_id for p in result.picks] == (ids[::-1] if secondary else ids)
+    assert "codex_cli rate limited" in result.ranking
+    assert ("claude_cli" if secondary else "local ranking") in result.ranking
+    select_daily(database, config, set(), now=NOW)
+    assert calls == (["codex_cli", "claude_cli"] if secondary else ["codex_cli"])
+
+
+def test_second_provider_uses_shared_real_day_allowance(database, sample_data, add_score, monkeypatch):
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["providers"]["shortlist"]["daily_call_limit"] = 1
+    path = database.parent / "config.yaml"
+    path.write_text(json.dumps(config))
+    calls = []
+
+    def fail(backend, *args):
+        calls.append(backend)
+        raise shortlist.ReviewFailure("rate limited")
+
+    _enable_review(monkeypatch, fail, fallback="claude_cli")
+    for i, day in enumerate((NOW, NOW + timedelta(days=1))):
+        ids = [add_score(f"Data Analyst Budget {i}-{n}") for n in range(2)]
+        result = select_daily(database, path, set(), now=day)
+        assert [p.job_id for p in result.picks] == ids
+        assert "daily call limit reached" in result.ranking
+    assert calls == ["codex_cli"]
+    with connect_db(database) as db:
+        assert db.execute("SELECT COUNT(call_day) FROM shortlist_reviews").fetchone() == (1,)
+
+
+def test_both_providers_fail_and_existing_scores_still_deliver(database, sample_data, add_score, monkeypatch):
+    config = sample_data.parent / "config.yaml"
+    ids = [add_score("Data Analyst Both One"), add_score("Data Analyst Both Two")]
+
+    def review(backend, prompt, schema):
+        if backend == "codex_cli":
+            raise shortlist.ReviewFailure("timed out")
+        return {"order": [ids[0], ids[0]]}
+
+    _enable_review(monkeypatch, review, fallback="claude_cli")
+    result = select_daily(database, config, set(), now=NOW)
+    assert [pick.job_id for pick in result.picks] == ids
+    assert result.ranking == "Used local ranking (codex_cli timed out, claude_cli invalid response)."
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT COUNT(call_day) FROM shortlist_reviews").fetchone() == (2,)
+
+
+def test_feedback_during_review_invalidates_order_and_replaces_vacancy(database, sample_data, add_score, monkeypatch):
+    config = sample_data.parent / "config.yaml"
+    a, b, c, d = [add_score(f"Data Analyst Race {n}") for n in range(4)]
+
+    def review(backend, prompt, schema):
+        with connect_db(database) as conn:
+            conn.execute("INSERT INTO feedback(job_id,action) VALUES(?,'skip')", (b,))
+        return {"order": [c, b, a]}
+
+    _enable_review(monkeypatch, review, fallback="claude_cli")
+    result = select_daily(database, config, set(), now=NOW)
+    assert [p.job_id for p in result.picks] == [a, c, d]
+    assert "finalists changed" in result.ranking
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM shortlist_reviews").fetchone() == (1,)
+
+
+def test_crash_after_reservation_never_spends_twice(database, sample_data, add_score, monkeypatch):
+    config = sample_data.parent / "config.yaml"
+    ids = [add_score("Data Analyst Crash One"), add_score("Data Analyst Crash Two")]
+    calls = []
+
+    def crash(backend, *args):
+        calls.append(backend)
+        raise KeyboardInterrupt()
+
+    _enable_review(monkeypatch, crash)
+    with pytest.raises(KeyboardInterrupt):
+        select_daily(database, config, set(), now=NOW)
+    result = select_daily(database, config, set(), now=NOW)
+    assert "prior review interrupted" in result.ranking and calls == ["codex_cli"]
+    assert [p.job_id for p in result.picks] == ids
+
+
+def test_late_fill_keeps_existing_rank_and_never_reviews_a_singleton(database, sample_data, add_score, monkeypatch):
+    config = sample_data.parent / "config.yaml"
+    calls = []
+
+    def reverse(backend, prompt, schema):
+        ids = schema["properties"]["order"]["items"]["enum"]
+        calls.append(ids)
+        return {"order": ids[::-1]}
+
+    _enable_review(monkeypatch, reverse)
+    assert not select_daily(database, config, set(), now=NOW).picks
+    first = add_score("Data Analyst First To Arrive")
+    assert select_daily(database, config, set(), now=NOW).picks[0].job_id == first
+    with connect_db(database) as conn:
+        conn.execute("UPDATE picks SET discord_message_id='123' WHERE job_id=?", (first,))
+    second = add_score("Data Analyst Next")
+    third = add_score("Data Analyst Last")
+    result = select_daily(database, config, set(), now=NOW)
+    assert calls == [[second, third]] and [p.job_id for p in result.picks] == [first, third, second]
+    assert read_daily_picks(database, config, now=NOW)[1] == {first: "123"}
+
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_scheduled_rank_reaches_delivery_and_health(database, sample_data, add_score, monkeypatch, limited):
+    config = sample_data.parent / "config.yaml"
+    ids = [add_score(f"Data Analyst Night {i}") for i in range(3)]
+    binary = database.parent / "codex"
+    binary.write_text(f"""#!{sys.executable}
+import sys
+if sys.argv[1:] == ["login", "status"]:
+    print("Logged in using ChatGPT", file=sys.stderr)
+elif {limited}:
+    print("HTTP 429 rate limit", file=sys.stderr)
+    sys.exit(1)
+else:
+    print('{{"order": {ids[::-1]}}}')
+""")
+    binary.chmod(0o700)
+    monkeypatch.delenv("JOBAGENT_SHORTLIST_PROVIDER")  # Exercise the shipped Codex-first configuration.
+    monkeypatch.setenv("JOBAGENT_CODEX_BIN", str(binary))
+    pipeline = Pipeline(database, config, [], sample_data / "master_resume.yaml")
+    deliveries = []
+
+    async def deliver(as_of):
+        saved, _ = read_daily_picks(database, config, now=as_of)
+        deliveries.append([p.job_id for p in saved.picks])
+        return len(saved.picks)
+
+    report = AsyncMock(return_value="synthetic-message")
+    for _ in range(2):
+        assert asyncio.run(pipeline.tick(deliver, report, clock=lambda: NOW))
+    assert deliveries == [ids if limited else ids[::-1]]
+    stages = read_stages(database, pipeline.schedule.cycle(NOW))
+    assert "fetch" not in stages and "fallback" not in stages
+    note = stages["select"].counts["ranking"]
+    assert ("codex_cli rate limited" if limited else "ranked by codex_cli") in note
+    assert note in report.await_args.args[1]
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT COUNT(call_day) FROM shortlist_reviews").fetchone() == (1,)
+
+
+def test_schema_eleven_upgrade_preserves_saved_rank_score_feedback_and_receipt(database, sample_data, add_score):
+    from jobagent.db import initialize_db
+    config = sample_data.parent / "config.yaml"
+    one = add_score("Data Analyst Before Upgrade")
+    select_daily(database, config, set(), now=NOW)
+    with connect_db(database) as conn:
+        conn.execute("UPDATE picks SET discord_message_id='321' WHERE job_id=?", (one,))
+        conn.execute("INSERT INTO feedback(job_id,action) VALUES(?,'later')", (one,))
+        conn.execute("DROP TABLE shortlist_reviews")
+        conn.execute("PRAGMA user_version=11")
+    initialize_db(database)
+    saved, receipts = read_daily_picks(database, config, now=NOW)
+    assert [p.job_id for p in saved.picks] == [one] and receipts == {one: "321"}
+    assert saved.picks[0].fit == 8 and saved.ranking is None
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT action FROM feedback WHERE job_id=?", (one,)).fetchone() == ("later",)
+        assert conn.execute("SELECT COUNT(*) FROM shortlist_reviews").fetchone() == (0,)
 
 
 def test_select_prioritizes_recency_then_breaks_ties_by_effort_and_target_without_track_quotas(database, sample_data, add_score):

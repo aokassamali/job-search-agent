@@ -11,7 +11,7 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -90,6 +90,15 @@ _SCHEMA = (
 )
 
 _TABLES = ("jobs", "job_scores", "picks", "feedback", "runs")
+
+_REVIEW_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS shortlist_reviews (
+        id INTEGER PRIMARY KEY, pick_date TEXT NOT NULL, score_revision INTEGER NOT NULL,
+        provider TEXT NOT NULL, prompt_hash TEXT NOT NULL, candidate_ids TEXT NOT NULL,
+        call_day TEXT, outcome TEXT NOT NULL, ranked_ids TEXT, latency_ms INTEGER,
+        UNIQUE(pick_date, score_revision, provider, prompt_hash)
+    ) STRICT
+"""
 
 _DISCOVERY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS job_aliases (
@@ -172,6 +181,11 @@ def initialize_db(path: Path) -> None:
         connection.execute("BEGIN IMMEDIATE")
         version = _schema_version(connection)
         if version == SCHEMA_VERSION:
+            return
+        connection.execute(_REVIEW_SCHEMA)
+        connection.execute("CREATE INDEX IF NOT EXISTS shortlist_call_day ON shortlist_reviews(call_day)")
+        if version == 11:
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         if version == 0:
             for statement in _SCHEMA:

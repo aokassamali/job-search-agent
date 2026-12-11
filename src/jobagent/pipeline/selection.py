@@ -4,14 +4,16 @@ import json
 from pathlib import Path
 import sqlite3
 
-from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db
+from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, serialized_stage
 from jobagent.pipeline.filters import (
     Effort, FilterPolicy, application_effort, evaluate_job, load_filter_policy,
     posting_timestamp,
 )
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.pay import assess_salary
+from jobagent.pipeline.ranking import ranking_note, reserve_review, review_input, run_review, trace_review
 from jobagent.pipeline.titles import words
+from jobagent.providers.shortlist import ReviewSettings
 
 
 _EFFORT_ORDER = {"low": 0, "unknown": 1, "high": 2}
@@ -84,6 +86,7 @@ class DailySelection:
     date: str
     picks: tuple[Pick, ...]
     shortfall: ScoreShortfall | None = None
+    ranking: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +168,7 @@ def _passes_filters(row: sqlite3.Row, policy: FilterPolicy, cutoff: datetime) ->
     return evaluate_job(stored, policy, cutoff=cutoff, scored_years=row["years_required"]).eligible
 
 
+@serialized_stage
 def select_daily(
     db_path: Path,
     config_path: Path,
@@ -174,29 +178,56 @@ def select_daily(
 ) -> DailySelection:
     policy = load_filter_policy(config_path)
     rules = selection_rules(config_path)
+    reviewer = ReviewSettings.load(config_path)
     current = now if now is not None else datetime.now(UTC)
     pick_date = policy.pick_date(current)
     target_names = {words(company) for company in target_companies}
     with connect_db(db_path) as connection:
+        def finalists():
+            available, qualified, shortfall, release = selection_pool(connection, policy, rules, current)
+            qualified.sort(key=lambda item: _rank_key(item, target_names))
+            return available, qualified[:len(available)], shortfall, release
+
         connection.execute("BEGIN IMMEDIATE")
         check_schema(connection)
-        available, qualified, shortfall, release = selection_pool(connection, policy, rules, current)
+        available, rows, shortfall, release = finalists()
+        for backend in reviewer.providers:
+            if len(rows) < 2:
+                break
+            request = review_input(rows, policy, target_names, backend)
+            call_day = policy.pick_date(datetime.now(UTC))
+            review_id, outcome, order = reserve_review(connection, backend, reviewer.daily_limit, request, pick_date, call_day)
+            if outcome == "pending":
+                connection.commit()  # Let feedback, fetch, and triage write during inference.
+                outcome, order, latency = run_review(backend, request)
+                connection.execute("BEGIN IMMEDIATE")
+                available, rows, shortfall, release = finalists()
+                if review_input(rows, policy, target_names, backend) != request:
+                    outcome = "finalists changed during review"
+                connection.execute("""
+                    UPDATE shortlist_reviews SET outcome=?, ranked_ids=?, latency_ms=? WHERE id=?
+                """, (outcome, json.dumps(order) if outcome == "ranked" else None, latency, review_id))
+                trace_review(db_path, backend, request, outcome, order, latency)
+            if outcome == "ranked":
+                rows.sort(key=lambda row: order.index(row["id"]))
+                break
+            if outcome in ("daily call limit reached", "finalists changed during review"):
+                break
+
         connection.executemany("DELETE FROM picks WHERE job_id = ? AND discord_message_id IS NULL", ((i,) for i in release))
-        if available:
-            qualified.sort(key=lambda item: _rank_key(item, target_names))
-            for rank, row in zip(available, qualified):
-                connection.execute(
-                    """
-                    INSERT INTO picks (job_id, pick_date, track, rank, score_revision) VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT (job_id) DO UPDATE SET
-                        track = excluded.track, rank = excluded.rank, score_revision = excluded.score_revision
-                    WHERE picks.pick_date = excluded.pick_date AND picks.score_revision < excluded.score_revision
-                    """,
-                    (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
-                )
+        for rank, row in zip(available, rows):
+            connection.execute(
+                """
+                INSERT INTO picks (job_id, pick_date, track, rank, score_revision) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (job_id) DO UPDATE SET
+                    track = excluded.track, rank = excluded.rank, score_revision = excluded.score_revision
+                WHERE picks.pick_date = excluded.pick_date AND picks.score_revision < excluded.score_revision
+                """,
+                (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
+            )
 
         picks = tuple(_as_pick(row, policy) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False)))
-    return DailySelection(pick_date, picks, shortfall)
+        return DailySelection(pick_date, picks, shortfall, ranking_note(connection, pick_date))
 
 
 def read_daily_picks(
@@ -215,7 +246,7 @@ def read_daily_picks(
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
         picks = tuple(_as_pick(row, policy) for row in rows if row["discord_message_id"] is not None or _passes_filters(row, policy, cutoff))
         messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
-    return DailySelection(pick_date, picks), messages
+        return DailySelection(pick_date, picks, ranking=ranking_note(connection, pick_date)), messages
 
 
 def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:

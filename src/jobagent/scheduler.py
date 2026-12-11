@@ -14,6 +14,7 @@ from jobagent.pipeline.discovery import fallback_settings, fetch_one_page, impor
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import load_filter_policy, schedule_timezone
 from jobagent.pipeline.selection import select_daily, selection_pool, selection_rules
+from jobagent.pipeline.ranking import ranking_note
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
 from jobagent.sources import himalayas
@@ -281,7 +282,10 @@ class Pipeline:
         count = len(selection.picks)
         if not count and not complete:
             return Result("partial", {"picks": 0}, "Waiting for scheduled sources and triage before posting an empty day")
-        return Result(counts={"picks": count})
+        counts = {"picks": count}
+        if selection.ranking:
+            counts["ranking"] = selection.ranking
+        return Result(counts=counts)
 
     async def tick(self, deliver, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
         now = clock()
@@ -325,7 +329,11 @@ class Pipeline:
             day = date.fromisoformat(stamp)
             night = Night(self.db, day, clock)
             if night.stages["select"].status != "succeeded":
-                night.save("select", Result(counts={"picks": count}))
+                counts = {"picks": count}
+                with connect_db(self.db, read_only=True) as conn:
+                    if note := ranking_note(conn, stamp):
+                        counts["ranking"] = note
+                night.save("select", Result(counts=counts))
 
             async def post(previous):
                 sent = await deliver(datetime.combine(day, time.max, self.schedule.zone))
@@ -409,6 +417,8 @@ def health_line(night: Night, schedule: Schedule) -> str:
     if selected and selected.status == "succeeded":
         count = selected.counts["picks"]
         summary.append(f"{count} pick(s)" if count else "no qualifying picks")
+        if selected.counts.get("ranking"):
+            summary.append(selected.counts["ranking"])
     for name in ("local", "fetch", "triage", "fallback", "select", "post"):
         stage = stages.get(name)
         if stage and stage.error:

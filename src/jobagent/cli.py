@@ -16,6 +16,7 @@ from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
+from jobagent.providers.shortlist import ReviewSettings, sign_in_status
 from jobagent.scheduler import Pipeline, Schedule
 from jobagent.service import run_service
 from jobagent.sources import himalayas
@@ -42,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
+    ranker = commands.add_parser("ranker-status", help="Check shortlist CLI sign-ins without running inference")
+    ranker.add_argument("--config", type=Path, default=Path("config.yaml"))
     sources = commands.add_parser("sources", help="List enabled job sources and the configured company boards")
     sources.add_argument("--config", type=Path, default=Path("config.yaml"))
     sources.add_argument("--boards", type=Path, help="Override the local company board list")
@@ -97,6 +100,16 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "ranker-status":
+            settings = ReviewSettings.load(args.config)
+            print("Ranking order: " + " → ".join((*settings.providers, "local")))
+            print(f"Daily CLI attempt limit: {settings.daily_limit}")
+            ready = True
+            for provider in settings.providers:
+                status = sign_in_status(provider)
+                print(f"  {provider}: {status}")
+                ready = ready and status == "signed in"
+            return int(not ready)
         if args.command == "source-pilot":
             from jobagent.pipeline.source_pilot import run_pilot
             from jobagent.pipeline.source_report import show_report
@@ -305,6 +318,8 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
         print(json.dumps(asdict(selection), ensure_ascii=False))
         return
     print(f"Daily picks for {selection.date}")
+    if selection.ranking:
+        print(f"  {selection.ranking}")
     if not selection.picks:
         print("  No qualifying picks today.")
     for pick in selection.picks:

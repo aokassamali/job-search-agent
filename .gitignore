@@ -2,6 +2,8 @@
 /.env
 /.env.*
 !/.env.example
+/.codex/auth.json
+/.claude/.credentials.json
 /.venv/
 /.pytest_cache/
 /.ruff_cache/

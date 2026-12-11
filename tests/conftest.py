@@ -6,6 +6,13 @@ import pytest
 from jobagent.db import initialize_db
 
 
+@pytest.fixture(autouse=True)
+def offline_shortlist(monkeypatch):
+    # Tests must never use the developer's subscription, including from a signed-in CLI.
+    monkeypatch.setenv("JOBAGENT_SHORTLIST_PROVIDER", "local")
+    monkeypatch.setenv("JOBAGENT_SHORTLIST_FALLBACK", "local")
+
+
 @pytest.fixture(scope="session")
 def sample_data() -> Path:
     return Path(__file__).resolve().parents[1] / "sample_data"

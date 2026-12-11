@@ -59,6 +59,7 @@
     }
   },
   "providers": {
+    "shortlist": {"backend": "codex_cli", "fallback": "local", "daily_call_limit": 2},
     "triage": {
       "backend": "local",
       "base_url": "http://127.0.0.1:8080/v1",

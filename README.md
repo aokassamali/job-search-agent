@@ -112,6 +112,30 @@ uv run --locked jobagent select
 
 When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
+### Rank the finalists with a subscription CLI
+
+With two or three new finalists, the default reviewer is Codex. It orders just those jobs. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent keeps free-form posting text, résumé evidence and credentials out of the Codex prompt. Zero or one new finalist needs no review.
+
+Install the current Codex CLI in the Ubuntu distribution running the service. Sign in there with your ChatGPT account. Check the agent's access at any time, including on a day with no picks. This check runs the CLIs' sign-in status commands and consumes no model allowance. [Codex CLI setup](https://developers.openai.com/codex/cli/) · [Codex authentication](https://learn.chatgpt.com/docs/auth)
+
+```sh
+codex login
+uv run --locked --env-file .env jobagent ranker-status
+```
+
+The service looks for each CLI on its PATH, in `~/.local/bin` and in `~/bin`. If your interactive shell can find Codex but the nightly health report says it is unavailable, run `command -v codex` in Ubuntu and put the absolute path in `JOBAGENT_CODEX_BIN` in your local `.env`. Claude accepts `JOBAGENT_CLAUDE_BIN` the same way.
+
+| Desired behavior | Local setting |
+| --- | --- |
+| Codex first, then local ranking on failure | Shipped default |
+| Codex first, then Claude on failure, then local | Add `JOBAGENT_SHORTLIST_FALLBACK=claude_cli` to `.env` |
+| Claude first, then local | Set `JOBAGENT_SHORTLIST_PROVIDER=claude_cli` and `JOBAGENT_SHORTLIST_FALLBACK=local` |
+| Local ranking throughout | Set `JOBAGENT_SHORTLIST_PROVIDER=local` |
+
+To enable Claude, install Claude Code in WSL and run `claude auth login` with your Claude plan. Its restricted worker receives each finalist's full public title and job description along with the same local signals. Both providers return only a list of IDs. The agent checks for the exact input IDs before using the order. Existing ranks and Discord receipts persist across retries. The scheduled service loads `.env` automatically. For manual selection with these overrides, use `uv run --locked --env-file .env jobagent select`. [Claude CLI](https://code.claude.com/docs/en/cli-reference) · [Claude plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+
+`providers.shortlist.daily_call_limit` defaults to two CLI attempts per local calendar day, shared across providers, manual selection and the scheduler in the same inventory. Its maximum is 40. A typical reviewed night uses one Codex attempt. A rate limit, timeout, missing CLI, ineligible sign-in or invalid reply uses the configured fallback. Local ranking reuses Qwen's saved scores and the recency tie-breaks. The agent records the outcome in `select`, the scheduled health report and SQLite. Subscription usage is subject to your account's allowance and any overage settings you have enabled. The agent does not enable billing or use API-key sign-ins. [ChatGPT usage](https://learn.chatgpt.com/docs/pricing) · [Claude usage](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan)
+
 ## Deliver to Discord
 
 Create the bot and set the three local Discord values using the [Discord setup guide](docs/discord.md). After `select`, run the following command from the repo root.
