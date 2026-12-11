@@ -2,7 +2,7 @@ from jobagent.pipeline.markets import state_only
 from jobagent.pipeline.pay import annual_band, encode_bands
 from jobagent.pipeline.titles import words
 from jobagent.sources.boards import Board
-from jobagent.sources.common import PublicBoardClient, RawPosting, html_to_text, posting_objects, remote_locations, text
+from jobagent.sources.common import PublicBoardClient, RawPosting, html_to_text, office_locations, posting_objects, remote_locations, text
 
 
 def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
@@ -11,7 +11,8 @@ def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
     for job in posting_objects(client.get_json(url, includeCompensation="true"), wrapper="jobs"):
         if job.get("isListed") is False:
             continue
-        remote = job.get("isRemote") is True or text(job.get("workplaceType")).casefold() == "remote"
+        mode = text(job.get("workplaceType")).casefold()
+        remote = mode == "remote" or (mode in {"", "unknown"} and job.get("isRemote") is True)
         locations = [_location(job, remote)]
         secondary = job.get("secondaryLocations")
         if isinstance(secondary, list):
@@ -26,7 +27,7 @@ def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
                 title=text(job.get("title")),
                 url=text(job.get("applyUrl")) or text(job.get("jobUrl")),
                 description=description,
-                locations=tuple(locations),
+                locations=office_locations(locations, mode),
                 published_at=text(job.get("publishedAt")),
                 salary_bands=pay,
                 employment_type=text(job.get("employmentType")),

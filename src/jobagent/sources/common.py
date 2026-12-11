@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 
 
-USER_AGENT = "jobagent/0.0.16 (public career search)"
+USER_AGENT = "jobagent/0.0.17 (public career search)"
 
 
 @dataclass(frozen=True)
@@ -84,6 +84,21 @@ def posting_objects(payload: object, *, wrapper: str | None = None) -> list[dict
 
 def text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def office_locations(locations, mode):
+    """Keep explicit hybrid/onsite source metadata when a location is ambiguous or contradictory."""
+    mode = text(mode).strip().lower().replace("-", "")
+    if mode not in {"onsite", "hybrid"}:
+        return tuple(locations)
+    labels = []
+    for value in locations or ("",):
+        value = text(value)
+        bare = re.sub(r"\bremote\b", "", value, flags=re.I).strip(" ,–-")
+        if bare != value or bare.casefold() in {"", "us", "usa", "united states", "worldwide"}:
+            value = f"{mode} {bare}".strip()
+        labels.append(value)
+    return tuple(labels)
 
 
 def remote_locations(locations, country="") -> tuple[str, ...]:

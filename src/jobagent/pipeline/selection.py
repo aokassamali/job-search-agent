@@ -5,10 +5,13 @@ from pathlib import Path
 import sqlite3
 
 from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, serialized_stage
+from jobagent.pipeline import availability
+from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.filters import (
     Effort, FilterPolicy, application_effort, evaluate_job, load_filter_policy,
     posting_timestamp,
 )
+from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.ranking import ranking_note, reserve_review, review_input, run_review, trace_review
@@ -27,19 +30,25 @@ _SCORED_JOBS = """
         WHERE work_alignment IS NOT NULL AND score_revision = :revision
     )
     SELECT jobs.*, score.track, score.fit, score.work_alignment,
-           score.work_mode, score.reason, score.evidence, score.years_required
+           score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at,
+           av.status AS availability_status, av.retry_after,
+           EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
     FROM jobs
+    LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
 """
 _SAVED_PICKS = """
-    SELECT jobs.*, picks.track, picks.rank, picks.discord_message_id,
-           score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.years_required
+    SELECT jobs.*, picks.track, score.track AS latest_track, picks.rank, picks.discord_message_id,
+           score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at,
+           av.status AS availability_status, av.retry_after,
+           EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
     FROM picks
     JOIN jobs ON jobs.id = picks.job_id
+    LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
     JOIN job_scores AS score ON score.rowid = (
         SELECT candidate.rowid
         FROM job_scores AS candidate
-        WHERE candidate.job_id = picks.job_id AND candidate.track = picks.track
+        WHERE candidate.job_id = picks.job_id
           AND candidate.score_revision = picks.score_revision
         ORDER BY julianday(candidate.scored_at) DESC, candidate.rowid DESC
         LIMIT 1
@@ -70,6 +79,7 @@ class Pick:
     evidence: tuple[str, ...]
     source: str = ""
     pay_label: str | None = None
+    market_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +89,7 @@ class ScoreShortfall:
     below_alignment_only: int
     below_fit_only: int
     below_both: int
+    secondary_alignment: int = 0
 
 
 @dataclass(frozen=True)
@@ -113,23 +124,29 @@ def selection_rules(config_path: Path) -> SelectionRules:
 
 
 def selection_pool(
-    connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime,
+    connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime, *, pick_date: str | None = None,
 ) -> tuple[list[int], list[sqlite3.Row], ScoreShortfall | None, set[int]]:
     """Find open ranks, eligible scores, shortfalls and undelivered reservations to release."""
     connection.row_factory = sqlite3.Row
-    pick_date = policy.pick_date(now)
+    pick_date = pick_date or policy.pick_date(now)
     cutoff = (now - timedelta(days=rules.keep_days)).isoformat()
     posting_cutoff = now - timedelta(days=policy.max_age_days)
+    historical_end = None
+    if pick_date != policy.pick_date(now):
+        historical_end = (datetime.fromisoformat(pick_date).replace(tzinfo=policy.timezone) + timedelta(days=1)).isoformat()
     tracks = {track.name for track in policy.tracks}
-    release = {
+    valid_pending = {
         row["id"] for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True))
-        if row["discord_message_id"] is None and not _passes_filters(row, policy, posting_cutoff)
+        if row["discord_message_id"] is None and _reserved_eligible(row, policy, rules, now)
     }
-    occupied = {
-        row["rank"] for row in connection.execute(
-            "SELECT rank, job_id FROM picks WHERE pick_date = ? AND score_revision = ?", (pick_date, SCORE_REVISION),
-        ) if row["job_id"] not in release
-    }
+    occupied, release = set(), set()
+    for rank, job_id, message in connection.execute("""
+        SELECT rank,job_id,discord_message_id FROM picks WHERE pick_date=?
+        AND (score_revision=? OR discord_message_id IS NOT NULL)""", (pick_date, SCORE_REVISION)):
+        if message is not None or job_id in valid_pending:
+            occupied.add(rank)
+        else:
+            release.add(job_id)
     remaining = max(0, rules.max_picks - len(occupied))
     available = [rank for rank in range(1, rules.max_picks + 1) if rank not in occupied][:remaining]
     shortfall = None
@@ -138,17 +155,19 @@ def selection_pool(
         candidates = connection.execute(
             _SCORED_JOBS + f"""
             WHERE julianday(score.scored_at) >= julianday(:cutoff)
+              AND (:historical_end IS NULL OR julianday(COALESCE(jobs.posted_at,jobs.first_seen_at)) < julianday(:historical_end))
               AND (jobs.expires_at IS NULL OR jobs.expires_at > :now)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
               AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
+              AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=jobs.id AND discord_message_id IS NOT NULL)
             """,
-            {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp()},
+            {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp(), "historical_end": historical_end},
         )
         below_alignment = below_fit = below_both = 0
         for row in candidates:
-            if row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
+            if _blocked(row, now) or row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
                 continue
-            low_work, low_fit = row["work_alignment"] < rules.alignment, row["fit"] < rules.fit
+            low_work, low_fit = row["work_alignment"] < _work_floor(row, policy, rules), row["fit"] < rules.fit
             if low_work and low_fit:
                 below_both += 1
             elif low_work:
@@ -158,8 +177,49 @@ def selection_pool(
             else:
                 qualified.append(row)
         if len(qualified) < len(available):
-            shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both)
+            shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both, policy.secondary_alignment)
     return available, qualified, shortfall, release
+
+
+def _can_show(row, policy, rules, now):
+    return (_reserved_eligible(row, policy, rules, now) and row["availability_status"] == "active"
+            and row["retry_after"] > now.timestamp())
+
+
+def _work_floor(row, policy, rules):
+    return policy.alignment_floor(row["location"], row["raw_text"], row["salary_bands"], rules.alignment)
+
+
+def _blocked(row, now):
+    return row["availability_status"] in ("closed", "unverified") and row["retry_after"] > now.timestamp()
+
+
+def _reserved_eligible(row, policy, rules, now):
+    scored_at = datetime.fromisoformat(row["scored_at"])
+    if scored_at.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC.
+        scored_at = scored_at.replace(tzinfo=UTC)
+    return (not row["acted"] and not _blocked(row, now) and row["work_alignment"] is not None and row["fit"] >= rules.fit
+            and row["work_alignment"] >= _work_floor(row, policy, rules)
+            and row["latest_track"] in {t.name for t in policy.tracks}
+            and scored_at >= now - timedelta(days=rules.keep_days)
+            and _passes_filters(row, policy, now - timedelta(days=policy.max_age_days)))
+
+
+@serialized_stage
+def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, pick_date=None):
+    day = pick_date or policy.pick_date(now)
+    with connect_db(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        for row in conn.execute(_SAVED_PICKS, (day, SCORE_REVISION, False)).fetchall():
+            if row["discord_message_id"] is None and _reserved_eligible(row, policy, rules, now):
+                availability.cached_check(conn, row, now)
+        ranks, candidates, _, _ = selection_pool(conn, policy, rules, now, pick_date=day)
+        remaining = len(ranks)
+        for row in sorted(candidates, key=lambda item: _rank_key(item, target_names)):
+            if not remaining:
+                break
+            if availability.cached_check(conn, row, now) == "active":
+                remaining -= 1
 
 
 def _passes_filters(row: sqlite3.Row, policy: FilterPolicy, cutoff: datetime) -> bool:
@@ -175,16 +235,36 @@ def select_daily(
     target_companies: set[str],
     *,
     now: datetime | None = None,
+    live_at: datetime | None = None,
 ) -> DailySelection:
     policy = load_filter_policy(config_path)
     rules = selection_rules(config_path)
     reviewer = ReviewSettings.load(config_path)
     current = now if now is not None else datetime.now(UTC)
     pick_date = policy.pick_date(current)
+    current = live_at or current
+    import_cached(db_path, config_path, current)
     target_names = {words(company) for company in target_companies}
+    def verify():
+        verify_finalists(db_path, policy, rules, current, target_names, pick_date=pick_date)
+    verify()
     with connect_db(db_path) as connection:
+        # A regraded, already delivered card keeps its rank and receipt across upgrades.
+        connection.row_factory = sqlite3.Row
+        legacy = connection.execute(_SCORED_JOBS + """
+            JOIN picks ON picks.job_id=jobs.id WHERE pick_date=:day AND picks.score_revision<:revision
+            AND discord_message_id IS NOT NULL""", {"day": pick_date, "revision": SCORE_REVISION}).fetchall()
+        for row in legacy:
+            if (not row["acted"] and row["fit"] >= rules.fit and row["work_alignment"] >= _work_floor(row, policy, rules)
+                    and _passes_filters(row, policy, current - timedelta(days=policy.max_age_days))
+                    and availability.cached_check(connection, row, current) == "active"):
+                with connection:
+                    connection.execute("UPDATE picks SET score_revision=?, track=? WHERE job_id=?",
+                                       (SCORE_REVISION, row["track"], row["id"]))
         def finalists():
-            available, qualified, shortfall, release = selection_pool(connection, policy, rules, current)
+            available, qualified, shortfall, release = selection_pool(connection, policy, rules, current, pick_date=pick_date)
+            qualified = [row for row in qualified if row["availability_status"] == "active"
+                         and row["retry_after"] > current.timestamp()]
             qualified.sort(key=lambda item: _rank_key(item, target_names))
             return available, qualified[:len(available)], shortfall, release
 
@@ -200,6 +280,7 @@ def select_daily(
             if outcome == "pending":
                 connection.commit()  # Let feedback, fetch, and triage write during inference.
                 outcome, order, latency = run_review(backend, request)
+                verify()
                 connection.execute("BEGIN IMMEDIATE")
                 available, rows, shortfall, release = finalists()
                 if review_input(rows, policy, target_names, backend) != request:
@@ -226,7 +307,8 @@ def select_daily(
                 (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
             )
 
-        picks = tuple(_as_pick(row, policy) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False)))
+        picks = tuple(_as_pick(row, policy, rules) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False))
+                      if _can_show(row, policy, rules, current))
         return DailySelection(pick_date, picks, shortfall, ranking_note(connection, pick_date))
 
 
@@ -235,18 +317,26 @@ def read_daily_picks(
     config_path: Path,
     *,
     now: datetime | None = None,
+    live_at: datetime | None = None,
 ) -> tuple[DailySelection, dict[int, str]]:
     policy = load_filter_policy(config_path)
     current = now if now is not None else datetime.now(UTC)
     pick_date = policy.pick_date(current)
-    cutoff = current - timedelta(days=policy.max_age_days)
+    current = live_at or current
+    rules = selection_rules(config_path)
     with connect_db(db_path, read_only=True) as connection:
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
-        picks = tuple(_as_pick(row, policy) for row in rows if row["discord_message_id"] is not None or _passes_filters(row, policy, cutoff))
+        picks = tuple(_as_pick(row, policy, rules) for row in rows if _can_show(row, policy, rules, current))
         messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
         return DailySelection(pick_date, picks, ranking=ranking_note(connection, pick_date)), messages
+
+
+def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_companies=frozenset()):
+    live_at = live_at or datetime.now(UTC)
+    select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
+    return read_daily_picks(db_path, config_path, now=now or live_at, live_at=live_at)
 
 
 def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:
@@ -270,11 +360,20 @@ def posting_recency(posted_at: str | None, first_seen_at: str) -> float:
     return posted.timestamp() if posted else float("-inf")
 
 
-def _as_pick(row: sqlite3.Row, policy: FilterPolicy) -> Pick:
+def _as_pick(row: sqlite3.Row, policy: FilterPolicy, rules: SelectionRules) -> Pick:
     ats, effort = application_effort(row["url"], row["ats"] or row["source"])
     pay_label = assess_salary(row["salary_bands"], row["raw_text"], policy.minimum_annual_base_usd,
                               policy.markets, row["location"] or "")[1] if policy.minimum_annual_base_usd else None
+    geo = classify_location(row["location"], row["raw_text"], policy.radius_miles, policy.markets)
+    mode = "remote" if geo == "us_remote" else row["work_mode"]
+    if mode == "remote" and geo != "us_remote":
+        mode = None
+    market = None
+    if policy.secondary_alignment:
+        floor = _work_floor(row, policy, rules)
+        tier = "Secondary market" if floor > rules.alignment else "Core market or US remote"
+        market = f"{tier} · work ≥{floor}/10"
     return Pick(
-        row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], row["work_mode"],
-        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])), row["source"], pay_label,
+        row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], mode,
+        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
     )

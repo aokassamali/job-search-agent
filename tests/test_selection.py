@@ -390,9 +390,9 @@ def test_experience_limit_rechecks_cached_scores_and_unsent_picks(database, samp
         db.execute("UPDATE job_scores SET years_required=8 WHERE job_id=?", (cached,))
         db.execute("UPDATE jobs SET raw_text='Requirements\n5+ years of experience.' WHERE id=?", (five,))
     waiting, receipts = read_daily_picks(database, config, now=NOW)
-    assert [p.job_id for p in waiting.picks] == [sent] and receipts == {sent: "12345"}
+    assert not waiting.picks and receipts == {sent: "12345"}
     selected = select_daily(database, config, set(), now=NOW)
-    assert [p.job_id for p in selected.picks] == [sent, unknown, five]
+    assert [p.job_id for p in selected.picks] == [unknown, five]
     assert read_daily_picks(database, config, now=NOW) == (selected, receipts)
 
 

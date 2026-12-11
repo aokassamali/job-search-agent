@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Literal
 
-from jobagent.pipeline.markets import market_membership, worksite_options
+from jobagent.pipeline.markets import market_membership, state_only, worksite_options
 from jobagent.pipeline.titles import words
 
 
@@ -69,7 +69,21 @@ def classify_location(location: str | None, description: str, radius_miles: floa
         return "outside"
 
     remote_options = [part for part in options if _REMOTE.search(part) and not _NO_REMOTE.search(part)]
-    if any(_us_location(part) for part in remote_options):
+    # A named state eligibility restriction cannot be worked from the candidate's California home.
+    restriction = re.findall(
+        r"\b(?:must (?:reside|live|be (?:based|located)) in|remote (?:only )?(?:within|in) the state of)\s+([^.;\n]{2,100})",
+        description, flags=re.I,
+    )
+    for statement in restriction:
+        states = [state_only(v.strip(" .")) for v in re.split(r",|/|\bor\b|\band\b", statement, flags=re.I)]
+        if states and all(states) and "CA" not in states:
+            return "outside"
+    state_scopes = [state_only(re.sub(r"\bonly\b", "", part, flags=re.I)) for part in remote_options]
+    remote_options = [part for part, state in zip(remote_options, state_scopes) if state in (None, "CA")]
+    if any(state_scopes) and not remote_options:
+        return "outside"
+    if any(_us_location(part) and (not _FOREIGN.search(part) or _US_STATE.search(part)
+           and not re.search(r"\bcanada\b", part, re.I)) for part in remote_options):
         return "us_remote"
 
     has_us_scope = any(_us_location(part) for part in options)
@@ -85,9 +99,10 @@ def classify_location(location: str | None, description: str, radius_miles: floa
         return "uncertain"
 
     remote_text = _POSTING_REMOTE.search(description)
-    if remote_text and not _NO_REMOTE.search(remote_text.group()):
+    explicit_office = any(re.search(r"\b(?:on[ -]?site|hybrid|in.office)\b", part, re.I) for part in options)
+    if remote_text and not explicit_office and not _NO_REMOTE.search(remote_text.group()):
         evidence = remote_text.group()
-        if _US_IN_BODY.search(evidence) or (has_us_scope and not _FOREIGN.search(evidence)):
+        if not _FOREIGN.search(evidence) and (_US_IN_BODY.search(evidence) or has_us_scope):
             return "us_remote"
         if not options:
             return "outside" if _FOREIGN.search(evidence) else "uncertain"

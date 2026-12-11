@@ -57,7 +57,8 @@ def _answer(stage, schema, match="supported"):
     if stage in ("evidence", "scope"):
         count = schema["properties"]["verdicts"]["minItems"]
         rating = {"supported": True} if stage == "evidence" else {"support": "meets"}
-        return {"verdicts": [{**rating, "reason": "The cited example supports the requirement."}] * count}
+        return {"verdicts": [{**rating, "reason": "The cited example supports the requirement."}] * count,
+                **({"uncovered_requirement": None} if stage == "scope" else {})}
     criteria = schema["$defs"]["RequirementAssessment"]["properties"]["requirement"]["enum"]
     count = schema["properties"]["checks"]["minItems"]
     return {"checks": [
@@ -194,7 +195,7 @@ def test_normal_triage_and_select_refresh_a_full_saved_shortlist(database, posti
     assert main(_args(database, sample_data)) == 0
     assert "queued 4, saved 4 scores, failed 0" in capsys.readouterr().out
     picks = _select(database, sample_data, capsys)["picks"]
-    assert [pick["rank"] for pick in picks] == [1, 2]
+    assert [pick["rank"] for pick in picks] == [1, 3]
     assert {pick["job_id"] for pick in picks} == {1, 4}
     assert all(pick["track"] == "da" and pick["fit"] == 8 and "Old evidence" not in pick["reason"] for pick in picks)
 
@@ -415,9 +416,9 @@ def test_top_fit_requires_relevant_evidence_for_the_full_requirement(
         if stage == reject_at:
             assert requirement in calls[-1]["messages"][-1]["content"]
             assert "Designed product experiments" in calls[-1]["messages"][-1]["content"]
-            assert schema["properties"]["verdicts"]["minItems"] == 1
+            assert schema["properties"]["verdicts"]["minItems"] == 2
             rating = {"supported": False} if stage == "evidence" else {"support": "missing"}
-            return {"verdicts": [{**rating, "reason": "The cited work lacks engineering evidence."}]}
+            return {"verdicts": [{**rating, "reason": "The cited work lacks engineering evidence."}] * 2}
         return _answer(stage, schema)
 
     requests = _mock_local_model(monkeypatch, answer)
@@ -426,7 +427,7 @@ def test_top_fit_requires_relevant_evidence_for_the_full_requirement(
     with connect_db(database, read_only=True) as connection:
         fit, reason = connection.execute("SELECT fit, reason FROM job_scores").fetchone()
     assert fit == 2
-    assert reason == f"Evidence incomplete for “{requirement}”."
+    assert f"Evidence incomplete for “{requirement}”." in reason
 
 
 @pytest.mark.parametrize(("requirement", "fit", "years"), [
@@ -580,7 +581,7 @@ def test_fit_scale_uses_scope_and_coverage(database, postings, sample_data, monk
     ("Qualifications", "A PhD in behavioral economics, or a related field.", 3),
     ("Preferred qualifications", "A PhD in behavioral economics.", 8),
     ("Qualifications", "A PhD in behavioral economics or equivalent experience.", 8),
-    ("Qualifications", "A PhD or master's degree in behavioral economics.", 8),
+    ("Qualifications", "A PhD or master's degree in behavioral economics.", 6),
 ])
 def test_unambiguous_required_doctorate_caps_fit(
     database, postings, sample_data, monkeypatch, section, degree, expected_fit,

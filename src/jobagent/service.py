@@ -6,14 +6,15 @@ import os
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from jobagent.discord_bot import JobAgentBot, load_discord_settings
-from jobagent.pipeline.selection import read_daily_picks
+from jobagent.pipeline.selection import delivery_picks
 from jobagent.scheduler import Pipeline, scheduler_lock
 
 
 async def _tick(pipeline, get_bot, board_enabled):
     async def deliver(now):
         bot = await get_bot()
-        selection, linked = await asyncio.to_thread(read_daily_picks, pipeline.db, pipeline.config, now=now)
+        selection, linked = await asyncio.to_thread(delivery_picks, pipeline.db, pipeline.config, now=now,
+                                                   target_companies={b.name for b in pipeline.boards})
         return await bot.send_selection(selection, linked)
 
     async def report(day, summary, linked):

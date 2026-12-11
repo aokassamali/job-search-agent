@@ -198,3 +198,22 @@ Claude Code is an optional second provider. Timeouts, rate limits, missing CLIs,
 - All 433 tests passed, and the 0.0.16 wheel built. Synthetic scheduling tests delivered the reordered IDs and, after a simulated HTTP 429, the same eligible jobs in local order. They verified the health message and a repeat run with one total CLI attempt. Other fixtures covered secondary-provider success and failure, exhausted budgets, missing credentials, invalid or duplicate IDs, concurrent selection, feedback during a call, interrupted reviews, and the schema 11 upgrade.
 - The Codex flags were checked against the installed CLI. Both authenticated response formats were exercised with test executables. The owner's WSL sign-in, live model judgment and first real Discord delivery are hand checks. Run `uv run --locked --env-file .env jobagent ranker-status` after updating, then check the health report after a night with at least two new finalists.
 - Milestone 9 adds the persistent task queue, Router and Mission. Comparative ranking-quality evaluation remains scheduled for Milestone 11.
+
+
+## First live digest review, December 11, 2026
+
+Version 0.0.17 adds market-specific work thresholds and finalist availability checks. Richardson is in the configured Dallas–Fort Worth metro. It remains eligible at work ≥8 and fit ≥8. The dated posting window, salary policy, experience ceiling, three daily slots and provider allowances use the same configuration as 0.0.16. The age window in the shipped configuration is 30 days.
+
+The three original public destinations were checked with the production verifier. FreeHire listed no closure date for KONNECTINGTREE and its link redirected to a Dice job returning HTTP 410. Oracle published requisition 352387 through its recruiting endpoint. Berry Appleman & Leiden's UKG record identified its specific application, published status and open flag. Its qualifications include three to seven years of related experience, forecasting models, SQL and Python, enterprise reporting and leadership of analytical initiatives.
+
+The earlier extraction offered Oracle's section headings as qualifications. The previous scorer could also award 8 from three selected requirements. Scoring revision 3 strips labels, ranks substantive criteria across competencies, includes duties alongside formal qualifications and checks for omitted material work. Explicit technical scope and provenance inform the score. The detailed local audit includes each numbered criterion and cited IDs when new traces are available.
+
+| Public description | Prior work / fit | Revised work / fit | Prior / revised model calls |
+| --- | --- | --- | --- |
+| Oracle senior MLE | 9 / 8 | 6 / 5 | 4 / 2 |
+| KONNECTINGTREE applied AI | 9 / 8 | 9 / 6 | 4 / 2 |
+| Berry Appleman & Leiden forecasting | 9 / 8 | 9 / 6 | 4 / 4 |
+
+These are controlled scorer replays of the full public descriptions. The test double credited every selected criterion using one synthetic, topically related accomplishment per case. On Oracle the previous extractor selected three headings, and the revised extractor selected six substantive criteria. The original Discord cards independently reported 9/8, 9/8 and 8/8 respectively. The private full-résumé scores and Qwen wall time require the WSL replay. The local model still has at most four scoring stages before retries. Jobs with more requirements can use longer individual responses.
+
+All 493 tests passed and the 0.0.17 source distribution and wheel built. The suite covers closed, deferred and active application links, morning replacement, current eligibility on cached jobs, persistent feedback and receipts, grouped source locations, earlier people-research/finetuning/finance false positives, positive forecasting matches and scope-limited projects. Verification used public read-only requests and synthetic databases. The optional replay command is in the README.

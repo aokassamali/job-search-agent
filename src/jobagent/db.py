@@ -11,8 +11,8 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 12
-SCORE_REVISION = 2
+SCHEMA_VERSION = 13
+SCORE_REVISION = 3
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
 
@@ -184,7 +184,15 @@ def initialize_db(path: Path) -> None:
             return
         connection.execute(_REVIEW_SCHEMA)
         connection.execute("CREATE INDEX IF NOT EXISTS shortlist_call_day ON shortlist_reviews(call_day)")
-        if version == 11:
+        connection.execute("""CREATE TABLE IF NOT EXISTS job_availability (
+            job_id INTEGER PRIMARY KEY REFERENCES jobs(id), url TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active','closed','unverified')),
+            reason TEXT NOT NULL, destination TEXT NOT NULL, checked_at REAL NOT NULL, retry_after REAL NOT NULL
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS source_import_state (
+            source TEXT NOT NULL, external_id TEXT NOT NULL, observed TEXT NOT NULL, digest TEXT NOT NULL,
+            PRIMARY KEY(source, external_id))""")
+        if version in (11, 12):
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         if version == 0:
@@ -330,8 +338,24 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
             connection.execute("""UPDATE jobs SET salary_bands=? WHERE id=?
                 AND ((url=? AND source=?) OR (? != '[]' AND COALESCE(salary_bands,'[]')='[]'))""",
                 (job.salary_bands, row[0], job.url, job.source, job.salary_bands))
-        if job.location:
-            connection.execute("""UPDATE jobs SET location=?, dedupe_key=? WHERE id=? AND url=? AND source=?
+        if external_id:
+            connection.execute("""UPDATE jobs SET url=? WHERE id=? AND source=? AND url!=?
+                AND EXISTS(SELECT 1 FROM job_aliases WHERE alias=? AND job_id=jobs.id)
+                AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.url=? AND other.id!=jobs.id)
+                AND NOT EXISTS(SELECT 1 FROM picks WHERE job_id=jobs.id AND discord_message_id IS NOT NULL)""",
+                (job.url, row[0], job.source, job.url, f"provider:{job.source}:{external_id}", job.url))
+        old = connection.execute("SELECT raw_text, title FROM jobs WHERE id=? AND url=? AND source=?",
+                                     (row[0], job.url, job.source)).fetchone()
+        if old and job.raw_text and (old[0] != job.raw_text or old[1] != job.title):
+            # Delivered receipts and their scored evidence are history. Re-score changed pending jobs.
+            delivered = connection.execute("SELECT 1 FROM picks WHERE job_id=? AND discord_message_id IS NOT NULL", (row[0],)).fetchone()
+            if not delivered:
+                connection.execute("DELETE FROM picks WHERE job_id=?", (row[0],))
+                connection.execute("DELETE FROM job_scores WHERE job_id=? AND score_revision=?", (row[0], SCORE_REVISION))
+            connection.execute("UPDATE jobs SET raw_text=?, title=? WHERE id=?", (job.raw_text, job.title, row[0]))
+        if old and (job.expires_at is not None or external_id and job.source in ("freehire", "headcount")):
+            connection.execute("UPDATE jobs SET expires_at=? WHERE id=?", (job.expires_at, row[0]))
+        connection.execute("""UPDATE jobs SET location=?, dedupe_key=? WHERE id=? AND url=? AND source=?
                 AND location IS NOT ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key=? AND id!=?)""",
                 (job.location, job.dedupe_key, row[0], job.url, job.source, job.location, job.dedupe_key, row[0]))
         connection.execute("""
@@ -402,6 +426,7 @@ def save_job_score(
     score: dict,
     *,
     refresh_unshown: bool = False,
+    expected_posting: Job | None = None,
     pick_date: str | None = None,
 ) -> bool:
     with connect_db(path) as connection:
@@ -412,10 +437,11 @@ def save_job_score(
             )
             SELECT :job_id, :model, :track, :fit, :work_alignment, :years_required, :work_mode,
                    :reason, :evidence, :flags, :revision
-            WHERE :allow_insert OR (
+            WHERE (:body IS NULL OR EXISTS (SELECT 1 FROM jobs WHERE id=:job_id AND raw_text=:body AND title=:title))
+              AND (:allow_insert OR (
                 NOT EXISTS (SELECT 1 FROM picks WHERE job_id = :job_id AND {PICK_BLOCKS_RESELECTION})
                 AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = :job_id)
-            )
+            ))
             ON CONFLICT (job_id, model, score_revision) DO UPDATE SET
                 track = excluded.track,
                 fit = excluded.fit,
@@ -433,6 +459,8 @@ def save_job_score(
                 "evidence": json.dumps(score["evidence"]), "flags": json.dumps(score["flags"]),
                 "revision": SCORE_REVISION, "rescore": refresh_unshown, "pick_date": pick_date,
                 "allow_insert": pick_date is None and not refresh_unshown,
+                "body": expected_posting.raw_text if expected_posting else None,
+                "title": expected_posting.title if expected_posting else None,
             },
         )
         return cursor.rowcount == 1

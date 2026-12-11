@@ -16,6 +16,8 @@
   },
   "location": {
     "radius_miles": 50,
+    "core_markets": ["sf_bay", "san_diego", "nyc", "chicago", "seattle"],
+    "secondary_minimum_work_alignment": 8,
     "markets": ["nyc", "central_nj", "south_jersey", "seattle", "boston", "chicago", "nova", "dc", "austin", "dallas", "houston", "raleigh", "atlanta", "los_angeles", "orange_county", "san_diego", "twin_cities", "denver", "boulder", "colorado_springs", "fort_collins", "sf_bay"]
   },
   "hiringcafe": {

@@ -183,8 +183,8 @@ def store_records(db, source, records, now):
         inserted = db.execute("INSERT OR IGNORE INTO records VALUES (?,?,?,?,?,?)", values).rowcount
         if not inserted:
             db.execute("""UPDATE records SET job=?, first_seen=CASE WHEN ?='' THEN first_seen ELSE ? END,
-                          aliases=?, observed=? WHERE source=? AND external_id=?""",
-                       (values[2], r.first_seen, r.first_seen, values[4], now, source, r.external_id))
+                          aliases=?, observed=? WHERE source=? AND external_id=? AND observed<=?""",
+                       (values[2], r.first_seen, r.first_seen, values[4], now, source, r.external_id, now))
         added += inserted
     return added
 

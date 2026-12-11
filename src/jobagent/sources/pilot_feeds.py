@@ -6,11 +6,12 @@ import json
 from pathlib import Path
 import re
 
+from jobagent.pipeline.availability import deadline
 from jobagent.pipeline.identity import native_alias, safe_url
 from jobagent.pipeline.normalize import Job, normalize_job
 from jobagent.pipeline.pay import annual_band, encode_bands
 from jobagent.pipeline.titles import title_alternatives, words
-from jobagent.sources.common import RawPosting, html_to_text, remote_locations, text
+from jobagent.sources.common import RawPosting, html_to_text, office_locations, remote_locations, text
 
 
 def stamp(value: datetime) -> str:
@@ -61,7 +62,7 @@ class Record:
     aliases: tuple[str, ...]
 
 
-def _record(source, key, company, title, url, description, locations, posted, seen, ats, bands, aliases):
+def _record(source, key, company, title, url, description, locations, posted, seen, ats, bands, aliases, expires=None):
     if not text(key):
         raise ValueError(f"{source} returned a job without a stable ID.")
     title, company = text(title), text(company)
@@ -71,7 +72,7 @@ def _record(source, key, company, title, url, description, locations, posted, se
     job = normalize_job(source, company or "(missing)", ats or None, raw)
     if not job:
         raise ValueError(f"Invalid {source} record.")
-    job = replace(job, title=job.title if title else "", company=job.company if company else "", url=job.url if url else "")
+    job = replace(job, title=job.title if title else "", company=job.company if company else "", url=job.url if url else "", expires_at=expires)
     return Record(key, job, text(seen), tuple(a for a in aliases if a))
 
 
@@ -82,19 +83,26 @@ def freehire_record(row: dict) -> Record:
     country = ", ".join(row.get("countries") or [])
     loc = text(row.get("location"))
     locations = (loc,) if loc else ()
-    if mode == "remote" or row.get("remote") is True:
+    if words(text(mode)) == "remote" or (words(text(mode)) in {"", "unknown"} and row.get("remote") is True):
         generic = words(loc) in {"", "remote", "worldwide", "united states", "usa", "us"}
         locations = remote_locations(() if generic else locations, country)
+    else:
+        locations = office_locations(locations, mode)
     description = html_to_text(text(row.get("description")))
     band = annual_band(pay.get("min", enrichment.get("salary_min")), pay.get("max", enrichment.get("salary_max")),
                        pay.get("currency") or enrichment.get("salary_currency"),
                        pay.get("period") or enrichment.get("salary_period"), work_schedule=description)
     ats, company = text(row.get("source")), text(row.get("company"))
+    closed = text(row.get("closed_at"))
+    expiry = deadline(closed + "T00:00:00Z" if len(closed) == 10 else closed) or deadline(row.get("expires_at"))
+    if words(text(row.get("status"))) in {"closed", "expired", "no longer listed"}:
+        expiry = 0
     return _record("freehire", row.get("public_slug"), company, row.get("title"),
                    safe_url(row.get("apply_url")) or safe_url(row.get("url")), description, locations,
                    row.get("posted_at"), row.get("created_at"), ats, [band],
                    [native_alias(ats, row.get("external_id"), company),
-                    "" if safe_url(row.get("apply_url")) else "link:posting_only"])
+                    "" if safe_url(row.get("apply_url")) else "link:posting_only"],
+                   expiry)
 
 
 def _known(obj, key, default=""):
@@ -113,10 +121,16 @@ def _place(value):
 
 def headcount_record(row: dict) -> Record:
     company, title = _known(row, "employer_name"), _known(row, "title")
-    description = _known(row, "description")
+    description = html_to_text(_known(row, "description"))
     arrangement = _known(row, "work_arrangement")
     posts = [p for p in row.get("postings", []) if p.get("posting_status") != "no_longer_listed"]
-    locations = [_place(loc.get("value")) for loc in row.get("locations", []) if loc.get("state") == "known"]
+    # A grouped record can contain different applications for different offices. Qualify the actual link.
+    links = [(safe_url(_known(post, "application_url")), safe_url(_known(post, "posting_url"))) for post in posts]
+    chosen = next((apply for apply, _ in links if apply), "") or next((page for _, page in links if page), "")
+    if chosen:
+        posts = [post for post, pair in zip(posts, links) if chosen in pair]
+    reported_locations = [_place(loc.get("value")) for loc in row.get("locations", []) if loc.get("state") == "known"]
+    locations = []
     apply, listing, bands, aliases, dates = [], [], [], [], []
     for p in posts:
         loc = _known(p, "location", {})
@@ -132,12 +146,16 @@ def headcount_record(row: dict) -> Record:
                                      band.get("interval"), place, work_schedule=description))
         if text(p.get("source_posted_at")):
             dates.append(p["source_posted_at"])
+    locations = locations or reported_locations
     if arrangement == "remote":
         locations = remote_locations(locations)
+    else:
+        locations = office_locations(locations, arrangement)
     link = next((u for u in apply if u), "") or next((u for u in listing if u), "")
     aliases.extend("url:" + url for url in apply + listing if url)
     if not any(apply):
         aliases.append("link:posting_only")
     return _record("headcount", row.get("job_id"), company, title, link, description, locations,
                    min(dates, default=""), row.get("job_first_seen_at"),
-                   text(posts[0].get("source")) if posts else "", bands, aliases)
+                   text(posts[0].get("source")) if posts else "", bands, aliases,
+                   0 if row.get("postings") and not posts else None)

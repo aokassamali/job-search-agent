@@ -46,7 +46,7 @@ def head_row(name):
 
 def score_for(company):
     return {"track": "da", "work_mode": "hybrid", "years_required": None,
-            "fit": 7 if company == "weak-fit" else 8, "work_alignment": 5 if company == "weak-work" else 6,
+            "fit": 7 if company == "weak-fit" else 8, "work_alignment": 5 if company == "weak-work" else 8,
             "reason": "Analyst experience", "evidence": ["Forecast product adoption"], "flags": []}
 
 

@@ -1,5 +1,6 @@
 """Move eligible local source records into the ordinary résumé-scoring inventory."""
 from datetime import timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -39,19 +40,34 @@ def import_cached(db_path: Path, config: Path, as_of, source=None, ids=None) -> 
         inventory.execute("BEGIN IMMEDIATE")
         for provider, external_id, payload, seen, aliases, observed in rows:
             key = f"provider:{provider}:{external_id}"
-            if inventory.execute("SELECT 1 FROM job_aliases WHERE alias=?", (key,)).fetchone():
+            known = inventory.execute("SELECT job_id FROM job_aliases WHERE alias=?", (key,)).fetchone()
+            digest = sha256(payload.encode()).hexdigest()
+            previous = inventory.execute("SELECT observed,digest FROM source_import_state WHERE source=? AND external_id=?",
+                                         (provider, external_id)).fetchone() if known else None
+            if previous and previous[0] > observed:
+                continue
+            if previous and previous[1] == digest:
+                if previous[0] != observed:
+                    inventory.execute("UPDATE source_import_state SET observed=? WHERE source=? AND external_id=?",
+                                      (observed, provider, external_id))
                 continue
             job = Job(**json.loads(payload))
-            if job.source != provider or not all((job.company, job.title, job.url, job.raw_text.strip())) or is_test_listing(job):
+            if known and job.source == provider and job.expires_at is not None and job.expires_at <= as_of.timestamp():
+                inventory.execute("UPDATE jobs SET expires_at=? WHERE id=? AND source=?", (job.expires_at, known[0], provider))
+            elif job.source != provider or not all((job.company, job.title, job.url, job.raw_text.strip())) or is_test_listing(job):
                 continue
-            first_seen = posting_timestamp(seen, observed)
-            if first_seen is None:
-                continue
-            stored = StoredJob(0, job, stamp(first_seen), False)
-            if evaluate_job(stored, policy, cutoff=cutoff).eligible:
+            else:
+                first_seen = posting_timestamp(seen, observed)
+                if first_seen is None:
+                    continue
+                stored = StoredJob(0, job, stamp(first_seen), False)
+                if not known and not evaluate_job(stored, policy, cutoff=cutoff).eligible:
+                    continue
                 _, new = store_job(inventory, job, external_id=external_id, aliases=json.loads(aliases),
                                    first_seen=stored.first_seen_at)
                 added += new
+            inventory.execute("INSERT OR REPLACE INTO source_import_state VALUES (?,?,?,?)",
+                              (provider, external_id, observed, digest))
     return added
 
 

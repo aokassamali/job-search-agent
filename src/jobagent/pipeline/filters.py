@@ -37,6 +37,19 @@ class FilterPolicy:
     markets: tuple[str, ...] = ()
     minimum_annual_base_usd: float = 0
 
+    core_markets: tuple[str, ...] = ()
+    secondary_alignment: int = 0
+
+    def alignment_floor(self, location, description, salary_bands, base):
+        if not self.secondary_alignment:
+            return base
+        core = classify_location(location, description, self.radius_miles, self.core_markets)
+        if core in ("us_remote", "target_market") and assess_salary(
+            salary_bands, description, self.minimum_annual_base_usd, self.core_markets, location or "",
+        )[0] == "eligible":
+            return base
+        return max(base, self.secondary_alignment)
+
     def pick_date(self, now: datetime) -> str:
         return now.astimezone(self.timezone).date().isoformat()
 
@@ -101,8 +114,14 @@ def load_filter_policy(path: Path) -> FilterPolicy:
     floor = config["selection"].get("minimum_annual_base_usd", 0)
     if type(floor) not in (int, float) or not isfinite(floor) or floor < 0:
         raise ValueError("selection.minimum_annual_base_usd must be a nonnegative dollar amount.")
+    core = location.get("core_markets", []) if markets else []
+    secondary = location.get("secondary_minimum_work_alignment", 0) if markets else 0
+    if not isinstance(core, list) or any(m not in markets for m in core):
+        raise ValueError("location.core_markets must be a subset of location.markets.")
+    if type(secondary) is not int or not 0 <= secondary <= 10 or (secondary and not core):
+        raise ValueError("A secondary alignment threshold from 1 to 10 requires core markets.")
     return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config),
-                        tuple(dict.fromkeys(markets)), floor)
+                        tuple(dict.fromkeys(markets)), floor, tuple(core), secondary)
 
 
 def experience_ceiling(config: dict) -> float:

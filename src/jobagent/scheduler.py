@@ -13,7 +13,7 @@ from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.pipeline.discovery import fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import load_filter_policy, schedule_timezone
-from jobagent.pipeline.selection import select_daily, selection_pool, selection_rules
+from jobagent.pipeline.selection import select_daily, selection_pool, selection_rules, verify_finalists
 from jobagent.pipeline.ranking import ranking_note
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
@@ -249,8 +249,13 @@ class Pipeline:
 
     async def prepare(self, night, as_of):
         supplemental = None
+        if self.local_first and night.stages.get("select") and night.clock() >= datetime.combine(night.day, self.schedule.post, self.schedule.zone):
+            await asyncio.to_thread(import_cached, self.db, self.config, as_of)
+        await asyncio.to_thread(verify_finalists, self.db, self.policy, self.rules, as_of)
         if self.local_first:
-            local = await night.step("local", lambda prev: self.cached_triage(night, prev, as_of, "local"))
+            prior_local = night.stages.get("local")
+            lost_local = bool(prior_local and prior_local.counts.get("shortlist_full") and self.vacancies(as_of)[0])
+            local = await night.step("local", lambda prev: self.cached_triage(night, prev, as_of, "local"), refresh=lost_local)
             if self.vacancies(as_of)[0] == 0:
                 return local, True
             if local.status != "succeeded":
@@ -271,6 +276,8 @@ class Pipeline:
         if sources or inserted:
             prior = night.stages.get("triage")
             new_work = prior and (sources > prior.counts.get("sources", 0) or inserted > prior.counts.get("inserted", 0))
+            if prior and prior.counts.get("shortlist_full") and self.vacancies(as_of)[0]:
+                new_work = True
             scored = await night.step("triage", lambda prev: self.triage(night, prev, sources, inserted, as_of),
                                       refresh=bool(new_work))
         complete = (fetch.status == "succeeded" and scored is not None and scored.status == "succeeded"

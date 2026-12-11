@@ -1,7 +1,7 @@
 import argparse
 from collections import Counter
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 import json
 import os
 from pathlib import Path
@@ -77,6 +77,12 @@ def main(argv: list[str] | None = None) -> int:
     triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of eligible postings to process")
     triage_parser.add_argument("--rescore", action="store_true", help="Refresh eligible, unshown scores")
     triage_parser.add_argument("--all", action="store_true", help="Score the entire eligible queue for evaluation")
+    audit = commands.add_parser("audit-picks", help="Inspect a saved digest and optionally replay it locally")
+    audit.add_argument("--date", type=date.fromisoformat, required=True)
+    audit.add_argument("--config", type=Path, default=Path("config.yaml"))
+    audit.add_argument("--profile", type=Path)
+    audit.add_argument("--details", action="store_true", help="Include stored descriptions and private trace outputs")
+    audit.add_argument("--replay", action="store_true", help="Run local triage and public availability checks without saving")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -158,6 +164,12 @@ def main(argv: list[str] | None = None) -> int:
         if not db_path.is_file():
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
             return 1
+        if args.command == "audit-picks":
+            from jobagent.pipeline.audit import audit_picks
+            report = audit_picks(db_path, args.config, args.date, args.profile or args.data_dir / "master_resume.yaml",
+                                 replay=args.replay, details=args.details)
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+            return int(any("replay_error" in item for item in report))
         upgrade_db_if_needed(db_path)
 
         if args.command == "coverage":
@@ -324,6 +336,8 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
         print("  No qualifying picks today.")
     for pick in selection.picks:
         print(f"  {pick.rank}. {pick.company} — {pick.title} [{pick.track.upper()}]")
+        if pick.market_label:
+            print(f"      {pick.market_label}")
         if pick.work_alignment is None:
             print(f"      Saved fit {pick.fit}/10")
         else:
@@ -339,7 +353,8 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
         counts = selection.shortfall
         print(
             f"  Other recent scores in your tracks and locations below the cutoffs "
-            f"(work {counts.minimum_work_alignment}/10, fit {counts.minimum_resume_fit}/10)\n"
+            f"(work {counts.minimum_work_alignment}/10, fit {counts.minimum_resume_fit}/10)"
+            + (f" · secondary markets require work {counts.secondary_alignment}/10" if counts.secondary_alignment else "") + "\n"
             f"    Fit only {counts.below_fit_only} · Work alignment only {counts.below_alignment_only} "
             f"· Both {counts.below_both}"
         )

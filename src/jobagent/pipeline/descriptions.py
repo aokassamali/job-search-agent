@@ -37,7 +37,7 @@ _PREFERRED_HEADING = re.compile(
 )
 _REQUIRED_HEADING = re.compile(
     r"(?im)^[ \t]*(?:(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|(?:required )?experience(?: required)?|must[ -]haves?|"
-    r"what you(?:['’]ll| will) (?:bring|need)|you may be a good fit if(?: you)?)\s*:?\s*$",
+    r"required skills|skills (?:and|&) qualifications|essential skills|what you(?:['’]ll| will) (?:bring|need)|you may be a good fit if(?: you)?)\s*:?\s*$",
 )
 _AFTER_QUALIFICATIONS = re.compile(
     r"(?im)^[ \t]*(?:representative projects|about (?:us|the company)|who we are|our history|"
@@ -108,7 +108,8 @@ def evidence_sentences(role: str) -> list[str]:
         for part in re.split(r"\n|(?<=[.!?])\s+", role)
         if part.strip() and not _BOILERPLATE.search(part)
     ]
-    specific = [part for part in sentences if _DUTY.search(part) or _QUALIFICATION.search(part)]
+    sentences = [line for part in sentences if (line := _criterion(part))]
+    specific = [part for part in sentences if _DUTY.search(part) or _QUALIFICATION.search(part) or _ACTION.match(part)]
     return specific or sentences
 
 
@@ -134,13 +135,13 @@ def experience_requirement(role: str, *, above: float | None = None) -> tuple[fl
     # Keep multiline alternatives together, preserving the original posting text for evidence.
     lines = []
     for line in role.splitlines(keepends=True):
-        text = line.strip(" \r\n\t-•#*")
+        text = _clean(line.strip())
         if lines and (not text or re.match(r"or\b", text, re.I) or re.search(r"\bor\s*$", lines[-1], re.I)):
             lines[-1] += line
         elif text:
             lines.append(line)
     for line in lines:
-        text = line.strip(" \r\n\t-•#*")
+        text = _clean(line.strip())
         heading = text.rstrip(": ").strip("* ")
         if _PREFERRED_HEADING.fullmatch(heading) or _AFTER_QUALIFICATIONS.match(heading):
             optional_section = True
@@ -179,18 +180,98 @@ def exceeds_experience_limit(description: str, ceiling: float, scored_minimum: f
 
 
 def qualification_inputs(role: str) -> tuple[list[str], str]:
-    """Return explicit qualifications and the role text that precedes qualifications and preferences."""
-    required = _REQUIRED_HEADING.search(role)
-    preferred = _PREFERRED_HEADING.search(role)
-    if required is None:
-        return [], role[:preferred.start()] if preferred else role
-    section = role[required.end():]
-    ends = (_PREFERRED_HEADING.search(section), _AFTER_QUALIFICATIONS.search(section))
-    section = section[:min((end.start() for end in ends if end), default=len(section))]
-    criteria = [line.strip(" \t-•") for line in section.splitlines()]
-    return [
-        line for line in criteria if line and not _OPTIONAL_CRITERION.search(line) and not _REQUIRED_HEADING.fullmatch(line)
-    ], role[:required.start()]
+    """Keep substantive duties and mandatory qualifications across section order and formatting."""
+    mode, required, duties = "duties", [], []
+    for part in role.splitlines():
+        line = _clean(part)
+        if _REQUIRED_HEADING.fullmatch(line):
+            mode = "required"
+        elif _PREFERRED_HEADING.fullmatch(line) or _AFTER_QUALIFICATIONS.match(line) or _END_HEADING.match(line):
+            mode = "skip"
+        elif _ROLE_HEADING.fullmatch(line):
+            mode = "duties"
+        elif mode != "skip" and (value := _criterion(line)) and not _OPTIONAL_CRITERION.search(value):
+            (required if mode == "required" else duties).append(value)
+    return required, "\n".join(duties)
+
+
+_ACTION = re.compile(r"^(?:proactively |independently )?(?:implement|ensure|create|monitor|deploy|maintain|"
+                     r"develop|troubleshoot|automate|support|build|collaborate|conduct|perform|analy[sz]e|"
+                     r"deliver|test|evaluate|lead|provide|design|utilize|manage|optimize|research|forecast|"
+                     r"serve|understand|own|partner|recommend|assess|integrate|operate)(?:s|es)?\b", re.I)
+
+
+def _clean(line):
+    return line.strip(" \t-*#•▪●◦–—")
+
+
+def _criterion(raw):
+    line = _clean(raw)
+    if (not line or line.endswith(":") or _REQUIRED_HEADING.fullmatch(line) or _PREFERRED_HEADING.fullmatch(line)
+            or _ROLE_HEADING.fullmatch(line) or _END_HEADING.match(line) or _BOILERPLATE.search(line)
+            or re.match(r"(?:the |our )?ideal candidate (?:will |combines|is )", line, re.I)):
+        return ""
+    if len(words(line).split()) < 3 and not _ACTION.match(line) and not _QUALIFICATION.search(line):
+        return ""
+    # Short labels can also be followed by a substantive clause on the same line.
+    label, colon, clause = line.partition(":")
+    if colon and len(label.split()) <= 10 and len(clause.split()) >= 4:
+        return clause.strip()
+    if not _ACTION.match(line) and not re.search(r"[.!?]$|\b(?:degree|experience|proficiency|knowledge|ability|strong|years?|expertise|skills in)\b", line, re.I):
+        if all(w[:1].isupper() or w.lower() in {"and","for","of","the","in","or","with","&","–"} for w in line.split()):
+            return ""
+    return line
+
+
+# Select across distinct material competencies before filling spare capacity with other requirements.
+_COMPETENCIES = tuple(re.compile(pattern, re.I) for pattern in (
+    r"\b(?:degree|ph\.?d|licen[cs]e|certification)\b",
+    r"\b(?:years?|yrs?)\b",
+    r"\b(?:production|deployment|deploy(?:ed|ing)?|serving|operationaliz\w*|release management)\b",
+    r"\b(?:infrastructure|monitor(?:s|ing)?|troubleshoot\w*|on.call|scalab\w*)\b",
+    r"\b(?:reinforcement learning|RL environments?|fine.?tuning|distributed training|large.scale training)\b",
+    r"\b(?:experiment\w*|causal|forecast\w*|optimization|econometrics|statistical|model evaluat\w*|evaluat\w*|explainability)\b",
+    r"\b(?:own(?:ership)?|lead(?:ership)?|manage a team|cross.functional|enterprise|stakeholders?)\b",
+    r"\b(?:domain|regulatory|clinical|organizational psychology|organizational behavior|people research)\b",
+    r"\b(?:SQL|Python|Tableau|Power BI|software engineering|model development|programming|data pipelines?)\b",
+))
+_GENERIC = re.compile(
+    r"^(?:strong |excellent |good )?(?:communication|interpersonal|teamwork|time management)\b|"
+    r"^(?:(?:strong|excellent|good|demonstrated) )?(?:analytical|problem.solving|critical.thinking)"
+    r"(?: and (?:analytical|problem.solving|critical.thinking))? (?:skills|abilities)[.!]?$|"
+    r"^(?:a )?(?:self.starter|team player)(?: with (?:good|excellent) communication skills)?[.!]?$", re.I,
+)
+
+
+def material_criteria(required, duties, limit=6):
+    activities = evidence_sentences(duties)
+    items = list(dict.fromkeys([*required, *activities]))
+    groups = {line: {i for i, pattern in enumerate(_COMPETENCIES) if pattern.search(line)} for line in items}
+    selected = []
+    covered = set()
+    # Preserve each materially distinct mandatory statement while considering central work omitted by that list.
+    for i, pattern in enumerate(_COMPETENCIES):
+        if i in covered or len(selected) >= limit:
+            continue
+        options = [line for line in items if i in groups[line] and not _GENERIC.match(line)]
+        if options:
+            line = max(options, key=lambda text: (text in required, len(pattern.findall(text))))
+            selected.append(line)
+            covered.update(groups[line])
+    for line in required or activities:
+        if line not in selected and not _GENERIC.match(line) and len(selected) < limit:
+            selected.append(line)
+    ordered = [line for line in items if line in selected]
+    return ordered, [line for line in items if line not in selected and not _GENERIC.match(line)]
+
+
+def work_ceiling(duties):
+    lines = evidence_sentences(duties)
+    ops = re.compile(r"\b(?:model serving|inferenc(?:e|ing)|infrastructure|troubleshoot\w*|production|CI/CD|deploy\w*|budgeting|sales planning|routine report\w*|dashboard maintenance)\b", re.I)
+    quantitative = re.compile(r"\b(?:design|conduct|build|run|estimate|develop|train|fit|evaluate|compare|perform|analy[sz]e)\w*\b.{0,70}\b(?:experiments?|causal effects?|statistical models?|forecasts?|forecasting models?|optimization models?|model quality|predictive models?|scenarios?|scenario modeling)\b", re.I)
+    if sum(bool(ops.search(line)) for line in lines) >= max(2, len(lines) / 3) and not any(quantitative.search(line) for line in lines):
+        return 6
+    return 10
 
 
 def doctorate_requirement(required: list[str]) -> str | None:

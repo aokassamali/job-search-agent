@@ -11,7 +11,7 @@ import sqlite3
 import discord
 
 from jobagent.db import link_pick_message, save_discord_feedback, superseded_pick_deliveries
-from jobagent.pipeline.selection import DailySelection, Pick, read_daily_picks
+from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
 
 
 _TRACK_NAMES = {"da": "Data Analyst", "ds": "Data Scientist", "mle": "ML Engineer", "biz": "Business and Finance"}
@@ -57,7 +57,7 @@ def _discord_id(environ: Mapping[str, str], key: str) -> int:
 
 def run_discord(db_path: Path, config_path: Path) -> None:
     settings = load_discord_settings(os.environ)
-    selection, delivered = read_daily_picks(db_path, config_path)
+    selection, delivered = delivery_picks(db_path, config_path)
     bot = JobAgentBot(db_path, settings, selection, delivered)
     try:
         bot.run(settings.token)
@@ -205,7 +205,7 @@ async def deliver_daily(
         if linked is None:
             await asyncio.to_thread(link_pick_message, db_path, job_id, str(message.id))
 
-    count = len(selection.picks)
+    count = len(set(delivered) | {p.job_id for p in selection.picks})
     summary_text = "No qualifying picks today." if count == 0 else f"Ranked picks today · {count}"
     summary = discord.Embed(
         title=f"Daily shortlist · {selection.date}",
@@ -215,7 +215,7 @@ async def deliver_daily(
     if previous_summary is not None:
         if previous_summary.embeds[0].description != summary.description:
             await previous_summary.edit(embed=summary, allowed_mentions=_NO_MENTIONS)
-    elif not selection.picks:
+    elif not count:
         await channel.send(embed=summary, nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
     return sent
 
@@ -253,6 +253,7 @@ def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
         description="\n".join([
             f"**#{pick.rank} · {_TRACK_NAMES[pick.track]}**",
             scores,
+            *([pick.market_label] if pick.market_label else []),
             *([_display(pick.pay_label, 220)] if pick.pay_label else []),
             f"{_display(pick.location or 'Location unavailable', 250)}{mode}",
             f"{_display(pick.ats.title(), 40)} · {pick.effort.title()} effort",

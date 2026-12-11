@@ -5,6 +5,7 @@ from jobagent.sources.common import (
     PublicBoardClient,
     RawPosting,
     html_to_text,
+    office_locations,
     posting_objects,
     remote_locations,
     text,
@@ -63,7 +64,7 @@ def _parse(job: dict) -> RawPosting:
         title=text(job.get("text")),
         url=text(job.get("applyUrl")) or text(job.get("hostedUrl")),
         description=description,
-        locations=locations,
+        locations=office_locations(locations, job.get("workplaceType")),
         salary_bands=encode_bands([band]),
         employment_type=commitment,
     )

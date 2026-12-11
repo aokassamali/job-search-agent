@@ -16,7 +16,7 @@ from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.pay import encode_bands, text_bands
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
 from jobagent.pipeline.titles import title_alternatives
-from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT, retry_after_timestamp
+from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT, office_locations, retry_after_timestamp
 
 
 ENDPOINT = "https://hiringcafe.com/api/mcp"
@@ -226,7 +226,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.16"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.17"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")
@@ -373,5 +373,5 @@ def detail_posting(result: dict, external_id: str) -> tuple[str, RawPosting]:
     bands = ()
     if pay and not re.search(r"\b(?:estimated?|ote|on[- ]target earnings|total compensation)\b", pay, re.I):
         bands = text_bands(f"Base salary: {pay}", employment_type + "\n" + description)
-    return title[3], RawPosting(title[1], url, description, tuple(locations), fields.get("Posted", "").strip(),
+    return title[3], RawPosting(title[1], url, description, office_locations(locations, fields.get("Workplace")), fields.get("Posted", "").strip(),
                                 encode_bands(bands), employment_type)

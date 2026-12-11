@@ -1,0 +1,442 @@
+"""Read public job-specific application destinations only for qualified finalists."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
+import ipaddress
+import json
+import re
+import socket
+from threading import Lock
+import time
+from urllib.request import getproxies, proxy_bypass
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+
+import httpx
+
+from jobagent.pipeline.identity import generic_link, safe_url
+from jobagent.pipeline.titles import words
+from jobagent.sources.common import USER_AGENT, retry_after_timestamp
+
+
+@dataclass(frozen=True)
+class Availability:
+    status: str
+    reason: str
+    destination: str
+    retry_after: float = 0
+    valid_until: float | None = None
+
+
+_CLOSED = re.compile(
+    r"\b(?:this|the) (?:job(?: (?:posting|opening|listing))?|position|vacancy|opportunity|requisition) "
+    r"(?:(?:is|has been|was) (?:already )?(?:closed|filled|removed|expired)|(?:is )?no longer "
+    r"(?:available|open|being offered|accepting applications)|has expired)\b|"
+    r"\b(?:we are |we're )?no longer accepting applications(?: for this (?:job|position|role))?\b|"
+    r"\bapplications (?:for this (?:job|position|role) )?(?:are|have) (?:now )?(?:closed|ended)\b",
+    re.I,
+)
+_MAX_BYTES = 1_500_000
+_HOST_TIMES = {}
+_HOST_RETRIES = {}
+_HOST_LOCK = Lock()
+
+
+def deadline(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip())
+        if len(value.strip()) == 10:
+            dt += timedelta(days=1)
+        return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _get(client, url):
+    """Pin the connection to a public address, including after each HTTP redirect."""
+    parts = urlsplit(url)
+    if not safe_url(url) or parts.port not in (None, 80, 443) or "%" in parts.hostname:
+        raise ValueError("unsupported destination")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    with _HOST_LOCK:
+        retry = _HOST_RETRIES.get(parts.hostname, 0) - time.time()
+        if retry > 0:
+            return 429, {"retry-after": str(int(retry) + 1)}, ""
+        start = max(_HOST_TIMES.get(parts.hostname, 0), time.monotonic())
+        _HOST_TIMES[parts.hostname] = start + 0.5
+    time.sleep(max(0, start - time.monotonic()))
+    request = httpx.URL(url)
+    headers = {
+        "Host": request.netloc.decode(),
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/json",
+        "Accept-Encoding": "identity",
+    }
+    # A configured HTTPS proxy can resolve these fixed public services when local DNS cannot.
+    # All other employer destinations use pinned public DNS, including every redirect.
+    trusted = (
+        parts.hostname
+        in {
+            "freehire.me",
+            "www.dice.com",
+            "boards-api.greenhouse.io",
+            "api.lever.co",
+            "api.eu.lever.co",
+            "recruiting.ultipro.com",
+        }
+        or parts.hostname.endswith(".oraclecloud.com")
+        and parts.path.startswith("/hcmRestApi/")
+    )
+    if (
+        trusted
+        and parts.scheme == "https"
+        and port == 443
+        and getproxies().get("https")
+        and not proxy_bypass(parts.hostname)
+    ):
+        with httpx.Client(timeout=6, follow_redirects=False) as proxied:
+            return _download(proxied, request, headers, {}, parts.hostname)
+    addrs = [
+        ipaddress.ip_address(item[4][0])
+        for item in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    ]
+    if not addrs or any(
+        not a.is_global
+        or a.is_multicast
+        or (a.version == 6 and a.ipv4_mapped and not a.ipv4_mapped.is_global)
+        for a in addrs
+    ):
+        raise ValueError("nonpublic destination")
+    return _download(
+        client,
+        request.copy_with(host=str(addrs[0])),
+        headers,
+        {"sni_hostname": request.raw_host.decode()},
+        parts.hostname,
+    )
+
+
+def _download(client, request, headers, extensions, hostname):
+    client.cookies.clear()
+    end = time.monotonic() + 12
+    with client.stream("GET", request, headers=headers, extensions=extensions) as response:
+        if response.status_code == 429:
+            with _HOST_LOCK:
+                _HOST_RETRIES[hostname] = retry_after_timestamp(response.headers.get("retry-after", ""))
+        body = bytearray()
+        if response.status_code == 200:
+            for chunk in response.iter_bytes(chunk_size=32768):
+                body.extend(chunk)
+                if len(body) > _MAX_BYTES or time.monotonic() > end:
+                    raise ValueError("response exceeded the verification budget")
+        return response.status_code, response.headers, body.decode("utf-8", errors="replace")
+
+
+class _Page(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.text = []
+        self.structured = []
+        self.script = None
+        self.hidden = False
+        self.control = None
+        self.href = None
+        self.links = []
+        self.heading = None
+        self.headings = []
+        self.apply = False
+
+    def handle_starttag(self, tag, attrs):
+        data = dict(attrs)
+        if tag in ("script", "style"):
+            self.hidden = True
+            if (data.get("type") or "").lower() == "application/ld+json":
+                self.script = []
+        if tag in ("title", "h1"):
+            self.heading = []
+        if tag in ("a", "button"):
+            href = data.get("href") or ""
+            usable = (
+                tag == "button"
+                or href.startswith(("/", "https://", "http://"))
+                or bool(href and not href.startswith(("#", "javascript:", "mailto:")))
+            )
+            self.href = href
+            self.control = (
+                [] if usable and "disabled" not in data and data.get("aria-disabled") != "true" else None
+            )
+        if tag == "input" and data.get("type") == "submit" and "disabled" not in data:
+            self.apply |= bool(
+                re.fullmatch(
+                    r"(?:submit (?:my |your )?application|apply(?: now)?)", data.get("value") or "", re.I
+                )
+            )
+
+    def handle_data(self, data):
+        if self.script is not None:
+            self.script.append(data)
+        if not self.hidden and data.strip():
+            self.text.append(data.strip())
+            if self.heading is not None:
+                self.heading.append(data.strip())
+            if self.control is not None:
+                self.control.append(data.strip())
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            if self.script is not None:
+                try:
+                    self.structured.append(json.loads("".join(self.script)))
+                except (ValueError, RecursionError):
+                    pass
+            self.hidden, self.script = False, None
+        if tag in ("title", "h1") and self.heading is not None:
+            self.headings.append(" ".join(self.heading))
+            self.heading = None
+        if tag in ("a", "button") and self.control is not None:
+            label = words(" ".join(self.control))
+            if re.fullmatch(
+                r"apply(?: now| for (?:this|the) (?:job|role|position))?|submit (?:an |your )?application",
+                label,
+            ):
+                self.apply = True
+                if self.href:
+                    self.links.append(self.href)
+            self.control = None
+
+
+def _job_nodes(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from _job_nodes(item)
+    elif isinstance(value, dict):
+        types = value.get("@type")
+        if types == "JobPosting" or isinstance(types, list) and "JobPosting" in types:
+            yield value
+        if "@graph" in value:
+            yield from _job_nodes(value["@graph"])
+
+
+def _general_destination(url):
+    parts = urlsplit(url)
+    return (
+        generic_link(url)
+        or bool(
+            re.search(
+                r"/(?:login|signin|sign-in|search|search-jobs|job-search|jobsearch)(?:/|$)", parts.path, re.I
+            )
+        )
+        or (
+            parts.path.rstrip("/").lower() in {"", "/jobs", "/careers"}
+            and not any(
+                key.casefold() in {"id", "jobid", "job_id", "gh_jid", "opportunityid", "requisitionid"}
+                for key in parse_qs(parts.query)
+            )
+        )
+    )
+
+
+def _page_status(body, url, title, now, page=None):
+    if page is None:
+        page = _Page()
+        page.feed(body)
+    visible = " ".join(page.text)
+    if re.search(
+        r"verify (?:that )?you are human|checking your browser|access denied|captcha challenge", visible, re.I
+    ):
+        return Availability("unverified", "access challenge", url)
+    parts = urlsplit(url)
+    if _general_destination(url):
+        return Availability("unverified", "redirect or link to general careers page", url)
+    if (
+        parts.hostname
+        and parts.hostname.endswith(".ultipro.com")
+        and parts.path.lower().endswith("/opportunitydetail")
+    ):
+        key = parse_qs(parts.query).get("opportunityId", [None])[0]
+        marker = re.search(r"new US\.Opportunity\.CandidateOpportunityDetail\(\s*", body)
+        if marker and key:
+            data, _ = json.JSONDecoder().raw_decode(body[marker.end() :])
+            if isinstance(data, dict) and data.get("Id") == key:
+                if data.get("OpportunityIsClosed") is True:
+                    return Availability("closed", "employer marked the requisition closed", url)
+                apply = re.search(r'opportunityApplyRedirectUrl:\s*"([^"]+)"', body)
+                if (
+                    data.get("OpportunityIsClosed") is False
+                    and data.get("PublishingStatus") == 1
+                    and apply
+                    and key.lower() in unquote(apply[1]).lower()
+                    and words(data.get("Title", "")) == words(title)
+                ):
+                    return Availability("active", "published UKG requisition with application link", url)
+    main_text = re.split(
+        r"\b(?:similar (?:jobs|openings)|related (?:jobs|positions)|other openings)\b",
+        visible,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    if _CLOSED.search(main_text) or re.search(
+        r"^(?:job (?:expired|closed)|position filled)[.!]?$", visible.strip(), re.I
+    ):
+        return Availability("closed", "application destination explicitly closed", url)
+    title_key = words(title)
+    matches = [
+        job
+        for obj in page.structured
+        for job in _job_nodes(obj)
+        if title_key and words(str(job.get("title", ""))) == title_key
+    ]
+    for job in matches:
+        until = deadline(job.get("validThrough"))
+        if until is not None and until <= now:
+            return Availability("closed", "posting deadline passed", url)
+    nodes = [node for obj in page.structured for node in _job_nodes(obj)]
+    if len(nodes) > 1:
+        return Availability("unverified", "multiple postings on the destination", url)
+    heading_match = any(
+        words(part) == title_key
+        for line in page.headings
+        for part in re.split(r"\s+[|–—-]\s+|\s+at\s+", line, flags=re.I)
+    )
+    if title_key and (matches or heading_match) and page.apply:
+        return Availability(
+            "active",
+            "matching posting with application control",
+            url,
+            valid_until=deadline(matches[0].get("validThrough")) if matches else None,
+        )
+    return Availability("unverified", "no job-specific acceptance signal", url)
+
+
+def _ats_endpoint(url):
+    parsed = urlsplit(url)
+    path = parsed.path.strip("/")
+    host = parsed.hostname
+    if host in {"boards.greenhouse.io", "job-boards.greenhouse.io"} and (
+        m := re.fullmatch(r"([\w-]+)/jobs/(\d+)(?:/apply)?", path)
+    ):
+        return "greenhouse", f"https://boards-api.greenhouse.io/v1/boards/{m[1]}/jobs/{m[2]}", m[2]
+    if host in {"jobs.lever.co", "jobs.eu.lever.co"} and (
+        m := re.fullmatch(r"([\w-]+)/([\da-fA-F-]{36})(?:/apply)?", path)
+    ):
+        api = "api.eu.lever.co" if host == "jobs.eu.lever.co" else "api.lever.co"
+        return "lever", f"https://{api}/v0/postings/{m[1]}/{m[2]}?mode=json", m[2]
+    if (
+        host
+        and host.endswith(".oraclecloud.com")
+        and (m := re.search(r"/sites/([\w-]+)/job/(\d+)(?:/|$)", parsed.path))
+    ):
+        finder = quote(f"ById;Id={m[2]},siteNumber={m[1]}", safe="")
+        return (
+            "oracle",
+            f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?finder={finder}",
+            m[2],
+        )
+    return None
+
+
+def _ats_status(ats, body, url, key, now):
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        return Availability("unverified", "unexpected ATS response", url)
+    if ats == "oracle":
+        items = data.get("items")
+        row = (
+            next((i for i in items if isinstance(i, dict) and str(i.get("Id")) == key), {})
+            if isinstance(items, list)
+            else {}
+        )
+        end = deadline(row.get("ExternalPostedEndDate"))
+        if end is not None and end <= now:
+            return Availability("closed", "ATS deadline passed", url)
+        start = deadline(str(row.get("ExternalPostedStartDate", "")).split("T")[0] + "T00:00:00Z")
+        published = bool(row.get("Title") and start and start <= now)
+    else:
+        end = None
+        published = (
+            str(data.get("id")) == key
+            and bool(data.get("title") or data.get("text"))
+            and bool(safe_url(data.get("absolute_url") or data.get("applyUrl")))
+        )
+    return Availability(
+        "active" if published else "unverified",
+        "published ATS requisition" if published else "ATS record unconfirmed",
+        url,
+        valid_until=end,
+    )
+
+
+def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
+    current, seen = url, set()
+    try:
+        with httpx.Client(timeout=6, trust_env=False, follow_redirects=False) as client:
+            get = fetch or (lambda u: _get(client, u))
+            for _ in range(6):
+                if not safe_url(current) or current in seen:
+                    break
+                seen.add(current)
+                ats = _ats_endpoint(current)
+                endpoint = ats[1] if ats else current
+                code, headers, body = get(endpoint)
+                if code in (301, 302, 303, 307, 308) and not ats:
+                    current = urljoin(current, headers.get("location", ""))
+                    continue
+                if code in (404, 410) and (
+                    ats or not _general_destination(current) and urlsplit(current).hostname != "freehire.me"
+                ):
+                    return Availability("closed", f"job destination HTTP {code}", current)
+                if code != 200:
+                    retry = retry_after_timestamp(headers.get("retry-after", "")) if code == 429 else 0
+                    return Availability("unverified", f"HTTP {code}", current, retry)
+                if ats:
+                    return _ats_status(ats[0], body, current, ats[2], now)
+                page = _Page()
+                page.feed(body)
+                result = _page_status(body, current, title, now, page)
+                if result.status == "active" and urlsplit(current).hostname in {
+                    "himalayas.app",
+                    "freehire.me",
+                    "hiring.cafe",
+                    "hiringcafe.com",
+                }:
+                    links = list(dict.fromkeys(urljoin(current, link) for link in page.links))
+                    if len(links) != 1:
+                        return Availability(
+                            "unverified", "no unique employer application destination", current
+                        )
+                    current = links[0]
+                    continue
+                return result
+    except (ValueError, TypeError, OSError, httpx.HTTPError, RecursionError, AssertionError):
+        pass
+    return Availability("unverified", "destination could not be verified", current)
+
+
+def cached_check(connection, row, now):
+    """No write transaction spans a network request. An exact URL owns its evidence."""
+    stamp = now.timestamp()
+    previous = connection.execute(
+        "SELECT status,retry_after FROM job_availability WHERE job_id=? AND url=?",
+        (row["id"], row["url"]),
+    ).fetchone()
+    if previous and previous[1] > stamp:
+        return previous[0]
+    result = probe(row["url"], row["title"], stamp)
+    ttl = {"active": 2 * 3600, "closed": 7 * 86400, "unverified": 3600}[result.status]
+    until = max(result.retry_after, stamp + ttl)
+    if result.valid_until is not None:
+        until = min(until, result.valid_until)
+    with connection:
+        connection.execute(
+            """
+            INSERT INTO job_availability(job_id,url,status,reason,destination,checked_at,retry_after)
+            SELECT id,url,?,?,?,?,? FROM jobs WHERE id=? AND url=?
+            ON CONFLICT(job_id) DO UPDATE SET url=excluded.url,status=excluded.status,reason=excluded.reason,
+            destination=excluded.destination,checked_at=excluded.checked_at,retry_after=excluded.retry_after
+            WHERE job_availability.url != excluded.url OR job_availability.checked_at <= excluded.checked_at
+        """,
+            (result.status, result.reason, result.destination, stamp, until, row["id"], row["url"]),
+        )
+    return result.status

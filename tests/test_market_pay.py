@@ -151,7 +151,7 @@ def test_all_filters_apply_to_unscored_scored_and_pending_deliveries(database, c
     ]
     for job_id in range(1, 7):
         save_job_score(database, job_id, "fixture", {
-            "track": "da", "fit": 8, "work_alignment": 6, "years_required": None,
+            "track": "da", "fit": 8, "work_alignment": 8, "years_required": None,
             "work_mode": "hybrid", "reason": "Evidence", "evidence": [], "flags": [],
         })
     with connect_db(database) as conn:

@@ -8,6 +8,8 @@ from jobagent.db import initialize_db
 
 @pytest.fixture(autouse=True)
 def offline_shortlist(monkeypatch):
+    from jobagent.pipeline import availability
+    monkeypatch.setattr(availability, "probe", lambda url, title, now: availability.Availability("active", "fixture", url))
     # Tests must never use the developer's subscription, including from a signed-in CLI.
     monkeypatch.setenv("JOBAGENT_SHORTLIST_PROVIDER", "local")
     monkeypatch.setenv("JOBAGENT_SHORTLIST_FALLBACK", "local")
