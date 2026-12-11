@@ -164,13 +164,19 @@ def connect_db(path: Path, *, read_only: bool = False) -> Iterator[sqlite3.Conne
         yield connection
 
 
+@contextmanager
+def stage_lock(db_path: Path, stage: str):
+    import fcntl
+    with db_path.with_suffix(f".{stage}.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def serialized_stage(function):
     """A manual command and the WSL service can share a DB without duplicating network or model work."""
     @wraps(function)
     def run(db_path, *args, **kwargs):
-        import fcntl
-        with db_path.with_suffix(f".{function.__name__}.lock").open("a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        with stage_lock(db_path, function.__name__):
             return function(db_path, *args, **kwargs)
     return run
 

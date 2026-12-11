@@ -1,5 +1,8 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
+import fcntl
+import json
 import os
 from pathlib import Path
 import runpy
@@ -11,40 +14,57 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import xml.etree.ElementTree as ET
 
+import httpx
 import pytest
 
 from jobagent.cli import main
+from jobagent.db import connect_db, save_jobs
 from jobagent.discord_bot import DiscordSettings
+from jobagent.pipeline import audit
 from jobagent.pipeline.fetch import FetchResult
+from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.triage import TriageSettings
-from jobagent.providers.local import LocalModelError
+from jobagent.providers.local import LocalModel, LocalModelError
 from jobagent.providers.server import model_server
 from jobagent.scheduler import Pipeline
 from jobagent.service import _run
 
 
-def test_managed_server_starts_on_demand_reuses_existing_listener_and_closes_on_failure(tmp_path, monkeypatch):
+@pytest.fixture
+def fixture_llama(tmp_path):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    model = tmp_path / "test model.gguf"
+    model = tmp_path / "owner's test model.gguf"
     model.touch()
     executable = tmp_path / "fixture server"
     executable.write_text(f"#!{sys.executable}\n" + """from http.server import BaseHTTPRequestHandler, HTTPServer
-import os, pathlib, sys
+import json, os, pathlib, sys
 class Model(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'{"data":[{"id":"fixture"}]}')
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        self.rfile.read(int(self.headers["Content-Length"]))
+        work = {"track":"other", "work_mode":None, "reason":"Fixture work assessment.", "work_alignment":2}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"choices":[{"message":{"content":json.dumps(work)}}]}).encode())
 args = sys.argv
+print("Fixture model started", flush=True)
 pathlib.Path(args[args.index('-m') + 1]).write_text(str(os.getpid()))
 HTTPServer((args[args.index('--host') + 1], int(args[args.index('--port') + 1])), Model).serve_forever()
 """)
     executable.chmod(0o700)
+    return model, executable, TriageSettings(f"http://127.0.0.1:{port}/v1", None, 2, 5)
+
+
+def test_managed_server_starts_on_demand_reuses_existing_listener_and_closes_on_failure(fixture_llama, monkeypatch):
+    model, executable, settings = fixture_llama
     monkeypatch.setenv("JOBAGENT_MODEL_PATH", str(model))
     monkeypatch.setenv("JOBAGENT_LLAMA_SERVER", str(executable))
-    settings = TriageSettings(f"http://127.0.0.1:{port}/v1", None, 2, 5)
     with pytest.raises(ValueError, match="fixture scoring error"), model_server(settings):
         pid = int(model.read_text())
         with model_server(settings):
@@ -56,6 +76,89 @@ HTTPServer((args[args.index('--host') + 1], int(args[args.index('--port') + 1]))
     monkeypatch.setenv("JOBAGENT_LLAMA_SERVER", "/bin/false")
     with pytest.raises(LocalModelError, match="exited during startup"), model_server(settings):
         pytest.fail("child never became ready")
+
+
+@pytest.fixture
+def install_model_paths(tmp_path, sample_data, monkeypatch):
+    repo = tmp_path / "installed clone"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("JOBAGENT_MODEL_PATH", raising=False)
+    monkeypatch.delenv("JOBAGENT_LLAMA_SERVER", raising=False)
+    start = tmp_path / ".local/share/jobagent/start"
+    start.parent.mkdir(parents=True)
+    installer = runpy.run_path(str(sample_data.parent / "ops/install-wsl.py"))
+
+    def install(model, binary):
+        start.write_text(installer["launcher"](repo, "/unused/uv", model, str(binary)))
+        return repo
+
+    return install
+
+
+def test_manual_audit_replays_with_installed_wsl_paths_and_releases_model(
+    database, postings, sample_data, fixture_llama, install_model_paths, monkeypatch, capfd,
+):
+    model, binary, settings = fixture_llama
+    repo = install_model_paths(model, binary)
+    config = repo / "config.yaml"
+    config_data = json.loads((sample_data.parent / "config.yaml").read_text())
+    config_data["providers"]["triage"]["base_url"] = settings.base_url
+    config.write_text(json.dumps(config_data))
+    save_jobs(database, [replace(Job(**postings[0]), posted_at="2026-12-10")])
+    with connect_db(database) as conn:
+        conn.execute("INSERT INTO picks(job_id,pick_date,track,rank) VALUES (1,'2026-12-11','da',1)")
+    args = ["--data-dir", str(database.parent), "audit-picks", "--date", "2026-12-11",
+            "--config", str(config), "--profile", str(sample_data / "master_resume.yaml")]
+    assert main(args) == 0
+    assert "replay" not in json.loads(capfd.readouterr().out)[0]
+    assert model.read_text() == ""
+    lock = database.with_suffix(".triage_database.lock")
+    assert not lock.exists()
+    score_job = audit._score_job
+
+    def score_with_nightly_lock(*args):
+        with lock.open("r") as handle, pytest.raises(BlockingIOError):
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return score_job(*args)
+
+    monkeypatch.setattr(audit, "_score_job", score_with_nightly_lock)
+    result = main([*args, "--replay"])
+    captured = capfd.readouterr()
+    assert result == 0, captured.err
+    assert "Fixture model started" in captured.err
+    item, = json.loads(captured.out)
+    assert item["replay"]["work_alignment"] == 2 and item["model_calls"] == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(model.read_text()), 0)
+    with lock.open("r") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("override", ["JOBAGENT_MODEL_PATH", "JOBAGENT_LLAMA_SERVER"])
+def test_replay_configuration_overrides_each_installed_path(fixture_llama, install_model_paths, monkeypatch, override):
+    model, binary, settings = fixture_llama
+    if override == "JOBAGENT_MODEL_PATH":
+        repo = install_model_paths(model.with_name("old.gguf"), binary)
+        monkeypatch.setenv(override, str(model))
+    else:
+        repo = install_model_paths(model, binary.with_name("old-server"))
+        monkeypatch.setenv(override, str(binary))
+    with model_server(settings, project_dir=repo):
+        os.kill(int(model.read_text()), 0)
+
+
+@pytest.mark.parametrize("other_install", [False, True])
+def test_unconfigured_replay_names_missing_setting_and_ignores_other_clones(
+    fixture_llama, install_model_paths, other_install, tmp_path,
+):
+    model, binary, settings = fixture_llama
+    if other_install:
+        install_model_paths(model, binary)
+    with pytest.raises(LocalModelError, match="JOBAGENT_MODEL_PATH.*--replay"):
+        with model_server(settings, project_dir=tmp_path / "another clone"), httpx.Client(trust_env=False) as client:
+            LocalModel.connect(client, settings.base_url, None)
+    assert model.read_text() == ""
 
 
 def test_run_and_serve_cli_use_owner_paths_and_mode(tmp_path, sample_data, monkeypatch):

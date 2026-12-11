@@ -1,8 +1,9 @@
-"""Own a llama.cpp process only when scheduled triage needs to start one."""
+"""Manage an on-demand llama.cpp process for triage and digest replay."""
 
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import time
 from urllib.parse import urlsplit
@@ -13,11 +14,46 @@ from jobagent.pipeline.triage import TriageSettings
 from jobagent.providers.local import LocalModelError
 
 
+def _installed_model_paths(project_dir: Path) -> dict[str, str]:
+    """Read the literal paths written by ops/install-wsl.py for this checkout."""
+    launcher = Path.home() / ".local/share/jobagent/start"
+    try:
+        words = shlex.split(launcher.read_text(encoding="utf-8"), comments=True)
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    if len(words) < 5 or words[:3] != ["set", "-eu", "cd"]:
+        return {}
+    if Path(words[3]) not in (project_dir.resolve(), Path.cwd()):
+        return {}
+    paths = {}
+    index = 4
+    while index + 1 < len(words) and words[index] == "export":
+        key, sep, value = words[index + 1].partition("=")
+        if sep and key in {"JOBAGENT_MODEL_PATH", "JOBAGENT_LLAMA_SERVER"} and Path(value).is_absolute():
+            paths[key] = value
+        index += 2
+    return paths
+
+
 @contextmanager
-def model_server(settings: TriageSettings):
+def model_server(settings: TriageSettings, *, project_dir: Path | None = None):
     model = os.environ.get("JOBAGENT_MODEL_PATH", "").strip()
+    binary = os.environ.get("JOBAGENT_LLAMA_SERVER")
+    if project_dir is not None and not (model and binary):
+        installed = _installed_model_paths(project_dir)
+        model = model or installed.get("JOBAGENT_MODEL_PATH", "")
+        binary = binary or installed.get("JOBAGENT_LLAMA_SERVER")
     if not model:
-        yield
+        try:
+            yield
+        except LocalModelError as error:
+            if project_dir is None or not isinstance(error.__cause__, httpx.ConnectError):
+                raise
+            raise LocalModelError(
+                f"{error} To start the model on demand, set JOBAGENT_MODEL_PATH to the GGUF "
+                "and JOBAGENT_LLAMA_SERVER to the executable in .env. "
+                "Omit --replay to inspect the saved scores without the model."
+            ) from error
         return
 
     endpoint = urlsplit(settings.base_url)
@@ -38,12 +74,13 @@ def model_server(settings: TriageSettings):
         if endpoint.scheme != "http" or endpoint.path != "/v1":
             raise ValueError("Managed llama-server needs a local http://host:port/v1 base_url.")
         command = [
-            os.environ.get("JOBAGENT_LLAMA_SERVER") or "llama-server",
+            binary or "llama-server",
             "-m", str(path), "--host", endpoint.hostname, "--port", str(endpoint.port or 80),
             "-ngl", "99", "-np", str(settings.parallel_slots), "-c", str(8192 * settings.parallel_slots),
             "--reasoning", "off",
         ]
-        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        # Keep CLI stdout available for the JSON report even if the server logs there.
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=2)
         try:
             deadline = time.monotonic() + 180
             while child.poll() is None:

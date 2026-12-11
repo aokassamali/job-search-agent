@@ -217,3 +217,9 @@ The earlier extraction offered Oracle's section headings as qualifications. The 
 These are controlled scorer replays of the full public descriptions. The test double credited every selected criterion using one synthetic, topically related accomplishment per case. On Oracle the previous extractor selected three headings, and the revised extractor selected six substantive criteria. The original Discord cards independently reported 9/8, 9/8 and 8/8 respectively. The private full-résumé scores and Qwen wall time require the WSL replay. The local model still has at most four scoring stages before retries. Jobs with more requirements can use longer individual responses.
 
 All 493 tests passed and the 0.0.17 source distribution and wheel built. The suite covers closed, deferred and active application links, morning replacement, current eligibility on cached jobs, persistent feedback and receipts, grouped source locations, earlier people-research/finetuning/finance false positives, positive forecasting matches and scope-limited projects. Verification used public read-only requests and synthetic databases. The optional replay command is in the README.
+
+## WSL digest replay, December 11, 2026
+
+Reproduced the reported connection failure with a fresh shell and a WSL service launcher containing both model paths. Version 0.0.18 reads the installer's paths for manual replay, honors overrides for either path, and shares the nightly triage lock while using the model. A saved digest can be inspected with the model offline.
+
+All 498 tests passed and the source distribution and wheel built. An end-to-end CLI test used a temporary SQLite digest and a loopback server subprocess to verify startup, a scoring request, valid JSON output, process cleanup and lock release. The remaining on-device check is replaying the December 11 digest with the owner's Qwen GGUF in WSL.

@@ -9,7 +9,7 @@ import sqlite3
 
 import httpx
 
-from jobagent.db import StoredJob, connect_db
+from jobagent.db import StoredJob, connect_db, stage_lock
 from jobagent.pipeline import availability
 from jobagent.pipeline.filters import evaluate_job, load_filter_policy
 from jobagent.pipeline.normalize import Job
@@ -118,7 +118,8 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False):
                         settings = _load_settings(config, policy.maximum_required_years)
                         profile = load_profile(profile_path, settings.maximum_required_years)
                         rubrics = {t.name: _read_rubric(t, db.parent) for t in policy.tracks}
-                        stack.enter_context(model_server(settings))
+                        stack.enter_context(stage_lock(db, "triage_database"))
+                        stack.enter_context(model_server(settings, project_dir=config.parent))
                         client = stack.enter_context(
                             httpx.Client(timeout=120, trust_env=False, follow_redirects=False)
                         )

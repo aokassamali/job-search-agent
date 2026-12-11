@@ -120,6 +120,8 @@ To inspect and replay one digest from WSL using the canonical local résumé, ru
 uv run --locked --env-file .env jobagent audit-picks --date 2026-12-11 --replay
 ```
 
+In a checkout installed with `ops/install-wsl.py --model`, replay uses the saved GGUF and llama-server paths. It waits for ongoing triage, reuses a running server, and shuts down a server it starts. To override either path, set `JOBAGENT_MODEL_PATH` or `JOBAGENT_LLAMA_SERVER` in your shell or local `.env`. Omit `--replay` to read the saved digest without loading a model.
+
 When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
 ### Rank the finalists with a subscription CLI
