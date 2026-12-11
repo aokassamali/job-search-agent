@@ -10,9 +10,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from jobagent.db import SCORE_REVISION, connect_db
+from jobagent.pipeline.discovery import fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
-from jobagent.pipeline.filters import schedule_timezone
-from jobagent.pipeline.selection import select_daily
+from jobagent.pipeline.filters import load_filter_policy, schedule_timezone
+from jobagent.pipeline.selection import select_daily, selection_pool, selection_rules
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
 from jobagent.sources import himalayas
@@ -132,6 +133,8 @@ class Pipeline:
     def __init__(self, db: Path, config: Path, boards: list[Board], profile: Path):
         self.db, self.config, self.boards, self.profile = db, config, boards, profile
         self.schedule = Schedule.load(config)
+        self.local_first, self.request_limit = fallback_settings(config)
+        self.policy, self.rules = load_filter_policy(config), selection_rules(config)
 
     async def fetch(self, counts: dict, day: date) -> Result:
         sources = {}
@@ -174,25 +177,104 @@ class Pipeline:
         with connect_db(self.db, read_only=True) as conn:
             return conn.execute("SELECT COUNT(*) FROM job_scores WHERE score_revision=?", (SCORE_REVISION,)).fetchone()[0]
 
-    async def triage(self, night: Night, previous: dict, sources: int, inserted: int, as_of: datetime) -> Result:
+    def vacancies(self, as_of):
+        with connect_db(self.db, read_only=True) as conn:
+            ranks, qualified, _, _ = selection_pool(conn, self.policy, self.rules, as_of)
+        return max(0, len(ranks) - len(qualified)), min(len(ranks), len(qualified))
+
+    async def triage(self, night: Night, previous: dict, sources: int, inserted: int,
+                     as_of: datetime, stage="triage") -> Result:
         baseline = previous.get("baseline")
         if baseline is None:
             baseline = self.score_count()
         counts = {**previous, "sources": sources, "inserted": inserted, "baseline": baseline}
-        night.save("triage", Result("running", counts))
+        night.save(stage, Result("running", counts))
 
         def record_calls(calls, invalid):
-            night.save("triage", Result("running", {
+            night.save(stage, Result("running", {
                 **counts, "calls": previous.get("calls", 0) + calls, "invalid": previous.get("invalid", 0) + invalid,
             }))
 
         run = await asyncio.to_thread(triage_database, self.db, self.config, self.profile,
                                       now=as_of, server=model_server, report_calls=record_calls)
-        counts.update(scored=self.score_count() - baseline, pending=len(run.failed), shortlist_full=run.shortlist_full,
+        total_scores = self.score_count()
+        counts.update(scored=total_scores - baseline, score_total=total_scores, pending=len(run.failed), shortlist_full=run.shortlist_full,
                       calls=previous.get("calls", 0) + run.calls, invalid=previous.get("invalid", 0) + run.invalid)
-        retry = run.failed and not run.shortlist_full
+        if self.local_first:
+            counts["shortlist_full"] = self.vacancies(as_of)[0] == 0
+        retry = run.failed and not counts["shortlist_full"]
         return Result("partial" if retry else "succeeded", counts,
                       f"{len(run.failed)} postings still need a score" if retry else None)
+
+    async def cached_triage(self, night, previous, as_of, stage):
+        added = await asyncio.to_thread(import_cached, self.db, self.config, as_of)
+        counts = {**previous, "imported": previous.get("imported", 0) + added}
+        return await self.triage(night, counts, 0, counts["imported"], as_of, stage)
+
+    async def fill_shortlist(self, night, previous, as_of):
+        # Recover a page saved before a stop, even if its provider already spent its daily budget.
+        score = await self.cached_triage(night, previous, as_of, "fallback")
+        counts = score.counts
+        providers = counts.setdefault("providers", {})
+        active = [p for p in ("freehire", "headcount") if not providers.get(p, {}).get("finished")]
+        while active and score.status == "succeeded" and not counts["shortlist_full"]:
+            source = active.pop(0)
+            page = await asyncio.to_thread(fetch_one_page, self.db, self.config, source, night.day, self.request_limit)
+            entry = providers.setdefault(source, {"rows": 0, "imported": 0})
+            entry.update(requests=page.get("requests_tonight", entry.get("requests", 0)),
+                         rows=entry["rows"] + page.get("rows_returned", 0))
+            batches = page.get("batches", [])
+            if page["status"] != "ok" or not batches:
+                entry["finished"] = page["status"] in {"ok", "key needed"} or bool(page.get("deferred"))
+                entry["error"] = page.get("error") or ("HEADCOUNT_LABS_API_KEY missing" if page["status"] == "key needed" else None)
+                continue
+            entry.update(error=None, finished=False)
+            ids = batches[0].get("ids", [])
+            added = await asyncio.to_thread(import_cached, self.db, self.config, as_of, source, ids)
+            entry["imported"] += added
+            counts["imported"] += added
+            night.save("fallback", Result("running", counts))
+            if ids:
+                score = await self.triage(night, counts, 0, counts["imported"], as_of, "fallback")
+                counts = score.counts
+            active.append(source)
+        if score.status != "succeeded":
+            return score
+        failures = [f"{name}: {entry['error']}" for name, entry in providers.items()
+                    if entry.get("error") and not entry.get("finished")]
+        if failures and not counts["shortlist_full"]:
+            return Result("partial", counts, ", ".join(failures))
+        return Result(counts=counts)
+
+    async def prepare(self, night, as_of):
+        supplemental = None
+        if self.local_first:
+            local = await night.step("local", lambda prev: self.cached_triage(night, prev, as_of, "local"))
+            if self.vacancies(as_of)[0] == 0:
+                return local, True
+            if local.status != "succeeded":
+                return local, False
+            prior = night.stages.get("fallback")
+            lost_matches = bool(prior and prior.counts.get("shortlist_full"))
+            supplemental = await night.step("fallback", lambda prev: self.fill_shortlist(night, prev, as_of),
+                                            refresh=lost_matches)
+            if self.vacancies(as_of)[0] == 0:
+                return supplemental, True
+            if supplemental.status == "failed" or supplemental.counts.get("pending"):
+                return supplemental, False
+
+        fetch = await night.step("fetch", lambda counts: self.fetch(counts, night.day))
+        sources = fetch.counts.get("ok", 0)
+        inserted = sum(s["inserted"] for s in fetch.counts.get("sources", {}).values())
+        scored = supplemental
+        if sources or inserted:
+            prior = night.stages.get("triage")
+            new_work = prior and (sources > prior.counts.get("sources", 0) or inserted > prior.counts.get("inserted", 0))
+            scored = await night.step("triage", lambda prev: self.triage(night, prev, sources, inserted, as_of),
+                                      refresh=bool(new_work))
+        complete = (fetch.status == "succeeded" and scored is not None and scored.status == "succeeded"
+                    and (supplemental is None or supplemental.status == "succeeded"))
+        return scored, complete
 
     async def select(self, as_of: datetime, complete: bool) -> Result:
         selection = await asyncio.to_thread(select_daily, self.db, self.config, {b.name for b in self.boards}, now=as_of)
@@ -211,25 +293,19 @@ class Pipeline:
             # Before the next night starts, a pending digest retains its original local date.
             as_of = min(now, datetime.combine(day, time.max, schedule.zone).astimezone(UTC))
             morning = datetime.combine(day, schedule.post, schedule.zone).astimezone(UTC)
-            fetch = await night.step("fetch", lambda counts: self.fetch(counts, day))
-            sources = fetch.counts.get("ok", 0)
-            inserted = sum(s["inserted"] for s in fetch.counts.get("sources", {}).values())
-            if sources or inserted:
-                prior = night.stages.get("triage")
-                new_work = prior and (sources > prior.counts.get("sources", 0) or inserted > prior.counts.get("inserted", 0))
-                triaged = await night.step("triage", lambda prev: self.triage(night, prev, sources, inserted, as_of),
-                                            refresh=bool(new_work))
-                complete = fetch.status == triaged.status == "succeeded"
-                if complete or triaged.counts.get("shortlist_full") or (clock() >= morning and triaged.status in {"partial", "succeeded"}):
-                    prior = night.stages.get("select")
-                    selected = await night.step("select", lambda _: self.select(as_of, complete),
-                                                refresh=bool(complete and prior and prior.status == "partial"))
-                    if selected.status == "succeeded" and clock() >= morning and schedule.cycle(clock()) == day:
-                        async def post(previous):
-                            sent = await deliver(as_of)
-                            return Result(counts={"sent": sent, "picks": selected.counts["picks"]})
+            triaged, complete = await self.prepare(night, as_of)
+            if triaged and (complete or triaged.counts.get("shortlist_full") or
+                            (clock() >= morning and triaged.status in {"partial", "succeeded"})):
+                prior = night.stages.get("select")
+                refresh = bool(prior and (complete and prior.status == "partial" or
+                               self.local_first and prior.status == "succeeded" and self.vacancies(as_of)[1] > 0))
+                selected = await night.step("select", lambda _: self.select(as_of, complete), refresh=refresh)
+                if selected.status == "succeeded" and clock() >= morning and schedule.cycle(clock()) == day:
+                    async def post(previous):
+                        sent = await deliver(as_of)
+                        return Result(counts={"sent": sent, "picks": selected.counts["picks"]})
 
-                        await night.step("post", post)
+                    await night.step("post", post)
 
         await update_health(night, schedule, report)
         return recovered and all(stage.status == "succeeded" for stage in night.stages.values())
@@ -282,9 +358,19 @@ async def update_health(night: Night, schedule: Schedule, report):
 
 def health_line(night: Night, schedule: Schedule) -> str:
     stages = night.stages
-    fetch = stages["fetch"]
+    fetch = stages.get("fetch", Stage("pending"))
     sources = fetch.counts.get("sources", {})
     summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} sources"]
+    if local := stages.get("local"):
+        summary = [f"{night.day} · local inventory first · {local.counts.get('imported', 0)} cached jobs added"]
+        if "fetch" in stages:
+            summary.append(f"{fetch.counts.get('ok', 0)}/{len(sources)} scheduled sources")
+        elif local.counts.get("shortlist_full"):
+            summary.append("shortlist filled locally · 0 discovery requests")
+    if fallback := stages.get("fallback"):
+        for provider, detail in fallback.counts.get("providers", {}).items():
+            line = f"{provider} {detail.get('requests', 0)} requests, {detail['imported']} new eligible jobs added"
+            summary.append(line + (f" ({detail['error']})" if detail.get("error") else ""))
     boards = [s for key, s in sources.items() if not key.startswith(("hiringcafe/", "himalayas/"))]
     if boards:
         summary.append(f"{sum(s['fetched'] for s in boards)} company-board listings, {sum(s.get('inserted', 0) for s in boards)} added")
@@ -310,18 +396,20 @@ def health_line(night: Night, schedule: Schedule) -> str:
             summary.append("further HiringCafe requests deferred for this search day")
     elif cafe:
         summary.append(f"HiringCafe {sum(s['inserted'] for s in cafe)} new from {sum(s['fetched'] for s in cafe)} results")
-    triage = stages.get("triage")
-    if triage:
-        counts = triage.counts
-        summary.append(f"{counts.get('scored', 0)} newly scored")
-        invalid, calls = counts.get("invalid", 0), counts.get("calls", 0)
+    scoring = [stages[name].counts for name in ("local", "triage", "fallback") if name in stages]
+    if scoring:
+        snapshots = [c for c in scoring if "score_total" in c]
+        scored = (max(c["score_total"] for c in snapshots) - min(c["baseline"] for c in snapshots)
+                  if snapshots else sum(c.get("scored", 0) for c in scoring))
+        summary.append(f"{scored} newly scored")
+        invalid, calls = (sum(c.get(key, 0) for c in scoring) for key in ("invalid", "calls"))
         if invalid * 10 > calls:
             summary.append(f"{invalid}/{calls} model replies failed JSON validation")
     selected = stages.get("select")
     if selected and selected.status == "succeeded":
         count = selected.counts["picks"]
         summary.append(f"{count} pick(s)" if count else "no qualifying picks")
-    for name in ("fetch", "triage", "select", "post"):
+    for name in ("local", "fetch", "triage", "fallback", "select", "post"):
         stage = stages.get(name)
         if stage and stage.error:
             summary.append(f"{name} {stage.status} · {' '.join(stage.error.split())[:240]}")
@@ -338,12 +426,12 @@ def health_line(night: Night, schedule: Schedule) -> str:
         zero &= zero_sources(history)
     if zero:
         summary.append("zero openings 3 days running at " + ", ".join(sources[key]["name"] for key in sorted(zero)))
-    start = datetime.fromisoformat(fetch.started)
+    start = datetime.fromisoformat((stages.get("local") or fetch).started)
     scheduled = datetime.combine(night.day, schedule.nightly, schedule.zone).astimezone(UTC)
     if start - scheduled >= RETRY:
         summary.append(f"missed nightly start · caught up at {start.astimezone(schedule.zone):%H:%M %Z}")
     with connect_db(night.db, read_only=True) as conn:
-        previous_day = conn.execute("SELECT MAX(run_date) FROM runs WHERE kind='fetch' AND run_date < ?",
+        previous_day = conn.execute("SELECT MAX(run_date) FROM runs WHERE kind IN ('local','fetch') AND run_date < ?",
                                     (night.day.isoformat(),)).fetchone()[0]
     if previous_day:
         missed = (night.day - date.fromisoformat(previous_day)).days - 1

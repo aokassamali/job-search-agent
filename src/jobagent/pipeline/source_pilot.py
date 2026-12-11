@@ -1,4 +1,4 @@
-"""Opt-in, bounded source comparison. The scheduled pipeline never imports this module."""
+"""Bounded FreeHire and Headcount retrieval shared by the benchmark and nightly fallback."""
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS records (
     source TEXT, external_id TEXT, job TEXT NOT NULL, first_seen TEXT NOT NULL,
     aliases TEXT NOT NULL, observed TEXT NOT NULL, PRIMARY KEY (source, external_id)
 );
+CREATE TABLE IF NOT EXISTS nightly_usage (
+    night TEXT, source TEXT, requests INTEGER NOT NULL, last_request REAL NOT NULL, PRIMARY KEY(night,source)
+);
+CREATE TABLE IF NOT EXISTS nightly_batches (
+    night TEXT, source TEXT, query TEXT, PRIMARY KEY(night,source,query)
+);
 CREATE TABLE IF NOT EXISTS sampled_sources (source TEXT PRIMARY KEY, last_observed TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS streams (
     source TEXT, query TEXT, through_at TEXT, window_start TEXT, window_end TEXT,
@@ -49,26 +55,47 @@ class PilotError(ValueError):
     pass
 
 
+class BudgetReached(PilotError):
+    pass
+
+
 class StaleCursor(PilotError):
     pass
 
 
 class Api:
-    def __init__(self, client, db, key, clock, *, pace=True):
+    def __init__(self, client, db, key, clock, *, pace=True, night=None, request_limit=8):
         self.client, self.db, self.key, self.clock = client, db, key, clock
         self.pace = pace
+        self.night, self.request_limit = night, request_limit
         self.next_at = {}
         self.calls = Counter()
+
+    def nightly_usage(self, source):
+        row = self.db.execute("SELECT requests,last_request FROM nightly_usage WHERE night=? AND source=?",
+                              (self.night, source)).fetchone()
+        return row or (0, 0.0)
+
+    def remaining(self, source):
+        return self.request_limit - self.nightly_usage(source)[0] if self.night else 60 - self.calls[source]
 
     def get(self, source, path, params):
         blocked = self.db.execute("SELECT until_epoch FROM backoff WHERE source=?", (source,)).fetchone()
         if blocked and blocked[0] > self.clock().timestamp():
             raise PilotError(f"{source} asked us to wait until {stamp(datetime.fromtimestamp(blocked[0], UTC))}.")
         if self.pace:
-            time.sleep(max(0, self.next_at.get(source, 0) - time.monotonic()))
+            last = self.nightly_usage(source)[1] if self.night else 0
+            time.sleep(max(0, self.next_at.get(source, 0) - time.monotonic(), last + 1.05 - time.time()))
             self.next_at[source] = time.monotonic() + 1.05
         if self.calls[source] >= 60:
             raise PilotError(f"{source} reached the 60-request pilot limit. Resume on a later run.")
+        if self.night:
+            with self.db:
+                admitted = self.db.execute("""INSERT INTO nightly_usage VALUES (?,?,1,?)
+                    ON CONFLICT(night,source) DO UPDATE SET requests=requests+1,last_request=excluded.last_request
+                    WHERE requests < ?""", (self.night, source, time.time(), self.request_limit)).rowcount
+            if not admitted:
+                raise BudgetReached(f"{source} reached its nightly request budget.")
         self.calls[source] += 1
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         if source == "headcount":
@@ -99,7 +126,7 @@ class Api:
         if total.isdecimal() and left.isdecimal() and int(left) <= int(total):
             observations.append(int(total) - int(left))
             if limit > int(left):
-                raise PilotError("Headcount's remaining account allowance cannot cover this page.")
+                raise BudgetReached("Headcount's remaining account allowance cannot cover this page.")
         if not observations:
             raise PilotError("Headcount count omitted account usage. Record retrieval paused.")
         now = self.clock().astimezone(UTC)
@@ -115,11 +142,13 @@ class Api:
             previous = self.db.execute("SELECT used FROM usage WHERE month=?", (month,)).fetchone()
             before = max(*observations, previous[0] if previous else 0)
             if before + limit > HEADCOUNT_CAP:
-                raise PilotError(f"Headcount monthly budget stopped the page ({before:,} used or reserved).")
+                raise BudgetReached(f"Headcount monthly budget stopped the page ({before:,} used or reserved).")
             self.db.execute("INSERT OR REPLACE INTO usage VALUES (?,?)", (month, before + limit))
         return month, before
 
     def head_page(self, filters, cursor, limit, count_headers):
+        if self.remaining("headcount") < 1:
+            raise BudgetReached("Headcount reached its request budget before the next page.")
         month, before = self.reserve(limit, count_headers)
         args = {**filters, "limit": limit, "sort": "updated", "description_format": "text"}
         if cursor:
@@ -167,6 +196,8 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
     start, end = start or stamp(lower), end or stamp(now)
     limit = size or min(budget, page_size)
     plan = None
+    if api.night and api.remaining(source) < 2:
+        raise BudgetReached(f"{source} has insufficient nightly requests for a count and page.")
     if source == "headcount":
         plan = db.execute("SELECT oldest,remaining_until,advance_to FROM head_backfill WHERE query=?", (query,)).fetchone()
         if plan and not state[1]:
@@ -189,7 +220,7 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
         # invalidate an opaque cursor overnight, but it cannot invalidate a timestamp.
         for _ in range(2):
             span = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
-            if count_only or cursor or count <= limit or span <= 1 or limit > budget:
+            if count_only or cursor or count <= limit or span <= 1 or limit > budget or api.remaining(source) < 2:
                 break
             width = max(1, int(min(span / 2, span * limit / count * 0.85)))
             start = stamp(datetime.fromisoformat(end) - timedelta(seconds=width))
@@ -268,6 +299,9 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
         db.execute("INSERT OR REPLACE INTO streams VALUES (?,?,?,?,?,?,?,?)",
                    (source, query, through if next_cursor or more_history else completed_to, start if next_cursor else None,
                     end if next_cursor else None, next_cursor, limit if next_cursor else None, turn))
+        if api.night:
+            result["ids"] = [record.external_id for record in records]
+            db.execute("INSERT OR IGNORE INTO nightly_batches VALUES (?,?,?)", (api.night, source, query))
     result["status"] = "more pages" if next_cursor else "older windows remain" if more_history else "window complete"
     result["first_seen_from"], result["first_seen_to"] = start, end
     return result
@@ -275,7 +309,8 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
 
 @serialized_stage
 def run_pilot(db_path: Path, config: Path, baselines, sources, key, *, max_records=200, page_size=10,
-              count_only=False, client=None, clock=lambda: datetime.now(UTC), pace=True):
+              count_only=False, client=None, clock=lambda: datetime.now(UTC), pace=True, night=None, request_limit=8):
+    """A scheduled call visits one query and charges its durable per-night request counter."""
     if not 1 <= page_size <= 100 or max_records < 1:
         raise ValueError("Use a page size of 1–100 and a positive per-source run budget.")
     if any(path.resolve() == db_path.resolve() for path in baselines):
@@ -286,7 +321,7 @@ def run_pilot(db_path: Path, config: Path, baselines, sources, key, *, max_recor
     result = {}
     with connect_db(db_path) as db, (httpx.Client(timeout=45) if client is None else client) as http:
         db.executescript(SCHEMA)
-        api = Api(http, db, key, clock, pace=pace)
+        api = Api(http, db, key, clock, pace=pace, night=night, request_limit=request_limit)
         for source in sources:
             if source == "headcount" and not key:
                 result[source] = {"status": "key needed", "requests": 0}
@@ -296,20 +331,31 @@ def run_pilot(db_path: Path, config: Path, baselines, sources, key, *, max_recor
             queries = list(dict.fromkeys(getattr(pair, source) for pair in pairs))
             states = {r[0]: r[1:] for r in db.execute("SELECT query,through_at,window_start,window_end,cursor,page_size,turn FROM streams WHERE source=?", (source,))}
             remaining = max_records
+            walked = {r[0] for r in db.execute("SELECT query FROM nightly_batches WHERE night=? AND source=?",
+                                               (night, source))} if night else set()
             for query in sorted(queries, key=lambda q: states.get(q, (0,)*6)[-1]):
+                if query in walked:
+                    continue
                 if remaining <= 0 and not count_only:
                     break
                 state = states.get(query, (None,)*6)[:-1]
                 try:
                     batch = _fetch_batch(api, source, query, state, policy.max_age_days, now,
                                          remaining, page_size, count_only)
+                except BudgetReached as exc:
+                    result[source].update(status="partial", error=str(exc), deferred=True)
+                    break
                 except (ValueError, KeyError, TypeError) as exc:
                     result[source].update(status="partial", error=str(exc))
                     break
                 batches.append(batch)
                 remaining -= batch["returned"]
+                if night:
+                    break
+            if night:
+                result[source]["requests_tonight"] = api.nightly_usage(source)[0]
             result[source].update(requests=api.calls[source], total_batches=len(queries),
                                   rows_returned=max_records-remaining, new_ids=sum(b["inserted"] for b in batches))
         gaps = dict(db.execute("SELECT source,COUNT(*) FROM coverage_gaps GROUP BY source"))
         return {"as_of": stamp(now), "run": result, "historical_gaps": gaps,
-                "benchmark": benchmark(db, baselines, policy, now)}
+                "benchmark": None if night else benchmark(db, baselines, policy, now)}

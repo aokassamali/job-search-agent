@@ -22,6 +22,7 @@
     "enabled": true,
     "results_per_search": 25
   },
+  "discovery_fallback": {"enabled": true, "requests_per_source_per_night": 8},
   "employer_boards": {"per_night": 8},
   "himalayas": {
     "enabled": true,

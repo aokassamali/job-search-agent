@@ -37,6 +37,7 @@ def at(hour, minute=0, day=DAY):
 @pytest.fixture
 def pipeline(database, sample_data):
     config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["discovery_fallback"] = {"enabled": False}
     config["hiringcafe"] = config["himalayas"] = {"enabled": False}
     path = database.with_name("config.yaml")
     path.write_text(json.dumps(config))
@@ -125,6 +126,7 @@ def test_failed_feed_retries_only_that_feed_and_prevents_false_empty(pipeline, m
 
 def test_scheduled_cafe_tracks_retry_only_failed_work_and_keep_partial_insert_counts(database, sample_data, monkeypatch):
     pipeline = Pipeline(database, sample_data.parent / "config.yaml", BOARDS, sample_data / "master_resume.yaml")
+    pipeline.local_first = False
     batches = []
 
     def fetch(db, feeds):
@@ -153,6 +155,7 @@ def test_scheduled_cafe_tracks_retry_only_failed_work_and_keep_partial_insert_co
 
 def test_partial_sources_can_score_saved_details_before_any_feed_completes(database, sample_data, monkeypatch):
     pipeline = Pipeline(database, sample_data.parent / "config.yaml", [], sample_data / "master_resume.yaml")
+    pipeline.local_first = False
     monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, feeds: [
         FetchResult(s, fetched=2, inserted=1, error="one detail unavailable") for s in feeds
     ])

@@ -118,6 +118,7 @@ def test_cli_catchup_sends_one_empty_day_through_discord_client_and_skips_repeat
     original = Pipeline.tick
     monkeypatch.setattr(Pipeline, "tick", lambda self, deliver, report: original(self, deliver, report, clock=lambda: now))
     monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b) for b in boards])
+    monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *args: {"status": "ok", "batches": []})
     for key, value in {"DISCORD_BOT_TOKEN": "fixture", "DISCORD_OWNER_ID": "101",
                        "DISCORD_DAILY_CHANNEL_ID": "102", "DISCORD_BOARD_CHANNEL_ID": ""}.items():
         monkeypatch.setenv(key, value)

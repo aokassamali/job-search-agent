@@ -5,8 +5,8 @@ from itertools import zip_longest
 import json
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
 
+from jobagent.pipeline.identity import native_alias, safe_url
 from jobagent.pipeline.normalize import Job, normalize_job
 from jobagent.pipeline.pay import annual_band, encode_bands
 from jobagent.pipeline.titles import title_alternatives, words
@@ -59,29 +59,6 @@ class Record:
     job: Job
     first_seen: str
     aliases: tuple[str, ...]
-
-
-def safe_url(value) -> str:
-    value = text(value)
-    try:
-        url = urlsplit(value)
-        if url.scheme in {"http", "https"} and url.hostname and url.username is None and url.password is None:
-            return value
-    except ValueError:
-        pass
-    return ""
-
-
-def native_alias(ats, external_id, company) -> str:
-    if not ats or not external_id or not company:
-        return ""
-    # Some ATS providers reuse numeric IDs between employers.
-    ats = text(ats).casefold()
-    value = str(external_id).strip().casefold()
-    tail = value.rsplit(":", 1)[-1]
-    if ats in {"greenhouse", "lever", "ashby", "icims", "smartrecruiters"} and re.fullmatch(r"[a-z0-9-]+", tail):
-        value = tail
-    return f"native:{words(company)}:{ats}:{value}"
 
 
 def _record(source, key, company, title, url, description, locations, posted, seen, ats, bands, aliases):

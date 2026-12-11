@@ -4,30 +4,20 @@ import json
 from math import isfinite
 from pathlib import Path
 from typing import Literal
-from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jobagent.db import StoredJob, read_stored_jobs
 from jobagent.pipeline.descriptions import exceeds_experience_limit, matches_duties, normalized_duties
+from jobagent.pipeline.identity import Effort, application_effort
 from jobagent.pipeline.locations import LocationStatus, classify_location
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
 from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.titles import TitleMatcher, compile_query, contains_denied_term, words
 
 
-Effort = Literal["low", "high", "unknown"]
 DEFAULT_EXPERIENCE_CEILING = 5
-_LOW_EFFORT = frozenset({"greenhouse", "lever", "ashby"})
 _REQUIRED_TRACKS = {"da", "ds", "mle"}
 _SUPPORTED_TRACKS = _REQUIRED_TRACKS | {"biz"}
-_ATS_DOMAINS = {
-    "greenhouse": ("greenhouse.io",),
-    "lever": ("lever.co",),
-    "ashby": ("ashbyhq.com",),
-    "workday": ("myworkdayjobs.com", "myworkdaysite.com"),
-}
-
-
 @dataclass(frozen=True)
 class TrackRule:
     name: str
@@ -183,28 +173,6 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
     if reason == "eligible" and policy.minimum_annual_base_usd:
         reason, pay_label = assess_salary(posting.salary_bands, posting.raw_text, policy.minimum_annual_base_usd, policy.markets, posting.location or "")
     return EligibilityDecision(job, ats, effort, reason, tracks, location_status, match_source, pay_label)
-
-
-def application_effort(url: str, known_ats: str | None = None) -> tuple[str, Effort]:
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").rstrip(".")
-        params = parse_qs(parts.query)
-    except ValueError:
-        host = ""
-        params = {}
-    for ats, domains in _ATS_DOMAINS.items():
-        if any(host == domain or host.endswith(f".{domain}") for domain in domains):
-            return ats, "high" if ats == "workday" else "low"
-    if params.get("gh_jid"):
-        return "greenhouse", "low"
-    if params.get("ashby_jid"):
-        return "ashby", "low"
-    if known_ats in _LOW_EFFORT:
-        return known_ats, "low"
-    if known_ats == "workday":
-        return "workday", "high"
-    return "unknown", "unknown"
 
 
 def posting_timestamp(posted_at: str | None, first_seen_at: str) -> datetime | None:

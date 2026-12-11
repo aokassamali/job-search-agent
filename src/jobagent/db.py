@@ -6,11 +6,12 @@ import json
 from pathlib import Path
 import sqlite3
 
+from jobagent.pipeline.identity import posting_aliases, url_aliases
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 SCORE_REVISION = 2
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -91,6 +92,9 @@ _SCHEMA = (
 _TABLES = ("jobs", "job_scores", "picks", "feedback", "runs")
 
 _DISCOVERY_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS job_aliases (
+        alias TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id)
+    ) STRICT""",
     """CREATE TABLE IF NOT EXISTS employer_board_plan (
         run_date TEXT NOT NULL, board_key TEXT NOT NULL, PRIMARY KEY(run_date, board_key)
     ) STRICT""",
@@ -179,7 +183,7 @@ def initialize_db(path: Path) -> None:
             # Older runs counted only total HTTP requests. Allow for the handshake and each successful search.
             connection.execute("""UPDATE hiringcafe_runs SET details=MAX(0, requests - 2 -
                                   (SELECT COUNT(*) FROM json_each(hiringcafe_runs.searches)))""")
-        elif version not in (5, 7, 8, 9):
+        elif version not in (5, 7, 8, 9, 10):
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         for statement in _DISCOVERY_SCHEMA:
             connection.execute(statement)
@@ -214,6 +218,13 @@ def initialize_db(path: Path) -> None:
             """)
             connection.execute("""INSERT OR IGNORE INTO hiringcafe_seen(external_id,first_seen_on)
                 SELECT h.external_id,substr(j.first_seen_at,1,10) FROM hiringcafe_jobs h JOIN jobs j ON j.id=h.job_id""")
+        if version:
+            # Prefer a previously shown opening if old sources stored an exact alias twice.
+            for job_id, url, company in connection.execute("""
+                    SELECT j.id,j.url,j.company FROM jobs j ORDER BY
+                    EXISTS(SELECT 1 FROM picks WHERE job_id=j.id) DESC,
+                    EXISTS(SELECT 1 FROM feedback WHERE job_id=j.id) DESC, j.id"""):
+                _remember_aliases(connection, job_id, url_aliases(url, company))
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -270,15 +281,28 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
         return sum(store_job(connection, job)[1] for job in jobs)
 
 
-def store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
-    row = connection.execute(
-        "SELECT id FROM jobs WHERE url=? OR dedupe_key=? ORDER BY (url=?) DESC, id LIMIT 1",
-        (job.url, job.dedupe_key, job.url),
-    ).fetchone()
+def _remember_aliases(connection, job_id, keys):
+    connection.executemany("INSERT OR IGNORE INTO job_aliases(alias,job_id) VALUES (?,?)",
+                           ((key, job_id) for key in keys))
+
+
+def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | None = None,
+              aliases=(), first_seen: str | None = None) -> tuple[int, bool]:
+    keys = posting_aliases(job, aliases)
+    if external_id:
+        keys.add(f"provider:{job.source}:{external_id}")
+    row = connection.execute("""
+        SELECT job_id FROM job_aliases WHERE alias IN (SELECT value FROM json_each(?))
+        ORDER BY job_id LIMIT 1""", (json.dumps(sorted(keys)),)).fetchone()
+    if row is None:
+        row = connection.execute(
+            "SELECT id FROM jobs WHERE url=? OR dedupe_key=? ORDER BY (url=?) DESC, id LIMIT 1",
+            (job.url, job.dedupe_key, job.url),
+        ).fetchone()
     if row is None and job.location:
         candidates = connection.execute("""
             SELECT id, location FROM jobs WHERE company=? COLLATE NOCASE AND title=? COLLATE NOCASE
-            AND source != ? AND (source IN ('hiringcafe','himalayas') OR ? IN ('hiringcafe','himalayas'))
+            AND source != ? AND (source IN ('hiringcafe','himalayas','freehire','headcount') OR ? IN ('hiringcafe','himalayas','freehire','headcount'))
             AND (? != 'himalayas' OR NOT EXISTS (SELECT 1 FROM himalayas_listings h WHERE h.job_id=jobs.id))
         """, (job.company, job.title, job.source, job.source, job.source)).fetchall()
         if candidates:
@@ -299,13 +323,19 @@ def store_job(connection: sqlite3.Connection, job: Job) -> tuple[int, bool]:
         connection.execute("""
             UPDATE jobs SET posted_at=COALESCE(posted_at, ?), ats=COALESCE(ats, ?)
             WHERE id=? AND (posted_at IS NULL OR ats IS NULL)
-              AND (url=? OR (source!=? AND (source IN ('hiringcafe','himalayas') OR ? IN ('hiringcafe','himalayas'))))
+              AND (url=? OR (source!=? AND (source IN ('hiringcafe','himalayas','freehire','headcount') OR ? IN ('hiringcafe','himalayas','freehire','headcount'))))
         """, (job.posted_at, job.ats, row[0], job.url, job.source, job.source))
+        if external_id and job.raw_text:
+            connection.execute("UPDATE jobs SET raw_text=? WHERE id=? AND raw_text=''", (job.raw_text, row[0]))
+        _remember_aliases(connection, row[0], keys)
         return row[0], False
     cursor = connection.execute("""
         INSERT INTO jobs (source, company, title, location, url, ats, posted_at, raw_text, dedupe_key, expires_at, salary_bands)
         VALUES (:source, :company, :title, :location, :url, :ats, :posted_at, :raw_text, :dedupe_key, :expires_at, :salary_bands)
     """, asdict(job))
+    if first_seen:
+        connection.execute("UPDATE jobs SET first_seen_at=? WHERE id=?", (first_seen, cursor.lastrowid))
+    _remember_aliases(connection, cursor.lastrowid, keys)
     return cursor.lastrowid, True
 
 

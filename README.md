@@ -4,7 +4,7 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-Nightly discovery checks eight of 16 named employers, pages through US-remote openings on Himalayas, and rotates title and location searches on HiringCafe. Greenhouse, Ashby and Lever expose a separate board for each customer. The agent’s direct coverage is the employer list configured on your machine. Both aggregators search across additional employers. SQLite holds the IDs, postings, scores and delivery receipts. [Default employer boards](sample_data/public_boards.yaml)
+The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It scores eligible jobs newest first until three meet both thresholds. If there are openings left in the shortlist, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If slots remain, it checks eight of the 16 employer boards, HiringCafe and Himalayas. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
@@ -26,11 +26,11 @@ uv run --locked --env-file .env python ops/install-wsl.py --model "$HOME/models/
 systemctl --user is-active jobagent.service
 ```
 
-The service uses your existing profile and Discord settings. It fetches and scores at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
+The service uses your existing profile and Discord settings. It checks the inventory at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
 
 ## Compare FreeHire and Headcount Labs
 
-The optional source pilot compares live listings with your existing SQLite inventory using your current title, duties, metro, US remote, salary and experience rules. It runs independently of the nightly schedule, model and Discord. FreeHire works without a key. For Headcount, add `HEADCOUNT_LABS_API_KEY=your-key` to your local `.env` in WSL. The command reads that variable and sends it only to the Headcount API.
+The optional source pilot compares live listings with your existing SQLite inventory using your current title, duties, metro, US remote, salary and experience rules. The manual command produces a comparison report. Its saved postings are available for the next nightly résumé review. The WSL service and `jobagent run` run the local-first workflow automatically. FreeHire works without a key. For Headcount, add `HEADCOUNT_LABS_API_KEY=your-key` to your local `.env` in WSL. The command reads that variable and sends it only to the Headcount API.
 
 ```sh
 uv run --locked --env-file .env jobagent source-pilot
@@ -41,7 +41,7 @@ Use `--source freehire` to try just FreeHire, `--count-only` to see the size of 
 - Headcount uses `title_advanced`. Each request stays within 200 characters and 64 tokens. The pilot counts the window before fetching rows and splits dense windows by first-seen time to keep short-lived cursors from restarting an entire backfill. After a window is fully covered, the next incremental pass uses `first_seen_since` with six hours of overlap. A rejected cursor restarts its pending time slice.
 - Headcount has a fixed ceiling of **90,000 records per UTC calendar month** for this client. Before each page it checks the account's reported usage and reserves the whole page in SQLite. Missing quota information stops retrieval. A failed request whose charge is uncertain keeps its reservation. The client uses only the jobs count and list GET endpoints. Other clients using the same Headcount account spend from the same allowance.
 - FreeHire uses title-scoped, quoted word groups with at most five alternatives. FreeHire quotes allow words in any order. The agent rechecks the configured Boolean expressions locally and leaves unstated pay and experience eligible. The guest agent endpoint returns descriptions and attributed application redirects. The pilot counts each query, pages by first-recorded date and saves its offset. The live index can shift between offset pages. A search that reaches FreeHire's 10,000-row limit records an incomplete historical window and continues looking for newer postings.
-- `data/source-pilot.db` holds the records, checkpoints and budget. The baseline defaults to a read-only connection to `data/agent.db`. Supply `--baseline-db PATH` to compare another inventory. The report distinguishes stable ID or URL matches from possible employer/title overlaps, counts publication dates separately from first-seen dates, flags explicit test-posting markers, and groups application links by destination type. The 500-character description count measures how much text is available. Personal résumé scores and delivered picks are outside this pilot.
+- `data/source-pilot.db` holds the records, checkpoints and budget. The baseline defaults to a read-only connection to `data/agent.db`. Supply `--baseline-db PATH` to compare another inventory. The report distinguishes stable ID or URL matches from possible employer/title overlaps, counts publication dates separately from first-seen dates, flags explicit test-posting markers, and groups application links by destination type. The 500-character description count measures how much text is available. The nightly scheduler imports eligible cached postings into the main inventory and sends them through normal résumé scoring and selection. Re-running the comparison itself only produces the report and updates the source cache.
 
 The [December 10 source comparison](docs/progress.md#freehire-and-headcount-labs-source-pilot) records the live results.
 
@@ -142,7 +142,7 @@ For a read-only report, run `uv run --locked jobagent coverage`. Add `--phrase "
 
 ## Board lists and checks
 
-For your own board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers and board slugs. Your local file takes precedence over the defaults. Set `employer_boards.per_night` in `config.yaml` to the desired number of employers or `null` to check the whole list every night. One board can require multiple requests for pagination or retries. Use `fetch --source boards` for the scheduled group or `fetch --boards PATH` to explicitly fetch every board in that file. The YAML files use JSON syntax so the standard library can read them.
+For your own board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers and board slugs. Your local file takes precedence over the defaults. Set `employer_boards.per_night` in `config.yaml` to the desired number of employers or `null` to check the whole list when the employer-board stage runs. One board can require multiple requests for pagination or retries. Use `fetch --source boards` for the scheduled group or `fetch --boards PATH` to explicitly fetch every board in that file. The YAML files use JSON syntax so the standard library can read them.
 
 Run `uv run --locked pytest` to test with fictional postings. For a live smoke test that uses a disposable database, run the following commands.
 

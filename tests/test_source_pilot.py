@@ -349,3 +349,29 @@ def test_budget_uses_reported_remaining_when_used_header_is_absent(tmp_path, con
     db = tmp_path / "pilot.db"
     assert run(db, config, respond)["run"]["headcount"]["new_ids"] == 1
     assert run(db, config, respond)["run"]["headcount"]["status"] == "partial"
+
+
+@pytest.mark.parametrize("source", ["headcount", "freehire"])
+def test_scheduled_http_ceiling_survives_multiple_calls_and_replayed_rows(tmp_path, source):
+    db = tmp_path / "pilot.db"
+    paths = []
+    def respond(r):
+        paths.append(r.url.path)
+        if r.url.path.endswith("/count"):
+            return cnt(1)
+        if r.url.path.endswith("/facets"):
+            return httpx.Response(200, json={"data": {"total": 1}})
+        if source == "headcount":
+            return headpage([hc()], used=1)
+        return httpx.Response(200, json={"meta": {"offset": 0, "total": 1}, "data": [fh()]})
+    for i in range(4):
+        result = run(db, BASE, respond, source, night="2026-12-10", request_limit=8)["run"][source]
+        assert result["status"] == "ok" and result["requests_tonight"] == (i+1)*2
+        assert result["new_ids"] == (i == 0)
+    result = run(db, BASE, respond, source, night="2026-12-10", request_limit=8)["run"][source]
+    assert result["deferred"] and len(paths) == 8
+    if source == "headcount":
+        with connect_db(db, read_only=True) as conn:
+            assert conn.execute("SELECT used FROM usage").fetchone() == (4,)
+    following = run(db, BASE, respond, source, night="2026-12-11", request_limit=8)["run"][source]
+    assert following["requests_tonight"] == 2 and len(paths) == 10

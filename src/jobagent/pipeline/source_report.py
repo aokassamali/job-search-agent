@@ -5,56 +5,14 @@ import json
 from pathlib import Path
 import re
 from statistics import median
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from jobagent.db import StoredJob, connect_db
 from jobagent.pipeline.filters import application_effort, evaluate_job, posting_timestamp
-from jobagent.pipeline.normalize import Job, _canonical_url
+from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.identity import generic_link, posting_aliases, safe_url, url_aliases
 from jobagent.pipeline.titles import words
-from jobagent.sources.pilot_feeds import native_alias, safe_url, stamp
-
-
-def _generic_link(url):
-    parts = urlsplit(url)
-    return not parts.query and parts.path.strip("/").lower() in {
-        "", "careers", "jobs", "apply", "login", "signin", "register", "careers/login", "jobs/login",
-    }
-
-
-def _url_aliases(url, company):
-    if not safe_url(url) or _generic_link(url):
-        return set()
-    p = urlsplit(_canonical_url(url) or url)
-    host = p.hostname.lower()
-    path = p.path.rstrip("/")
-    keys = {f"url:{host}{path}?{p.query}"} if p.query else {f"url:{host}{path}"}
-    ats, _ = application_effort(url)
-    key = ""
-    if ats == "greenhouse":
-        match = re.search(r"/(?:jobs|embed/job_app)/(\d+)(?:/|$)", path)
-        key = (parse_qs(p.query).get("gh_jid") or [match[1] if match else ""])[0]
-    if ats in {"ashby", "lever"}:
-        match = re.search(r"/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?:/|$)", path, re.I)
-        key = match[1] if match else ""
-    if key:
-        keys.add(native_alias(ats, key, company))
-        if ats in {"ashby", "lever"}:
-            keys.add(f"uuid:{ats}:{key.casefold()}")
-    return keys
-
-
-def _identity(job, aliases):
-    keys = _url_aliases(job.url, job.company)
-    for alias in aliases:
-        if alias.startswith("url:"):
-            keys.update(_url_aliases(alias[4:], job.company))
-        if alias.startswith("native:"):
-            _, company, ats, external_id = alias.split(":", 3)
-            keys.add(native_alias(ats, external_id, company))
-    for key in list(keys):
-        if match := re.fullmatch(r"native:.*:(lever|ashby):([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})", key):
-            keys.add(f"uuid:{match[1]}:{match[2]}")
-    return keys
+from jobagent.sources.pilot_feeds import stamp
 
 
 def _company_title(company, title):
@@ -65,7 +23,7 @@ def _company_title(company, title):
 def _link_quality(url, aliases):
     if not safe_url(url):
         return "missing"
-    if _generic_link(url):
+    if generic_link(url):
         return "generic_page"
     if "link:posting_only" in aliases:
         return "listing_link_only"
@@ -79,6 +37,11 @@ def _link_quality(url, aliases):
     return "other_external_link"
 
 
+def is_test_listing(job):
+    return bool(re.search(r"\b(?:integration sandbox|test posting|test requisition)\b",
+                          f"{job.company} {job.title}", re.I))
+
+
 def benchmark(db, baselines: list[Path], policy, now):
     base_keys, base_titles, counts = set(), set(), Counter()
     missing = []
@@ -88,9 +51,11 @@ def benchmark(db, baselines: list[Path], policy, now):
             missing.append(str(path))
             continue
         with connect_db(path, read_only=True) as baseline:
+            if baseline.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_aliases'").fetchone():
+                base_keys.update(key for key, in baseline.execute("SELECT alias FROM job_aliases"))
             for source, company, title, url in baseline.execute("SELECT source,company,title,url FROM jobs"):
                 counts[source] += 1
-                base_keys.update(_url_aliases(url, company))
+                base_keys.update(url_aliases(url, company))
                 base_titles.add(_company_title(company, title))
     cutoff = now - timedelta(days=policy.max_age_days)
     sources, eligible = {}, {}
@@ -100,9 +65,9 @@ def benchmark(db, baselines: list[Path], policy, now):
         quality, reasons, ages = Counter(), Counter(), []
         ids, with_desc, substantial, first_dated, known_first = 0, 0, 0, 0, 0
         matches, flagged_test = [], 0
-        rows = db.execute("SELECT job,aliases,first_seen,observed FROM records WHERE source=? AND observed>=?",
+        rows = db.execute("SELECT job,aliases,first_seen,observed,external_id FROM records WHERE source=? AND observed>=?",
                           (name, stamp(cutoff)))
-        for payload, alias_json, first_seen, observed in rows:
+        for payload, alias_json, first_seen, observed, external_id in rows:
             job = Job(**json.loads(payload))
             aliases = json.loads(alias_json)
             ids += 1
@@ -123,9 +88,10 @@ def benchmark(db, baselines: list[Path], policy, now):
                 reason = "missing_application_link"
             reasons[reason] += 1
             if reason == "eligible":
-                flagged_test += bool(re.search(r"\b(?:integration sandbox|test posting|test requisition)\b",
-                                               f"{job.company} {job.title}", re.I))
-                matches.append((_identity(job, aliases), _company_title(job.company, job.title)))
+                flagged_test += is_test_listing(job)
+                keys = posting_aliases(job, aliases)
+                keys.add(f"provider:{name}:{external_id}")
+                matches.append((keys, _company_title(job.company, job.title)))
         sources[name] = {"distinct_source_ids": ids, "eligible_ids": len(matches), "filter_results": dict(reasons),
                          "description_present": with_desc, "description_500plus_chars": substantial,
                          "apply_links": dict(quality), "known_publication_date": len(ages),

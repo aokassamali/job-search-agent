@@ -115,7 +115,10 @@ def main(argv: list[str] | None = None) -> int:
             boards = load_boards(board_file)
             limit = nightly_board_limit(args.config)
             nightly = min(limit, len(boards)) if limit is not None else len(boards)
-            print(f"Direct company boards ({len(boards)}) · {nightly} employers per scheduled night")
+            from jobagent.pipeline.discovery import fallback_settings
+            enabled, limit = fallback_settings(args.config)
+            cadence = "when the shortlist still has vacancies" if enabled else "per scheduled night"
+            print(f"Direct company boards ({len(boards)}) · {nightly} employers {cadence}")
             print(f"  Employer list from {board_file}")
             for ats in dict.fromkeys(b.ats for b in boards):
                 print(f"  {ats} · " + ", ".join(b.name for b in boards if b.ats == ats))
@@ -123,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("HiringCafe · public MCP search and job details")
             if himalayas.feeds_for(args.config):
                 print("Himalayas · public, paginated US-remote keyword search")
+            if enabled:
+                print(f"Local-first fallback · FreeHire (public), Headcount Labs (local key), up to {limit} requests each per night")
             return 0
         if args.command == "init":
             initialize_db(db_path)
@@ -172,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         for table, count in counts.items():
             print(f"  {table:<12} {count}")
         with connect_db(db_path, read_only=True) as conn:
-            latest = conn.execute("SELECT MAX(run_date) FROM runs WHERE kind='fetch'").fetchone()[0]
+            latest = conn.execute("SELECT MAX(run_date) FROM runs WHERE kind IN ('local','fetch')").fetchone()[0]
             if latest:
                 print(f"Scheduled run for {latest}")
                 rows = conn.execute(

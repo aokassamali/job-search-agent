@@ -1,6 +1,10 @@
 # Run the agent automatically in WSL2
 
-At 02:00 Pacific the Ubuntu service checks eight employer boards from the configured list, resumes Himalayas US-remote pages, and rotates HiringCafe searches across US remote, nationwide hybrid/onsite and selected metros. A saved employer list for the night is reused across restarts. The following run gives priority to employers that have gone longest since their turn. It reviews eligible postings newest first until three clear both cutoffs or the available queue is exhausted. At 07:00 it delivers the result to Discord and continues listening for feedback. A complete run with no qualifying roles sends one empty-day summary. The schedule follows the local clock in `config.yaml`.
+At 02:00 Pacific the Ubuntu service screens the local inventory and previously fetched FreeHire and Headcount records. It reuses current scores and scores eligible, unseen jobs against the local résumé in recency order. Three qualifying picks finish discovery for the night. With vacancies, FreeHire goes first. The agent screens and scores each page before trying Headcount and alternating between the two. Each has up to eight HTTP requests per night by default, including counts. Requests, stable IDs and paging progress survive restarts. Headcount uses the local `HEADCOUNT_LABS_API_KEY` and shares the 90,000-record UTC monthly ceiling with manual runs. FreeHire uses its public API.
+
+If slots remain, the service checks its rotating eight employer boards, resumes Himalayas pages and runs HiringCafe searches. At 07:00 Pacific it delivers up to three picks meeting work alignment 6/10 and résumé fit 8/10. A complete search can deliver fewer picks, including an empty digest. Additional eligible jobs carry over for later nights within the age and score-retention windows.
+
+The shipped configuration enables this behavior in `discovery_fallback`. Setting `enabled` to false restores the original scheduled sources and keeps the manual comparison available. `requests_per_source_per_night` accepts 2–60. The monthly Headcount ceiling is fixed. An existing WSL installation picks up the update with `git pull --ff-only && uv sync --locked && systemctl --user restart jobagent.service`.
 
 ## Install once
 
@@ -42,7 +46,7 @@ uv run --locked jobagent status
 journalctl --user -u jobagent.service -n 40 --no-pager
 ```
 
-Status shows each stage for the latest scheduled night. The health line includes new and repeat listings from Himalayas, first-seen and repeat HiringCafe IDs, pending descriptions, scores and picks. Run `uv run --locked jobagent coverage --phrase "data analyst"` to see saved page positions and review progress. Unreviewed IDs carry over when the daily description budget is used. It flags a late start of 15 minutes or more, three consecutive successful calendar-day fetches with zero results from a source, a JSON validation failure rate above 10% of recorded triage replies, and an empty shortlist. If the service is offline, it reports the missed start on recovery.
+Status shows each stage for the latest scheduled night. The health line identifies a shortlist filled locally, FreeHire and Headcount requests and additions, new and repeat listings from Himalayas, first-seen and repeat HiringCafe IDs, pending descriptions, scores and picks. Run `uv run --locked jobagent coverage --phrase "data analyst"` to see saved page positions and review progress. Unreviewed IDs carry over when the daily description budget is used. It flags a late start of 15 minutes or more, three consecutive successful calendar-day fetches with zero results from a source, a JSON validation failure rate above 10% of recorded triage replies, and an empty shortlist. If the service is offline, it reports the missed start on recovery.
 
 Health also goes to Discord when `DISCORD_BOARD_CHANNEL_ID` is set. The bot edits the same daily status message as a failure clears or the picks are delivered. Your existing daily channel and owner ID are sufficient for delivery and feedback. [Discord setup](discord.md)
 
