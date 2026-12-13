@@ -223,3 +223,9 @@ All 493 tests passed and the 0.0.17 source distribution and wheel built. The sui
 Reproduced the reported connection failure with a fresh shell and a WSL service launcher containing both model paths. Version 0.0.18 reads the installer's paths for manual replay, honors overrides for either path, and shares the nightly triage lock while using the model. A saved digest can be inspected with the model offline.
 
 All 498 tests passed and the source distribution and wheel built. An end-to-end CLI test used a temporary SQLite digest and a loopback server subprocess to verify startup, a scoring request, valid JSON output, process cleanup and lock release. The remaining on-device check is replaying the December 11 digest with the owner's Qwen GGUF in WSL.
+
+## Nightly scoring recovery, December 13, 2026
+
+Reproduced a local stage stuck on two qualification timeouts and an assessment that omitted both résumé evidence and a gap. The repeated partial stage blocked every later source. Version 0.0.19 gives local completions a 300-second read timeout, explains validation errors on one correction attempt, and defers individual timeouts, context overflows and exhausted validation attempts until the next scheduled night. SQLite checkpoints keep those jobs out of later pages and retries for that night. Server connection failures keep the existing retry interval.
+
+All 503 tests passed. The wheel and source distribution built. A simulated morning update resumed partial checkpoints, reached both fallback sources, selected three other verified candidates and delivered once across a restart. Tests also covered retrying a deferred posting the following night, preserving model call counts after a process kill and disclosing incomplete scoring in empty digests. Real inference latency and Discord delivery require the updated WSL service.

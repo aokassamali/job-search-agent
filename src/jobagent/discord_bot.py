@@ -12,6 +12,7 @@ import discord
 
 from jobagent.db import link_pick_message, save_discord_feedback, superseded_pick_deliveries
 from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
+from jobagent.scheduler import deferred_scores, read_stages
 
 
 _TRACK_NAMES = {"da": "Data Analyst", "ds": "Data Scientist", "mle": "ML Engineer", "biz": "Business and Finance"}
@@ -206,7 +207,18 @@ async def deliver_daily(
             await asyncio.to_thread(link_pick_message, db_path, job_id, str(message.id))
 
     count = len(set(delivered) | {p.job_id for p in selection.picks})
-    summary_text = "No qualifying picks today." if count == 0 else f"Ranked picks today · {count}"
+    if count:
+        summary_text = f"Ranked picks today · {count}"
+    else:
+        stages = await asyncio.to_thread(read_stages, db_path, date.fromisoformat(selection.date))
+        deferred = len(deferred_scores(stages))
+        summary_text = "No qualifying picks today."
+        if deferred:
+            label = "posting" if deferred == 1 else "postings"
+            summary_text = (
+                f"No qualifying picks among scored jobs. Scoring for {deferred} {label} "
+                "was deferred until the next nightly run."
+            )
     summary = discord.Embed(
         title=f"Daily shortlist · {selection.date}",
         description=summary_text,

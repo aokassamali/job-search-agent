@@ -1,5 +1,5 @@
 from calendar import month_abbr
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
@@ -29,7 +29,7 @@ from jobagent.pipeline.filters import (
     DEFAULT_EXPERIENCE_CEILING, EligibilityDecision, TrackRule, filter_database, load_filter_policy,
 )
 from jobagent.pipeline.selection import posting_recency, selection_pool, selection_rules, verify_finalists
-from jobagent.providers.local import LocalModel, LocalModelError, local_base_url
+from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModel, LocalModelError, local_base_url
 
 
 class WorkAssessment(BaseModel):
@@ -167,13 +167,15 @@ def triage_database(
     now: datetime | None = None,
     server: Callable[[TriageSettings], AbstractContextManager] | None = None,
     report_calls: Callable[[int, int], None] | None = None,
+    skip_ids: Collection[int] = (),
+    report_deferred: Callable[[int, str], None] | None = None,
 ) -> TriageRun:
     policy = load_filter_policy(config_path)
     now = now or datetime.now(UTC)
     pick_date = policy.pick_date(now)
     candidates = [
         candidate for candidate in filter_database(db_path, policy, now=now, include_scored=rescore)
-        if candidate.eligible
+        if candidate.eligible and candidate.job.id not in skip_ids
     ]
     rules = selection_rules(config_path)
     queue = sorted(((posting_recency(c.job.posting.posted_at, c.job.first_seen_at), c) for c in candidates),
@@ -240,11 +242,15 @@ def triage_database(
                     for attempt in attempts:
                         trace.write(json.dumps(attempt, ensure_ascii=False) + "\n")
                     trace.flush()
+                    if score is None:
+                        last = attempts[-1]
+                        if report_deferred and last.get("failure_kind") in {"timeout", "validation", "context"}:
+                            report_deferred(job_id, f"{last['stage']} {last['failure_kind']}")
+                        else:
+                            failed.append((job_id, last["error"]))
                     if report_calls:
                         report_calls(calls, invalid)
-                    if score is None:
-                        failed.append((job_id, attempts[-1]["error"]))
-                    else:
+                    if score is not None:
                         saved = save_job_score(
                             db_path, job_id, model.model, score, refresh_unshown=rescore, pick_date=pick_date, expected_posting=stored_job.posting,
                         )
@@ -372,6 +378,8 @@ def _score_job(
         "ownership and technical depth when central. General collaboration or tool familiarity alone is weak evidence. "
         "Use the full job posting to understand scope and treat explicitly preferred experience as optional. "
         "For each check put the closest resume ID or null when no relevant example exists. "
+        "If resume_id is null, return an empty supporting_ids list and describe the specific missing "
+        "qualification in material_gap. Never leave both resume_id and material_gap null. "
         "A combined requirement may cite one or two additional supporting_ids for distinct components. "
         "Set material_gap to null when the resume shows the underlying work at a plausible scope. Equivalent tasks "
         "and outcomes count across titles and industries. Shared tools, incomplete ownership or materially smaller "
@@ -631,12 +639,13 @@ def _assess[Assessment: BaseModel](
     max_tokens: int,
 ) -> tuple[Assessment | None, list[dict]]:
     attempts = []
+    request = prompt
     for attempt in range(1, 3):
-        request = prompt if attempt == 1 else "Retry using valid JSON that satisfies the requested schema.\n" + prompt
         started = monotonic()
         output = None
         assessment = None
         error = None
+        failure_kind = None
         invalid_response = False
         try:
             output = model.complete(request, schema, max_tokens=max_tokens)
@@ -645,8 +654,19 @@ def _assess[Assessment: BaseModel](
             assessment = parsed
         except ValidationError:
             error = "Completion did not match the triage schema."
+            failure_kind = "validation"
             invalid_response = True
-        except (LocalModelError, ValueError) as problem:
+        except ValueError as problem:
+            failure_kind = "validation"
+            error = str(problem)
+        except CompletionTimeout as problem:
+            failure_kind = "timeout"
+            error = str(problem)
+        except ContextLimit as problem:
+            failure_kind = "context"
+            error = str(problem)
+        except LocalModelError as problem:
+            failure_kind = "server"
             error = str(problem)
         attempts.append({
             "job_id": job_id, "score_revision": SCORE_REVISION, "at": datetime.now(UTC).isoformat(),
@@ -657,10 +677,15 @@ def _assess[Assessment: BaseModel](
             "latency_ms": round((monotonic() - started) * 1000),
             "output": output,
             "error": error,
+            "failure_kind": failure_kind,
             "invalid_response": invalid_response,
         })
         if assessment is not None:
             return assessment, attempts
+        if failure_kind in {"timeout", "context"}:
+            break
+        if failure_kind == "validation":
+            request = f"Correct the previous assessment. {error} Return valid JSON.\n{prompt}"
     return None, attempts
 
 

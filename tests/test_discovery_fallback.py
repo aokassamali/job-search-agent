@@ -14,7 +14,10 @@ from jobagent.db import connect_db, initialize_db, save_jobs, save_job_score
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.source_pilot import HEADCOUNT_CAP, SCHEMA, run_pilot, store_records
-from jobagent.scheduler import Pipeline, read_stages
+from jobagent.pipeline import triage
+from jobagent.pipeline.triage import _score_job as _grade_with_model
+from jobagent.providers.local import LocalModel
+from jobagent.scheduler import Night, Pipeline, Result, read_stages
 from jobagent.sources.boards import Board
 from jobagent.sources.pilot_feeds import freehire_record, stamp
 
@@ -205,6 +208,120 @@ def test_model_outage_during_local_review_spends_no_requests(agent,monkeypatch):
     assert not tick(pipe,NOW+timedelta(hours=6),deliver)
     assert events == [] and not deliver.await_count
     assert "model offline" in read_stages(pipe.db,DAY)["health"].counts["summary"]
+
+
+def test_stalled_qualifications_do_not_block_discovery_or_repeat_in_later_pages(
+    agent, monkeypatch, sample_data,
+):
+    pipe, events = agent
+    for name in ("slow-a", "slow-b", "missing-evidence"):
+        add_local(pipe, name, scored=False)
+    work = {"track": "da", "work_mode": "hybrid", "work_alignment": 8, "reason": "Forecasting."}
+    calls = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        prompt = payload["messages"][-1]["content"]
+        if "Job criteria by number" in prompt:
+            calls.append((prompt, request.extensions["timeout"]["read"]))
+            if "missing-evidence" not in prompt:
+                raise httpx.ReadTimeout("slow qualification review", request=request)
+            criteria = payload["response_format"]["json_schema"]["schema"]["$defs"]["RequirementAssessment"]
+            output = {"checks": [
+                {"requirement": index, "resume_id": None, "material_gap": None}
+                for index in criteria["properties"]["requirement"]["enum"]
+            ]}
+        else:
+            output = work
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
+
+    grade = triage._score_job
+
+    def grade_fixture(model, item, profile, rubrics):
+        name = item.job.posting.company
+        if name in {"slow-a", "slow-b", "missing-evidence"}:
+            events.append("score " + name)
+            posting = replace(item.job.posting, title=f"Data Analyst {name}", raw_text=(
+                "Responsibilities\nAnalyze pricing trends with SQL and build quantitative forecasts.\n"
+                "Qualifications\nExperience in pricing analysis with SQL."
+            ))
+            return _grade_with_model(model, replace(item, job=replace(item.job, posting=posting)), profile, rubrics)
+        return grade(model, item, profile, rubrics)
+
+    wire_sources(monkeypatch, events, [free_row("first"), free_row("second")], [head_row("third")])
+    # An existing installation has the old partial checkpoints when updated after 07:00.
+    morning = NOW + timedelta(hours=6)
+    previous = Night(pipe.db, DAY, lambda: morning - timedelta(minutes=16))
+    previous.save("local", Result("partial", {"pending": 3, "baseline": 0}, "3 postings still need a score"))
+    previous.save("select", Result("partial", {"picks": 0}, "Waiting for scheduled sources"))
+    deliver = AsyncMock(return_value=3)
+    with httpx.Client(transport=httpx.MockTransport(respond), timeout=120) as http:
+        model = LocalModel(http, "http://127.0.0.1:8080/v1", "fixture")
+        monkeypatch.setattr(LocalModel, "connect", lambda *args: model)
+        monkeypatch.setattr(triage, "_score_job", grade_fixture)
+        assert tick(pipe, morning, deliver)
+        restart = Pipeline(pipe.db, pipe.config, pipe.boards, sample_data / "master_resume.yaml")
+        assert tick(restart, morning + timedelta(minutes=1), deliver)
+
+    deliver.assert_awaited_once()
+    assert all(events.count("score " + name) == 1 for name in ("slow-a", "slow-b", "missing-evidence"))
+    assert "freehire search" in events and "headcount jobs" in events
+    assert len(calls) == 4 and all(timeout == 300 for _, timeout in calls)
+    assert any("Describe the material gap" in prompt for prompt, _ in calls)
+    stages = read_stages(pipe.db, DAY)
+    assert "3 scores deferred" in stages["health"].counts["summary"]
+    assert stages["local"].counts["pending"] == 0
+    assert stages["local"].counts["deferred_scores"] == {
+        "1": "qualifications timeout", "2": "qualifications timeout", "3": "qualifications validation",
+    }
+    with connect_db(pipe.db, read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM job_scores WHERE job_id<=3").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM picks WHERE job_id>3").fetchone() == (3,)
+
+
+def test_deferred_score_survives_interrupted_discovery_and_is_eligible_next_night(agent, monkeypatch):
+    pipe, events = agent
+    add_local(pipe, "retry-tomorrow", scored=False)
+    grade = triage._score_job
+
+    def timeout(*args):
+        events.append("timeout")
+        return None, [dict(stage="qualifications", error="timed out", failure_kind="timeout", invalid_response=False)]
+
+    def interrupted(*args):
+        raise OSError("offline")
+
+    monkeypatch.setattr(triage, "_score_job", timeout)
+    monkeypatch.setattr("jobagent.scheduler.fetch_one_page", interrupted)
+    assert not tick(pipe)
+    assert read_stages(pipe.db, DAY)["fallback"].status == "failed"
+    restart = Pipeline(pipe.db, pipe.config, pipe.boards, pipe.profile)
+    monkeypatch.setattr(triage, "_score_job", grade)
+    monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *args: {"status": "ok", "batches": []})
+    assert tick(restart, NOW + timedelta(minutes=16))
+    assert events == ["timeout", "primary"]
+    assert tick(restart, NOW + timedelta(days=1))
+    assert events.count("score retry-tomorrow") == 1
+
+
+def test_server_connection_loss_still_retries_before_spending_discovery_budget(agent, monkeypatch):
+    pipe, events = agent
+    add_local(pipe, "recover", scored=False)
+    grade = triage._score_job
+
+    def offline(*args):
+        return None, [dict(stage="work", error="connection refused", failure_kind="server", invalid_response=False)]
+
+    monkeypatch.setattr(triage, "_score_job", offline)
+    monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *args: pytest.fail("discovery while offline"))
+    assert not tick(pipe)
+    assert not tick(pipe, NOW + timedelta(minutes=14))
+    stage = read_stages(pipe.db, DAY)["local"]
+    assert stage.status == "partial" and stage.counts["pending"] == 1
+    monkeypatch.setattr(triage, "_score_job", grade)
+    monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *args: {"status": "ok", "batches": []})
+    assert tick(pipe, NOW + timedelta(minutes=15))
+    assert events == ["score recover", "primary"]
 
 
 def test_existing_db_migration_maps_board_and_fallback_ids_in_both_orders(agent):

@@ -83,6 +83,15 @@ def read_stages(db: Path, day: date) -> dict[str, Stage]:
                 for kind, status, counts, error, start, end in rows}
 
 
+def deferred_scores(stages: dict[str, Stage]) -> dict[int, str]:
+    """A posting that exhausted its attempts stays out of every remaining page this night."""
+    return {
+        int(job_id): reason
+        for stage in stages.values()
+        for job_id, reason in stage.counts.get("deferred_scores", {}).items()
+    }
+
+
 @contextmanager
 def scheduler_lock(db: Path):
     # On WSL/Linux the kernel releases this lock even after SIGKILL.
@@ -191,13 +200,19 @@ class Pipeline:
         counts = {**previous, "sources": sources, "inserted": inserted, "baseline": baseline}
         night.save(stage, Result("running", counts))
 
+        def record_deferred(job_id, reason):
+            # The per-job progress checkpoint below includes this ID, even across restarts.
+            counts.setdefault("deferred_scores", {})[str(job_id)] = reason
+
         def record_calls(calls, invalid):
             night.save(stage, Result("running", {
                 **counts, "calls": previous.get("calls", 0) + calls, "invalid": previous.get("invalid", 0) + invalid,
             }))
 
-        run = await asyncio.to_thread(triage_database, self.db, self.config, self.profile,
-                                      now=as_of, server=model_server, report_calls=record_calls)
+        run = await asyncio.to_thread(
+            triage_database, self.db, self.config, self.profile, now=as_of, server=model_server,
+            report_calls=record_calls, skip_ids=deferred_scores(night.stages), report_deferred=record_deferred,
+        )
         total_scores = self.score_count()
         counts.update(scored=total_scores - baseline, score_total=total_scores, pending=len(run.failed), shortlist_full=run.shortlist_full,
                       calls=previous.get("calls", 0) + run.calls, invalid=previous.get("invalid", 0) + run.invalid)
@@ -420,10 +435,18 @@ def health_line(night: Night, schedule: Schedule) -> str:
         invalid, calls = (sum(c.get(key, 0) for c in scoring) for key in ("invalid", "calls"))
         if invalid * 10 > calls:
             summary.append(f"{invalid}/{calls} model replies failed JSON validation")
+    deferred = deferred_scores(stages)
+    if deferred:
+        examples = ", ".join(f"#{key} {deferred[key]}" for key in sorted(deferred)[:3])
+        label = "score" if len(deferred) == 1 else "scores"
+        summary.append(f"{len(deferred)} {label} deferred until next night ({examples})")
     selected = stages.get("select")
     if selected and selected.status == "succeeded":
         count = selected.counts["picks"]
-        summary.append(f"{count} pick(s)" if count else "no qualifying picks")
+        if count:
+            summary.append(f"{count} pick(s)")
+        else:
+            summary.append("no qualifying picks among scored jobs" if deferred else "no qualifying picks")
         if selected.counts.get("ranking"):
             summary.append(selected.counts["ranking"])
     for name in ("local", "fetch", "triage", "fallback", "select", "post"):

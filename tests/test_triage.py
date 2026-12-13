@@ -343,6 +343,29 @@ def test_invented_criterion_is_rejected_then_retried(database, postings, sample_
     assert scoped["stage"] == "scope"
 
 
+def test_gap_retry_names_the_validation_problem_and_preserves_strict_scoring(
+    database, postings, sample_data, monkeypatch,
+):
+    save_jobs(database, [Job(**postings[0])])
+
+    def answer(stage, schema, calls):
+        output = _answer(stage, schema)
+        if stage == "qualifications":
+            check = output["checks"][0]
+            check["resume_id"] = None
+            if len(calls) == 3:
+                prompt = calls[-1]["messages"][-1]["content"]
+                assert "Describe the material gap for a requirement without resume evidence." in prompt
+                check["material_gap"] = "No evidence of forecasting."
+        return output
+
+    requests = _mock_local_model(monkeypatch, answer)
+    assert main(_args(database, sample_data)) == 0
+    assert [r["stage"] for r in requests] == ["work", "qualifications", "qualifications"]
+    with connect_db(database, read_only=True) as conn:
+        assert conn.execute("SELECT fit FROM job_scores").fetchone()[0] < 8
+
+
 @pytest.mark.parametrize("invalid", ["wrong-resume-id", "missing-resume-id", "disallowed-track", "invalid-gap"])
 def test_invalid_assessment_is_never_saved(invalid, database, postings, sample_data, monkeypatch):
     posting = Job(**postings[0])

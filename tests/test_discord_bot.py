@@ -1,7 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +11,7 @@ from jobagent.db import connect_db, save_discord_feedback, save_job_score, save_
 from jobagent.discord_bot import DiscordSettings, JobAgentBot, PickActions, deliver_daily, deliver_health, load_discord_settings
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import read_daily_picks, select_daily
+from jobagent.scheduler import Night, Result
 
 
 NOW = datetime(2026, 12, 10, 3, tzinfo=UTC)
@@ -186,6 +187,20 @@ def test_empty_day_posts_one_summary_on_reruns(database, sample_data):
         assert notice.embeds[0].description == "No qualifying picks today."
 
     asyncio.run(run())
+
+
+def test_empty_digest_distinguishes_deferred_scores_and_keeps_one_message(database, sample_data):
+    channel = FakeChannel()
+    selection, _ = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+    night = Night(database, date.fromisoformat(selection.date), lambda: NOW)
+    night.save("local", Result(counts={"deferred_scores": {"1": "qualifications timeout"}}))
+    night.save("fallback", Result(counts={"deferred_scores": {"2": "qualifications validation"}}))
+    for _ in range(2):
+        assert asyncio.run(_deliver(database, sample_data, channel)) == 0
+    notice, = channel.posts
+    description = notice.embeds[0].description
+    assert "among scored jobs" in description and "2 postings" in description
+    assert "next nightly run" in description
 
 
 def test_upgrade_edits_existing_cards_and_keeps_feedback_links(database, sample_data, add_pick):

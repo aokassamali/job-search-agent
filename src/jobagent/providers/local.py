@@ -7,8 +7,19 @@ from urllib.parse import urlsplit
 import httpx
 
 
+COMPLETION_READ_SECONDS = 300
+
+
 class LocalModelError(RuntimeError):
     """The local server failed to return a completion."""
+
+
+class CompletionTimeout(LocalModelError):
+    """A running server took too long to answer one scoring request."""
+
+
+class ContextLimit(LocalModelError):
+    """The complete input cannot fit in the configured context."""
 
 
 def local_base_url(value: str) -> str:
@@ -69,7 +80,9 @@ class LocalModel:
                 "json_schema": {"name": "job_triage", "strict": True, "schema": schema},
             },
         }
-        data = _request(self.client, "POST", f"{self.base_url}/chat/completions", json=payload)
+        timeout = httpx.Timeout(self.client.timeout)
+        timeout.read = COMPLETION_READ_SECONDS
+        data = _request(self.client, "POST", f"{self.base_url}/chat/completions", json=payload, timeout=timeout)
         try:
             message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as error:
@@ -95,13 +108,19 @@ def _request(client: httpx.Client, method: str, url: str, **kwargs) -> dict:
         data = response.json()
     except httpx.HTTPStatusError as error:
         if _is_context_size_error(error.response):
-            raise LocalModelError(
+            raise ContextLimit(
                 "The full posting and resume exceed the server's context window. "
                 "Increase llama-server's context with -c or use fewer parallel slots."
             ) from error
         raise LocalModelError(f"The local model returned HTTP {error.response.status_code}.") from error
+    except httpx.ReadTimeout as error:
+        if method == "POST":
+            raise CompletionTimeout(
+                f"The local model timed out after {COMPLETION_READ_SECONDS} seconds waiting for a completion."
+            ) from error
+        raise LocalModelError(f"Timed out waiting for the local model at {url}.") from error
     except httpx.RequestError as error:
-        raise LocalModelError(f"Could not reach the local model at {url}.") from error
+        raise LocalModelError(f"Could not reach the local model at {url} ({type(error).__name__}).") from error
     except ValueError as error:
         raise LocalModelError("The local server returned invalid JSON.") from error
     if not isinstance(data, dict):
