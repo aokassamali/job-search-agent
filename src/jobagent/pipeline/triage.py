@@ -1,4 +1,3 @@
-from calendar import month_abbr
 from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import AbstractContextManager, nullcontext
@@ -18,15 +17,18 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from jobagent.db import SCORE_REVISION, connect_db, save_job_score, serialized_stage
 from jobagent.pipeline.descriptions import (
-    doctorate_requirement,
-    documents_doctorate,
     evidence_sentences,
     experience_requirement,
+    experience_requirements,
+    operations_research_title,
     qualification_inputs, material_criteria, work_ceiling,
     role_description,
 )
 from jobagent.pipeline.filters import (
-    DEFAULT_EXPERIENCE_CEILING, EligibilityDecision, TrackRule, filter_database, load_filter_policy,
+    EligibilityDecision, TrackRule, filter_database, load_filter_policy,
+)
+from jobagent.pipeline.qualifications import (
+    credential_gap, documented_degree, documented_years, method_gap, missing_ownership, relevance, specialist_gap,
 )
 from jobagent.pipeline.selection import posting_recency, selection_pool, selection_rules, verify_finalists
 from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModel, LocalModelError, local_base_url
@@ -109,7 +111,7 @@ class TriageRun:
 class CandidateProfile:
     facts: dict[str, str]
     goals: tuple[str, ...]
-    experience_years_upper_bound: float
+    professional_experience_years: float | None
     origins: dict[str, str] = field(default_factory=dict)
 
 
@@ -117,7 +119,7 @@ def _origin(bullet):
     kind = bullet.get("provenance") or bullet.get("kind") or bullet.get("section") or ""
     context = str(kind).replace("_", " ") + " " + bullet["text"][:110] + " " + str(bullet.get("role") or "")
     for label, pattern in (
-        ("Independent project", r"independent project|personal project|selected projects|^projects?\b"),
+        ("Independent project", r"independent project|personal project|selected projects|^\s*projects?\b"),
         ("Internship", r"\bintern(?:ship)?\b"),
         ("Education", r"^\s*education\b|\bdegree program\b"),
         ("Advisory", r"\badvis(?:ory|er|or)\b"),
@@ -128,7 +130,7 @@ def _origin(bullet):
     return "Resume"
 
 
-def load_profile(path: Path, maximum_required_years: float = DEFAULT_EXPERIENCE_CEILING) -> CandidateProfile:
+def load_profile(path: Path) -> CandidateProfile:
     data = json.loads(path.read_text(encoding="utf-8"))
     bullets = data.get("bullets") if isinstance(data, dict) else None
     if not isinstance(bullets, list) or not bullets:
@@ -148,11 +150,12 @@ def load_profile(path: Path, maximum_required_years: float = DEFAULT_EXPERIENCE_
     goals = data.get("goals", [])
     if not isinstance(goals, list) or any(not isinstance(goal, str) or not goal.strip() for goal in goals):
         raise ValueError("Resume profile goals must be a list of nonempty strings.")
-    years = data.get("experience_years_upper_bound")
+    years = data.get("professional_experience_years")
+    if years is None:
+        years = data.get("experience_years_upper_bound")
     if years is not None and (type(years) not in (int, float) or not 0 <= years <= 80):
-        raise ValueError("Resume profile experience_years_upper_bound must be a number from 0 to 80.")
-    upper_bound = maximum_required_years if years is None else min(years, maximum_required_years)
-    return CandidateProfile(profile, tuple(" ".join(goal.split())[:240] for goal in goals[:5]), upper_bound, origins)
+        raise ValueError("Resume profile experience years must be a number from 0 to 80.")
+    return CandidateProfile(profile, tuple(" ".join(goal.split())[:240] for goal in goals[:5]), years, origins)
 
 
 @serialized_stage
@@ -210,7 +213,7 @@ def triage_database(
     batch = next_batch()
     if not batch:
         return TriageRun(0, 0, (), shortlist_full=True)
-    profile = load_profile(profile_path, settings.maximum_required_years)
+    profile = load_profile(profile_path)
     needed_tracks = {track for candidate in candidates for track in candidate.tracks}
     rubrics = {
         track.name: _read_rubric(track, db_path.parent)
@@ -343,21 +346,31 @@ def _score_job(
     required, _ = qualification_inputs(posting.raw_text)
     _, duties = qualification_inputs(role)
     work_cap = work_ceiling(duties)
+    if work.track == "mle" and "ds" in allowed and operations_research_title(posting.title):
+        work.track = "ds"
     if work.track == "mle" and re.search(r"employee (?:engagement|development|retention)|manager effectiveness|organizational psychology",
                                          posting.title + " " + duties, re.I) and not re.search(
             r"machine learning|train(?:ing)? models|ML (?:models|systems)", duties, re.I):
         work.track = next((t for t in ("ds", "da") if t in allowed), "other")
-    degree = doctorate_requirement(required)
-    experience = experience_requirement(posting.raw_text)
+    degree = documented_degree(profile.facts.values())
+    citations = [(fact, profile.origins.get(key, "")) for key, fact in profile.facts.items()]
+    requirements = list(experience_requirements(posting.raw_text, degree=degree))
+    experience = max(requirements, key=lambda item: item[0], default=None)
     minimum = experience[0] if experience else None
+    # Eligibility uses the least restrictive offered path. Fit uses the candidate's degree path.
+    advertised = experience_requirement(posting.raw_text)
     stored = {
         "track": work.track, "work_alignment": min(work.work_alignment, work_cap), "work_mode": work.work_mode,
-        "years_required": minimum, "flags": [],
+        "years_required": advertised[0] if advertised else None, "flags": [],
     }
-    if degree and not any(map(documents_doctorate, profile.facts.values())):
+    specialist = [(gap, line) for n, line in requirements if (gap := specialist_gap(n, line, citations))]
+    credential = credential_gap(required, profile.facts.values(), degree)
+    if credential:
+        gaps = [credential, *specialist]
         return {
-            **stored, "fit": 3, "evidence": [degree],
-            "reason": "The required doctorate is missing from the documented resume.",
+            **stored, "fit": 3, "evidence": list(dict.fromkeys(line for _, line in gaps)),
+            "flags": [gap for gap, _ in gaps],
+            "reason": " ".join(gap for gap, _ in gaps),
         }, attempts
     if work.track == "other":
         return {
@@ -371,6 +384,15 @@ def _score_job(
                 "evidence": [], "flags": ["insufficient_requirements"]}, attempts
     choices = dict(enumerate(criteria, 1))
     count = len(choices)
+    years = profile.professional_experience_years
+    known = documented_years(citations) if years is None else years
+    experience_gap = minimum is not None and minimum > known
+    ownership = missing_ownership([*required, *duties.splitlines()], citations)
+    # Keep every ID and fact. Put method-specific evidence before generic résumé headings.
+    ranked = sorted(profile.facts, reverse=True, key=lambda key: max(
+        relevance(line, profile.facts[key], profile.origins.get(key, "")) for line in criteria
+    ))
+    facts = {key: profile.facts[key] for key in ranked}
     prompt = (
         f"Evaluate all {count} numbered requirements and duties against the full resume. "
         "Each number must receive exactly one assessment. Assess every component of combined requirements, "
@@ -378,6 +400,10 @@ def _score_job(
         "ownership and technical depth when central. General collaboration or tool familiarity alone is weak evidence. "
         "Use the full job posting to understand scope and treat explicitly preferred experience as optional. "
         "For each check put the closest resume ID or null when no relevant example exists. "
+        "Prefer the same substantive method and scope over a generic shared word such as model. "
+        "One accomplishment does not establish years in a specialty. "
+        f"Professional years across all fields: {years if years is not None else 'unknown'}. "
+        f"Applicable minimum years: {minimum if minimum is not None else 'unstated'}. "
         "If resume_id is null, return an empty supporting_ids list and describe the specific missing "
         "qualification in material_gap. Never leave both resume_id and material_gap null. "
         "A combined requirement may cite one or two additional supporting_ids for distinct components. "
@@ -388,7 +414,7 @@ def _score_job(
         "Independent projects can show technical skills and project ownership. Count them as paid experience "
         "only when the resume describes them that way.\n"
         f"Job criteria by number\n{json.dumps(choices, ensure_ascii=False)}\n"
-        f"Resume facts by ID\n{json.dumps(profile.facts, ensure_ascii=False)}\n"
+        f"Resume facts by ID\n{json.dumps(facts, ensure_ascii=False)}\n"
         f"Resume provenance and role metadata (unmarked entries have unknown provenance)\n{json.dumps(profile.origins, ensure_ascii=False)}\n"
         "General professional tenure is not specialist DS or ML tenure. A prototype, accuracy metric or API does "
         "not by itself prove production deployment, maintenance, enterprise scale or professional leadership.\n"
@@ -411,7 +437,7 @@ def _score_job(
                 raise ValueError("Each material gap must be specific and nonempty.")
 
     review, review_attempts = _assess(
-        model, decision.job.id, "qualifications", prompt, _qualification_schema(choices, profile.facts, count),
+        model, decision.job.id, "qualifications", prompt, _qualification_schema(choices, facts, count),
         QualificationAssessment, check_qualifications, max_tokens=max(544, 96 * count + 128),
     )
     for attempt in review_attempts:
@@ -421,8 +447,6 @@ def _score_job(
     if review is None:
         return None, attempts
 
-    years = profile.experience_years_upper_bound
-    experience_gap = minimum is not None and minimum > years
     exceeds = 0
     absent_scope = set()
     for check in review.checks:
@@ -441,7 +465,7 @@ def _score_job(
     scope_reasons = {}
     uncovered_gap = None
     for stage, context in (("evidence", ""), ("scope", f"Role: {posting.title}\nDuties: {duties_text}\n")):
-        if experience_gap or any(check.material_gap is not None for check in review.checks):
+        if experience_gap or specialist or ownership or any(check.material_gap is not None for check in review.checks):
             break
         evidence_review, evidence_attempts = _review_evidence(
             model, decision.job.id, stage, context, review, choices, profile.facts, profile.origins,
@@ -472,22 +496,41 @@ def _score_job(
     if uncovered_gap:
         grounded.update(fit=min(7, grounded["fit"]), reason="Coverage gap: " + shorten(uncovered_gap, width=160))
         grounded["flags"].append(uncovered_gap)
+    gaps = []
     if experience_gap:
-        gap = minimum - years
-        cap = max(4, 8 - ceil(gap))
+        cap = 7 if years is None else max(4, 8 - ceil(minimum - years))
         grounded["fit"] = min(grounded["fit"], cap)
-        grounded["reason"] = f"The role requires at least {minimum:g} years of experience. Your search uses an upper bound of {years:g} years."
-        grounded["evidence"] = list(dict.fromkeys([experience[1], *grounded["evidence"]]))[:3]
-        grounded["flags"].append("required_years_above_ceiling")
-    best = next((c for c in review.checks if c.resume_id and not c.material_gap
-                 and experience_requirement(choices[c.requirement]) is None), None)
-    if grounded["fit"] >= 8 and best:
-        origin = profile.origins.get(best.resume_id, "Resume")
-        rationale = scope_reasons.get(best.requirement)
-        fact = shorten(profile.facts[best.resume_id], width=112, placeholder="…")
-        criterion = shorten(choices[best.requirement], width=105, placeholder="…")
-        grounded["reason"] = f"Direct match · {origin}: {fact} " + (rationale + " " if rationale else "") + f"Requirement: {criterion}"
-        grounded["evidence"] = list(dict.fromkeys([choices[best.requirement], *grounded["evidence"]]))
+        documented = "Total tenure unverified." if years is None else f"Profile lists {years:g} year{'s' if years != 1 else ''} in total."
+        gaps.append((f"This path requires at least {minimum:g} years. {documented}", experience[1]))
+    if specialist:
+        grounded["fit"] = min(grounded["fit"], 6)
+        gaps.extend(specialist)
+    if ownership:
+        grounded["fit"] = min(grounded["fit"], 6 if experience_gap or len(ownership) > 1 else 7)
+        gaps.extend((f"Undocumented scope ({label}).", line) for label, line in ownership.items())
+    if gaps:
+        grounded["reason"] = " ".join(gap for gap, _ in gaps)
+        grounded["flags"].extend(gap for gap, _ in gaps)
+        grounded["evidence"] = list(dict.fromkeys([line for _, line in gaps] + grounded["evidence"]))[:6]
+    pairs = [
+        (relevance(choices[c.requirement], profile.facts[key], profile.origins.get(key, "")), c, key)
+        for c in review.checks if c.resume_id and not c.material_gap
+        and experience_requirement(choices[c.requirement]) is None
+        for key in (c.resume_id, *c.supporting_ids)
+    ]
+    if pairs:
+        rank, best, key = max(pairs, key=lambda pair: pair[0])
+        origin = profile.origins.get(key, "Resume")
+        fact = shorten(profile.facts[key], width=112, placeholder="…")
+        if grounded["fit"] >= 8:
+            rationale = scope_reasons.get(best.requirement)
+            criterion = shorten(choices[best.requirement], width=105, placeholder="…")
+            grounded["reason"] = f"Direct match · {origin}: {fact} " + (rationale + " " if rationale else "") + f"Requirement: {criterion}"
+            grounded["evidence"] = list(dict.fromkeys([choices[best.requirement], *grounded["evidence"]]))
+        elif gaps and rank[0]:
+            grounded["reason"] += f" Related · {origin}: {fact}"
+        if grounded["fit"] >= 8 or (gaps and rank[0]):
+            review_attempts[-1]["displayed_evidence"] = {"requirement": best.requirement, "resume_id": key}
     if work_cap < work.work_alignment:
         work_reason = "Deployment, monitoring, or routine operating duties dominate the substantive work."
     else:
@@ -499,10 +542,6 @@ def _score_job(
 def _named_skill_gap(requirement, proof):
     """Topical similarity alone cannot establish explicitly named, mandatory tools or credentials."""
     req = requirement.casefold()
-    if re.search(r"bachelor.?s? degree|master.?s? degree", req) and not re.search(
-            r"equivalent|or .*experience", req) and not re.search(
-            r"degree|bachelor|master|ph\.?d|\b[mb]\.?[as]\b", proof, re.I):
-        return "The cited facts do not document the stated degree."
     tools = [name for name in ("SQL", "Python", "Tableau", "Power BI", "R", "SAS", "Looker")
              if re.search(r"\b"+name+r"\b", requirement, re.I)]
     if tools:
@@ -537,30 +576,9 @@ def _scope_gap(requirement, fact, origin, extra=()):
             r"reinforcement learning|\bRL\b|reward function|policy gradient", fact, re.I):
         return "Building reinforcement-learning environments is undocumented in the cited example."
     minimum = experience_requirement(requirement)
-    specialist = next((pattern for pattern in (r"machine learning|ML engineer", r"software engineer", r"data scien")
-                       if re.search(pattern, requirement, re.I)), None)
-    if minimum and specialist and not re.search(r"\bor\b", requirement, re.I):
-        periods = set()
-        longest = 0
-        months = {m.lower(): i for i, m in enumerate(month_abbr) if m}
-        for evidence, source in citations:
-            if source.startswith(("Independent project", "Education")) or not re.search(specialist, source+" "+evidence, re.I):
-                continue
-            years = re.search(r"\b(\d+(?:\.\d+)?)\+? years? (?:of |in |as (?:an? )?)?(?:professional )?(?:"
-                              + specialist + ")", evidence, re.I)
-            if years:
-                longest = max(longest, float(years[1]))
-            dates = re.search(r"\b([A-Za-z]{3})[a-z]* (\d{4})\s*[–—-]\s*(?:([A-Za-z]{3})[a-z]* (\d{4})|(present))", evidence, re.I)
-            if dates:
-                today = datetime.now(UTC)
-                start = months.get(dates[1].lower())
-                end = today.month if dates[5] else months.get(dates[3].lower())
-                if start and end:
-                    end_year = today.year if dates[5] else int(dates[4])
-                    periods.update(range(int(dates[2])*12+start, min(end_year*12+end, today.year*12+today.month)))
-        if max(longest, len(periods)/12) < minimum[0]:
-            return "The cited experience does not document the required professional tenure in this field."
-    return None
+    if minimum and (gap := specialist_gap(*minimum, citations)):
+        return gap
+    return method_gap(requirement, fact)
 
 
 def _review_evidence(

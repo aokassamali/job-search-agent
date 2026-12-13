@@ -101,6 +101,7 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False):
                 "original_model_calls": len(comparable) or None,
                 "cached_availability": checks.get(row["id"]),
                 "eligibility_on_pick_date": decision.reason,
+                "base_pay": decision.pay_label,
                 "work_floor": floor,
                 "fit_floor": rules.fit,
             }
@@ -116,7 +117,7 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False):
                 if decision.tracks:
                     if model is None:
                         settings = _load_settings(config, policy.maximum_required_years)
-                        profile = load_profile(profile_path, settings.maximum_required_years)
+                        profile = load_profile(profile_path)
                         rubrics = {t.name: _read_rubric(t, db.parent) for t in policy.tracks}
                         stack.enter_context(stage_lock(db, "triage_database"))
                         stack.enter_context(model_server(settings, project_dir=config.parent))

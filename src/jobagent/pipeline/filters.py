@@ -7,7 +7,9 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jobagent.db import StoredJob, read_stored_jobs
-from jobagent.pipeline.descriptions import exceeds_experience_limit, matches_duties, normalized_duties
+from jobagent.pipeline.descriptions import (
+    exceeds_experience_limit, matches_duties, normalized_duties, operations_research_title,
+)
 from jobagent.pipeline.identity import Effort, application_effort
 from jobagent.pipeline.locations import LocationStatus, classify_location
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
@@ -166,6 +168,8 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
 
     title = f" {words(posting.title)} "
     title_matches = {track.name for track in policy.tracks if track.matches(title)}
+    if operations_research_title(posting.title):
+        title_matches.add("ds")
     duties = normalized_duties(posting.raw_text)
     matched = [
         track for track in policy.tracks

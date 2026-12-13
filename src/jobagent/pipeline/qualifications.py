@@ -1,0 +1,207 @@
+"""Deterministic checks that do not depend on which six criteria the model reviewed."""
+
+from calendar import month_abbr
+from datetime import UTC, datetime
+import re
+
+from jobagent.pipeline.descriptions import degree_levels, degree_requirement
+
+
+_UNFINISHED = re.compile(
+    r"\b(?:candidate|student|pursuing|in progress|expected|preparing for|expired|pending|coursework|studying for|"
+    r"without|not|no longer)\b",
+    re.I,
+)
+_ALTERNATIVE = re.compile(
+    r"\b(?:preferred|optional|desirable|a plus|not required|or (?:an? )?(?:equivalent|comparable|commensurate|"
+    r"(?:relevant |work )?experience)|in lieu of|may substitute|ability to obtain|eligible for|can obtain)\b",
+    re.I,
+)
+_LICENSES = {
+    "CPA": r"CPA|certified public accountant",
+    "CFA": r"CFA|chartered financial analyst",
+    "PMP": r"PMP|project management professional",
+    "RN": r"RN|registered nurse",
+    "professional engineering license": r"professional engineer(?:ing)? licen[cs]e|licensed professional engineer|P\.?E\.? licen[cs]e",
+    "medical license": r"medical licen[cs]e|licen[cs]e to practice medicine",
+    "professional license": r"professional licen[cs](?:e|ure)",
+    "bar admission": r"bar (?:membership|admission)|admi(?:tted|ssion) to (?:the )?(?:\w+ )?bar",
+}
+_INDIRECT = re.compile(
+    r"\b(?:mentored|supervised|recruited|work(?:ing|ed)? with|collaborat\w* with|advised)\b", re.I
+)
+
+
+def documented_degree(facts) -> int:
+    levels = set()
+    for fact in facts:
+        for clause in re.split(r"[\n;|]", fact):
+            if _UNFINISHED.search(clause) or _INDIRECT.search(clause):
+                continue
+            levels.update(degree_levels(clause))
+    return max(levels, default=0)
+
+
+def credential_gap(required, facts, degree):
+    """Check common credential families. Leave field equivalency to the evidence review."""
+    for line in required:
+        if _ALTERNATIVE.search(line):
+            continue
+        minimum = degree_requirement(line)
+        if minimum and degree < minimum:
+            label = ("", "bachelor's degree", "master's degree", "doctorate")[minimum]
+            return f"Required {label} or higher is undocumented.", line
+        names = [name for name, pattern in _LICENSES.items() if re.search(rf"\b(?:{pattern})\b", line, re.I)]
+        if names and not _INDIRECT.search(line) and not re.search(r"\b(?:support|advise|CPA firm)\b", line, re.I):
+            missing = [
+                name
+                for name in names
+                if not any(
+                    re.search(rf"\b(?:{_LICENSES[name]})\b", f, re.I)
+                    and not _UNFINISHED.search(f)
+                    and not _INDIRECT.search(f)
+                    for f in facts
+                )
+            ]
+            alternative = bool(re.search(r"\bor\b", line, re.I))
+            if missing and (len(missing) == len(names) or not alternative):
+                description = (" or " if alternative else " and ").join(missing)
+                return f"Required credential undocumented ({description}).", line
+    return None
+
+
+_MONTHS = {m.lower(): i for i, m in enumerate(month_abbr) if m}
+_DATES = re.compile(r"\b([A-Za-z]{3})[a-z]* (\d{4})\s*[–—-]\s*(?:([A-Za-z]{3})[a-z]* (\d{4})|(present))", re.I)
+_SPECIALTIES = (
+    (
+        "optimization",
+        r"operations research|(?:complex |combinatorial |mathematical |discrete )?optimization|"
+        r"mathematical programming|metaheuristics?",
+        r"(?:operations research|optimization) (?:scientist|analyst|engineer|researcher)",
+    ),
+    (
+        "machine learning",
+        r"machine learning|ML engineer\w*",
+        r"(?:machine learning|ML) (?:engineer|scientist|researcher)",
+    ),
+    ("software engineering", r"software engineer\w*", r"software (?:engineer|developer)"),
+    ("data science", r"data scien\w*", r"data scientist"),
+)
+
+
+def _specialty(line):
+    # Accept alternatives between fields, not alternatives between methods or employment settings.
+    if re.search(r"\bor (?:a )?(?:related field|analytics|consulting|business|finance|statistics)\b", line, re.I):
+        return None
+    line = re.sub(
+        r"\b(?:search engine|conversion rate|performance|cost|query) optimization\b", "", line, flags=re.I
+    )
+    fields = [field for field in _SPECIALTIES if re.search(rf"\b(?:{field[1]})\b", line, re.I)]
+    return fields[0] if len(fields) == 1 else None
+
+
+def documented_years(citations, specialty=None):
+    """Union dated roles by month. An isolated task never establishes the duration of a specialty."""
+    months = set()
+    longest = 0
+    today = datetime.now(UTC)
+    now = today.year * 12 + today.month
+    for text, source in citations:
+        if source.startswith(("Independent project", "Education")):
+            continue
+        if specialty:
+            field = specialty[1]
+            stated = re.search(
+                rf"\b(\d+(?:\.\d+)?)\+? years? (?:of |in |as (?:an? )?)?(?:(?:professional|research|industry) )?"
+                rf"(?:experience (?:in |with |as (?:an? )?))?(?:{field})\b",
+                text,
+                re.I,
+            )
+            if stated:
+                longest = max(longest, float(stated[1]))
+        elif not source.startswith(("Employment", "Internship")):
+            continue
+        for dates in _DATES.finditer(text):
+            if specialty and not re.search(
+                rf"\b(?:{specialty[2]})\b", source + " " + text[: dates.start()][-90:], re.I
+            ):
+                continue
+            start = _MONTHS.get(dates[1].lower())
+            end = today.month if dates[5] else _MONTHS.get(dates[3].lower())
+            if start and end:
+                end_year = today.year if dates[5] else int(dates[4])
+                months.update(range(int(dates[2]) * 12 + start, min(end_year * 12 + end, now)))
+    return max(longest, len(months) / 12)
+
+
+def specialist_gap(years, requirement, citations):
+    field = _specialty(requirement)
+    if field and documented_years(citations, field) < years:
+        return f"{years:g} years of {field[0]} experience are undocumented."
+    return None
+
+
+_OWNERSHIP = {
+    "code reviews": r"\b(?:code reviews?|review(?:ed|ing)? (?:others['’]? |production )?code|review(?:ed|ing)? (?:PRs|pull requests))\b",
+    "maintained pipelines": r"\b(?:maintain\w*|operat(?:e|ed|ing)|own(?:ed|ing)?)\b.{0,60}\b(?:ETLs?|(?:data )?pipelines?)\b",
+    "metrics ownership": r"\b(?:owner(?:ship)?|own(?:ed|ing)?|defin(?:e|ed|ing))\b.{0,55}\b(?:metrics|KPIs)\b",
+}
+
+
+def missing_ownership(lines, citations):
+    """Check distinct operating duties independently of a combined SQL/Python match."""
+    return {
+        label: line
+        for label, pattern in _OWNERSHIP.items()
+        if not any(
+            re.search(pattern, fact, re.I)
+            for fact, source in citations
+            if not source.startswith(("Independent project", "Education"))
+        )
+        for line in lines
+        if re.search(pattern, line, re.I)
+    }
+
+
+_METHODS = (
+    r"experiment\w*|a/b|randomi[sz]\w*|causal\w*|controlled trials?|treatment effects?|difference.in.differences",
+    r"optimi[sz]a\w*|(?:integer|linear|mathematical) programming|operations research|metaheuristics?|MILP|MIP|scheduling algorithms?",
+    r"forecast\w*|time series",
+    r"credit|trading|crypto\w*|digital assets",
+    r"machine learning|ml|model evaluation",
+    r"ETL|data pipelines?",
+    r"code reviews?",
+    r"pricing",
+    r"budget\w*|financial planning",
+)
+
+
+def method_gap(requirement, evidence):
+    """Catch unrelated citations for explicitly requested methods, allowing alternative methods."""
+    if re.search(r"\b(?:or|equivalent|preferred)\b", requirement, re.I):
+        return None
+    for action, methods in (
+        (
+            r"(?:design|run|conduct|analy[sz]e)\w*\b.{0,45}\b(?:experiments?|experimentation|a/b tests?)",
+            _METHODS[0],
+        ),
+        (
+            r"(?:develop|build|solve|design)\w*\b.{0,45}\b(?:optimization (?:problems?|models?)|linear programs?)",
+            _METHODS[1],
+        ),
+    ):
+        if re.search(rf"\b{action}\b", requirement, re.I) and not re.search(rf"\b(?:{methods})\b", evidence, re.I):
+            return "The cited evidence does not document the requested method."
+    return None
+
+
+def relevance(requirement, fact, origin):
+    """Rank related evidence for display. Similarity alone never awards fit points."""
+    methods = sum(
+        1
+        for p in _METHODS
+        if re.search(rf"\b(?:{p})\b", requirement, re.I) and re.search(rf"\b(?:{p})\b", fact, re.I)
+    )
+    common = set(re.findall(r"\w{5,}", requirement.lower())) & set(re.findall(r"\w{5,}", fact.lower()))
+    common -= {"experience", "years", "using", "business", "model", "models", "analysis", "across", "including"}
+    return methods, len(common), origin.startswith("Employment")

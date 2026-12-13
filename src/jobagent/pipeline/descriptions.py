@@ -5,7 +5,7 @@ from jobagent.pipeline.titles import words
 
 _ROLE_HEADING = re.compile(
     r"(?im)^(?:about (?:the|this) (?:role|job)|the role|role overview|(?:key )?responsibilities|"
-    r"what you(?:['’]ll| will) do|job (?:duties|summary))\s*:?\s*$",
+    r"what you(?:['’]ll| will) (?:do|be doing)|job (?:duties|summary))\s*:?\s*$",
 )
 _END_HEADING = re.compile(
     r"(?im)^(?:(?:benefits|perks and benefits|compensation(?: and benefits)?|equal opportunity|"
@@ -37,24 +37,26 @@ _PREFERRED_HEADING = re.compile(
 )
 _REQUIRED_HEADING = re.compile(
     r"(?im)^[ \t]*(?:(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|(?:required )?experience(?: required)?|must[ -]haves?|"
-    r"required skills|skills (?:and|&) qualifications|essential skills|what you(?:['’]ll| will) (?:bring|need)|you may be a good fit if(?: you)?)\s*:?\s*$",
+    r"required skills|skills (?:and|&) qualifications|essential skills|what you(?:['’]ll| will) (?:bring|need)|"
+    r"what you bring|what we(?:['’]re looking| look) for(?: in you)?|you may be a good fit if(?: you)?|"
+    r"we(?:['’]re| are) excited about you because(?: you(?: have| are)?)?)\s*[:.…]*\s*$",
 )
 _AFTER_QUALIFICATIONS = re.compile(
     r"(?im)^[ \t]*(?:representative projects|about (?:us|the company)|who we are|our history|"
-    r"(?:estimated )?(?:annual )?(?:salary|compensation)(?: range)?)\b",
+    r"pay transparency|(?:estimated )?(?:annual )?(?:salary|compensation)(?: range)?)\b",
 )
 _OPTIONAL_CRITERION = re.compile(
     r"^(?:preferred|optional|bonus)\b|\b(?:preferred|desirable|is a (?:plus|bonus))\s*[.!]?$",
     re.IGNORECASE,
 )
-_DOCTORATE = r"(?:ph\.?d\.?|doctorate|doctoral degree)"
-_DOCTORATE_REQUIREMENT = re.compile(
-    rf"^(?:(?:an?|completed|required|must have|must hold)\s+)*{_DOCTORATE}\b", re.IGNORECASE,
+_DEGREES = (
+    r"bachelor(?:['’]?s)?|b\.?(?:a|sc?)",
+    r"master(?:['’]?s|(?=\s+(?:degree|of|in)\b))|(?:advanced|(?:post)?graduate) degree|"
+    r"m\.?(?:a|sc?|b\.?a)(?!\s+(?:office|excel|sql)\b)",
+    r"ph\.?d|doctorate|doctoral degree",
 )
-_DEGREE_ALTERNATIVE = re.compile(
-    r"\b(?:equivalent|preferred|desirable|a plus|or (?:an? )?(?:master|bachelor|m\.?s\b|b\.?s\b|experience))",
-    re.IGNORECASE,
-)
+_DEGREE = re.compile(r"\b(?:" + "|".join(f"({p})" for p in _DEGREES) + r")\b", re.I)
+_CREDENTIAL = re.compile(r"\b(?:licen[cs](?:e|ed|ure)|certification|CPA|CFA|PMP|RN)\b", re.I)
 _YEAR_WORDS = (
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
     "seventeen eighteen nineteen twenty"
@@ -64,8 +66,9 @@ _REQUIRED_EXPERIENCE_LABEL = re.compile(r"^(?:(?:minimum|required)\s+experience|
 _EXPERIENCE_MINIMUM = re.compile(
     r"^(?:(?:required(?: experience)?|(?:minimum )?(?:qualifications?|requirements?|experience(?: required)?))\s*:\s*)?"
     r"(?:(?:(?:you|candidates?|applicants?)\s+)?(?:must\s+have|have)|(?:this (?:role|position) )?requires?)?\s*"
-    r"(?:(?:a\s+)?(?:bachelor['’]?s?|master['’]?s?)\b[^.;\n]*?\b(?:and|with|plus)\s+)?"
+    rf"(?:(?:an?\s+)?(?:{'|'.join(_DEGREES)})\b[^;\n]*?\b(?:and|with|plus)\s+)?"
     r"(?:(?:at least|(?:a )?minimum(?: of)?|(?P<exclusive>more than|over))\s+|extensive\s*\()?"
+    r"(?:(?:≥|>=)\s*)?"
     rf"(?P<years>{_NUMBER})(?:\s*\+|\s*(?:[-–—]|to)\s*{_NUMBER}|\s+or more)?\s+(?:years?|yrs?)\b",
     re.IGNORECASE,
 )
@@ -81,9 +84,26 @@ _OPTIONAL_EXPERIENCE = re.compile(
     re.IGNORECASE,
 )
 _ALTERNATE_TENURE = re.compile(
-    rf"\bor\b.*(?:{_NUMBER}\s*\+?\s+(?:years?|yrs?)|master.?s|bachelor.?s|ph\.?d|equivalent|proven track record)\b",
-    re.I | re.S,
+    rf"\s+or\s+(?=(?:an?\s+)?(?:{'|'.join(_DEGREES)}|(?:at least |minimum of |≥\s*)?{_NUMBER}\b|"
+    r"equivalent|proven track record)\b)", re.I,
 )
+
+
+def degree_levels(text: str) -> set[int]:
+    # A state abbreviation in a work or school address is not an academic credential.
+    text = re.sub(r",\s*(?:MA|MS)\b(?!\s+(?:in|or)\b)", "", text)
+    return {m.lastindex for m in _DEGREE.finditer(text) if m.lastindex}
+
+
+def degree_requirement(text: str) -> int | None:
+    start = re.sub(r"^(?:(?:you (?:have|hold|possess)|an?|completed|minimum|earned|education:?)\s+)*", "", text, flags=re.I)
+    if _DEGREE.match(start) or re.search(r"\b(?:degree|must (?:have|hold|possess)|required|requires?|mandatory)\b", text, re.I):
+        return min(degree_levels(text), default=None)
+    return None
+
+
+def operations_research_title(title: str) -> bool:
+    return bool(re.search(r"\boperations? research (?:scientist|analyst)\b", words(title)))
 
 
 def role_description(description: str) -> str:
@@ -113,25 +133,30 @@ def evidence_sentences(role: str) -> list[str]:
     return specific or sentences
 
 
-def _tenure_floor(clause: str) -> tuple[float, bool] | None:
+def _tenure_floor(clause: str, degree: int | None) -> tuple[float, bool] | None:
     """A degree-dependent route can establish a floor only if every alternative gives one."""
-    routes = re.split(r"\s+or\s+(?!more\b)", clause, flags=re.I) if _ALTERNATE_TENURE.search(clause) else [clause]
+    # Split only after an actual tenure clause. Fields and methods can contain "or".
+    routes = []
+    start = 0
+    for split in _ALTERNATE_TENURE.finditer(clause):
+        if re.search(r"\b(?:years?|yrs?)\b", clause[start:split.start()], re.I):
+            routes.append(clause[start:split.start()])
+            start = split.end()
+    routes.append(clause[start:])
     minima = []
     for route in routes:
         match = _EXPERIENCE_MINIMUM.match(route.strip(" \t\r\n-*•#").replace("**", ""))
         if not match:
             return None
+        if degree is not None and len(routes) > 1 and min(degree_levels(route), default=0) > degree:
+            continue
         number = match["years"].lower()
         years = _YEAR_WORDS.index(number) if number in _YEAR_WORDS else float(number)
         minima.append((years, match["exclusive"] is not None))
-    return min(minima)
+    return min(minima, default=None)
 
 
-def experience_requirement(role: str, *, above: float | None = None) -> tuple[float, str] | None:
-    """Find an explicit, mandatory minimum and keep the posting text that establishes it."""
-    minimum = None
-    optional_section = False
-    in_requirements = False
+def _joined_lines(role: str) -> list[str]:
     # Keep multiline alternatives together, preserving the original posting text for evidence.
     lines = []
     for line in role.splitlines(keepends=True):
@@ -140,7 +165,14 @@ def experience_requirement(role: str, *, above: float | None = None) -> tuple[fl
             lines[-1] += line
         elif text:
             lines.append(line)
-    for line in lines:
+    return lines
+
+
+def experience_requirements(role: str, *, above: float | None = None, degree: int | None = None):
+    """Yield all mandatory floors, including specializations shorter than the overall minimum."""
+    optional_section = False
+    in_requirements = False
+    for line in _joined_lines(role):
         text = _clean(line.strip())
         heading = text.rstrip(": ").strip("* ")
         if _PREFERRED_HEADING.fullmatch(heading) or _AFTER_QUALIFICATIONS.match(heading):
@@ -157,15 +189,17 @@ def experience_requirement(role: str, *, above: float | None = None) -> tuple[fl
             clause = clause.strip()
             if _OPTIONAL_EXPERIENCE.search(clause) or not (in_requirements or _TENURE_CONTEXT.search(clause)):
                 continue
-            floor = _tenure_floor(clause)
+            floor = _tenure_floor(clause, degree)
             if floor is None:
                 continue
             years, exclusive = floor
             if above is not None and (years < above or (years == above and not exclusive)):
                 continue
-            if minimum is None or years > minimum[0]:
-                minimum = years, clause
-    return minimum
+            yield years, clause
+
+
+def experience_requirement(role: str, *, above: float | None = None) -> tuple[float, str] | None:
+    return max(experience_requirements(role, above=above), key=lambda item: item[0], default=None)
 
 
 def experience_minimum(role: str) -> float | None:
@@ -182,7 +216,7 @@ def exceeds_experience_limit(description: str, ceiling: float, scored_minimum: f
 def qualification_inputs(role: str) -> tuple[list[str], str]:
     """Keep substantive duties and mandatory qualifications across section order and formatting."""
     mode, required, duties = "duties", [], []
-    for part in role.splitlines():
+    for part in _joined_lines(role):
         line = _clean(part)
         if _REQUIRED_HEADING.fullmatch(line):
             mode = "required"
@@ -190,8 +224,15 @@ def qualification_inputs(role: str) -> tuple[list[str], str]:
             mode = "skip"
         elif _ROLE_HEADING.fullmatch(line):
             mode = "duties"
-        elif mode != "skip" and (value := _criterion(line)) and not _OPTIONAL_CRITERION.search(value):
-            (required if mode == "required" else duties).append(value)
+        elif mode != "skip":
+            # Preserve the mandatory side of lines like "BS required, MS preferred".
+            parts = re.split(r"[,;]\s+(?=[^,;]*\b(?:preferred|required|optional)\b)", line, flags=re.I)
+            for part in parts:
+                value = _criterion(part)
+                if not value or _OPTIONAL_CRITERION.search(value):
+                    continue
+                explicit = re.search(r"\b(?:must (?:have|hold|possess)|required|requires?|mandatory)\b", value, re.I)
+                (required if mode == "required" or explicit else duties).append(value)
     return required, "\n".join(duties)
 
 
@@ -202,7 +243,7 @@ _ACTION = re.compile(r"^(?:proactively |independently )?(?:implement|ensure|crea
 
 
 def _clean(line):
-    return line.strip(" \t-*#•▪●◦–—")
+    return line.strip(" \t\r\n-*#•▪●◦–—")
 
 
 def _criterion(raw):
@@ -211,6 +252,8 @@ def _criterion(raw):
             or _ROLE_HEADING.fullmatch(line) or _END_HEADING.match(line) or _BOILERPLATE.search(line)
             or re.match(r"(?:the |our )?ideal candidate (?:will |combines|is )", line, re.I)):
         return ""
+    if _DEGREE.search(line) or _CREDENTIAL.search(line):
+        return line
     if len(words(line).split()) < 3 and not _ACTION.match(line) and not _QUALIFICATION.search(line):
         return ""
     # Short labels can also be followed by a substantive clause on the same line.
@@ -224,8 +267,7 @@ def _criterion(raw):
 
 
 # Select across distinct material competencies before filling spare capacity with other requirements.
-_COMPETENCIES = tuple(re.compile(pattern, re.I) for pattern in (
-    r"\b(?:degree|ph\.?d|licen[cs]e|certification)\b",
+_COMPETENCIES = (_DEGREE, _CREDENTIAL) + tuple(re.compile(pattern, re.I) for pattern in (
     r"\b(?:years?|yrs?)\b",
     r"\b(?:production|deployment|deploy(?:ed|ing)?|serving|operationaliz\w*|release management)\b",
     r"\b(?:infrastructure|monitor(?:s|ing)?|troubleshoot\w*|on.call|scalab\w*)\b",
@@ -272,19 +314,6 @@ def work_ceiling(duties):
     if sum(bool(ops.search(line)) for line in lines) >= max(2, len(lines) / 3) and not any(quantitative.search(line) for line in lines):
         return 6
     return 10
-
-
-def doctorate_requirement(required: list[str]) -> str | None:
-    return next((
-        line for line in required
-        if _DOCTORATE_REQUIREMENT.match(line) and not _DEGREE_ALTERNATIVE.search(line)
-    ), None)
-
-
-def documents_doctorate(fact: str) -> bool:
-    return bool(re.search(
-        rf"\b{_DOCTORATE}\b(?!\.?\s+(?:student|candidate|program|in progress)\b)", fact, re.IGNORECASE,
-    ))
 
 
 def matches_duties(duties: tuple[str, ...], terms: tuple[str, ...]) -> bool:

@@ -12,7 +12,7 @@ from jobagent.pipeline.normalize import Job
 
 
 SCHEMA_VERSION = 13
-SCORE_REVISION = 3
+SCORE_REVISION = 4
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
 

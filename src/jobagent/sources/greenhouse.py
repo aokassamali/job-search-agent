@@ -1,6 +1,6 @@
 import re
 
-from jobagent.pipeline.pay import annual_band, encode_bands
+from jobagent.pipeline.pay import annual_band, base_pay_label, encode_bands
 from jobagent.sources.boards import Board
 from jobagent.sources.common import PublicBoardClient, RawPosting, html_to_text, posting_objects, text
 
@@ -29,9 +29,9 @@ def _pay_ranges(ranges, description: str) -> str | None:
     for item in ranges if isinstance(ranges, list) else ():
         if not isinstance(item, dict):
             continue
-        title = text(item.get("title"))
+        title = base_pay_label(text(item.get("title")))
         context = (title + " " + html_to_text(text(item.get("blurb")))).casefold()
-        if re.search(r"\b(?:on.target|ote|total compensation|bonus|equity)\b", title, re.I):
+        if re.search(r"\b(?:on.target|ote|total (?:cash )?compensation|bonus(?:es)?|equity|commissions?)\b", title, re.I):
             continue
         if (re.search(r"\b(?:on[- ]target earnings|ote|total (?:cash )?compensation)\b", context)
                 and not re.search(r"\bbase (?:salary|pay|wage|compensation)\b", context)):

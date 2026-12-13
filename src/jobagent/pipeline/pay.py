@@ -20,7 +20,7 @@ class Band:
 _FACTORS = {"annual": 1, "annually": 1, "year": 1, "yearly": 1, "annum": 1, "yr": 1,
             "month": 12, "monthly": 12, "week": 52, "weekly": 52, "fortnightly": 26,
             "biweekly": 26, "bi weekly": 26, "hour": 2080, "hourly": 2080, "hr": 2080}
-_CASH = re.compile(r"\b(?:ote|on[ -]target earnings|total (?:cash )?compensation|bonus|equity|commission|stipend|budget|revenue|grant|funding|valuation)\b", re.I)
+_CASH = re.compile(r"\b(?:ote|on[ -]target earnings|total (?:cash )?compensation|bonus(?:es)?|equity|commissions?|stipend|budget|revenue|grant|funding|valuation)\b", re.I)
 _PAY = re.compile(r"\b(?:salary|wages?|base (?:pay|compensation|range)|pay (?:range|rate)|hourly (?:pay|rate)|annual(?:ly)?|per year|per hour)\b", re.I)
 _FOREIGN = re.compile(r"(?:\b(?:CAD|AUD|NZD|SGD|HKD|MXN|EUR|GBP|INR|Canadian|Australian)\b|(?:CA|AU|NZ|HK|C|A)\$|[€£₹])", re.I)
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*[kK]?"
@@ -28,6 +28,18 @@ _MONEY = re.compile(rf"(?<![\w.])(?:US\s*\$|USD\s*\$?|\$)\s*(?P<low>{_NUMBER})"
                     rf"(?:\s*(?:[-–—]|\bto\b)\s*(?:US\s*\$|USD\s*\$?|\$)?\s*(?P<high>{_NUMBER}))?", re.I)
 _PERIOD = re.compile(r"\b(hourly|monthly|weekly|annually|annual|yearly|fortnightly)\b|"
                      r"(?:/|\bper\s+|\ban?\s+)\s*(hours?|hr|years?|yr|annum|months?|weeks?)\b", re.I)
+_NON_BASE = r"(?:equity|bonuses|bonus|commissions?|incentives?|stock(?: options?)?)"
+_EXCLUSIONS = re.compile(
+    rf"\s*\(?\b(?:excluding|exclusive of|not including)\s+{_NON_BASE}"
+    rf"(?:(?:,\s*(?:and\s+)?|\s+(?:and|or|&)\s+){_NON_BASE})*\)?", re.I,
+)
+
+
+def base_pay_label(label: str) -> str:
+    """Remove only explicit non-base exclusions, retaining geographical restrictions."""
+    if re.search(r"\bbase (?:salary|pay|wage|compensation|range)\b", label, re.I):
+        return _EXCLUSIONS.sub("", label)
+    return label
 
 
 def annual_band(low, high, currency, interval, region="", *, work_schedule="") -> Band | None:
@@ -87,7 +99,7 @@ def text_bands(description: str, work_schedule: str = "") -> tuple[Band, ...]:
     result = []
     previous = ""
     for line in description.splitlines():
-        line = " ".join(line.split())
+        line = base_pay_label(" ".join(line.split()))
         if not line:
             continue
         amounts = list(_MONEY.finditer(line))
@@ -104,7 +116,9 @@ def text_bands(description: str, work_schedule: str = "") -> tuple[Band, ...]:
             scoped = bool(region and market_membership(region))
             if i == 0 and (not prefix.strip() or scoped) and not _PAY.search(evidence):
                 evidence = previous[-120:] + " " + evidence
-            if _CASH.search(evidence) and not re.search(r"\bbase (?:pay|salary|range|compensation)\b", prefix, re.I):
+                if not scoped and market_membership(_region(previous)):
+                    region, scoped = _region(previous), True
+            if _CASH.search(evidence) or _FOREIGN.search(evidence):
                 continue
             low = _number(m["low"])
             high = _number(m["high"]) if m["high"] else None
@@ -140,6 +154,10 @@ def encode_bands(bands) -> str | None:
 def assess_salary(encoded: str | None, description: str, floor: float, markets: tuple[str, ...],
                   location: str = "") -> tuple[str, str]:
     bands = [Band(*row) for row in json.loads(encoded)] if encoded else list(text_bands(description))
+    if encoded and not bands:
+        # Older rows stored [] on a parse miss. A missing part-time schedule may
+        # also have suppressed an hourly band, so never infer its hours here.
+        bands = [b for b in text_bands(description) if not b.hourly]
     uncovered = False
     if markets and any(b.region for b in bands):
         location = worksite_options(location, description)

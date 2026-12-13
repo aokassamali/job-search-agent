@@ -229,3 +229,19 @@ All 498 tests passed and the source distribution and wheel built. An end-to-end 
 Reproduced a local stage stuck on two qualification timeouts and an assessment that omitted both résumé evidence and a gap. The repeated partial stage blocked every later source. Version 0.0.19 gives local completions a 300-second read timeout, explains validation errors on one correction attempt, and defers individual timeouts, context overflows and exhausted validation attempts until the next scheduled night. SQLite checkpoints keep those jobs out of later pages and retries for that night. Server connection failures keep the existing retry interval.
 
 All 503 tests passed. The wheel and source distribution built. A simulated morning update resumed partial checkpoints, reached both fallback sources, selected three other verified candidates and delivered once across a restart. Tests also covered retrying a deferred posting the following night, preserving model call counts after a process kill and disclosing incomplete scoring in empty digests. Real inference latency and Discord delivery require the updated WSL service.
+
+## Second live review, December 13, 2026
+
+Version 0.0.20 uses scoring revision 4. Informal qualification headings had left the mandatory sections empty on three public listings. The model then approved a partial list of duties. An absent profile tenure value also inherited the search ceiling. The new review checks common credentials and specialist durations across the full requirements before relying on the six model checks. It keeps degree paths separate, distinguishes operating responsibility from tool use, and ranks cited evidence by the method and task. Titles in operations research can route to DS even when the generic research scientist phrase matches MLE.
+
+A controlled comparison used three full public descriptions, synthetic facts and an optimistic model double that accepted all citations. Work alignment was fixed. The comparison isolates changes to fit and extraction. It does not estimate local model accuracy.
+
+| Description | Previous fit | Revised fit | Previous / revised calls |
+| --- | --- | --- | --- |
+| Platform data science with degree-dependent tenure | 8 | 6 | 4 / 2 |
+| Customer operations strategy with transferable experience | 8 | 8 | 4 / 4 |
+| Operations research with a graduate credential and specialist minimum | 8 | 3 | 4 / 1 |
+
+The platform listing had an annual USD band in Greenhouse metadata and on adjacent lines of the description. Both parsers mistook explicit exclusions of variable pay for mixed compensation. Both paths now recover the same base range. Eligibility also retries annual text from cached empty bands while preserving hourly schedule uncertainty. Existing source budgets, schedule, market thresholds, and delivery remain in place.
+
+All 542 tests passed. Regression coverage includes qualified controls, alternative degrees, preferred and equivalent credentials, overlapping roles, independent work, specialist tenure, stronger supporting evidence, and salary recovery. Keep reviewed examples private. Record work and fit separately from the application decision, rejection reason, system errors and preferences. An unattractive offer can still be a strong qualification match. Use the local read-only digest replay for an actual model comparison.

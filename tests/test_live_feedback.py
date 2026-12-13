@@ -681,3 +681,170 @@ def test_generic_traits_and_section_labels_alone_cannot_establish_competitive_fi
     profile = CandidateProfile({"sample": "Built a TAM forecast."}, (), 4)
     result, attempts = _score_job(OptimisticModel("da", "sample"), decision, profile, {"da": "Analysis."})
     assert result["fit"] < 8 and not result["evidence"] and len(attempts) == 1
+
+
+# Second live review. Keep the model optimistic and use synthetic job and candidate facts.
+class MultiCitationModel(OptimisticModel):
+    def complete(self, prompt, schema, **kwargs):
+        answer = json.loads(super().complete(prompt, schema, **kwargs))
+        for check in answer.get("checks", []):
+            check["supporting_ids"] = ["method", "tools"]
+        return json.dumps(answer)
+
+
+@pytest.fixture
+def score_posting(postings, sample_data):
+    from jobagent.db import StoredJob
+    from jobagent.pipeline.filters import evaluate_job
+    from jobagent.pipeline.triage import CandidateProfile, _score_job
+
+    policy = load_filter_policy(sample_data.parent / "config.yaml")
+
+    def score(text, *, track="ds", title="Data Scientist", degree="B.A. in Statistics", years=4,
+              method="Ran randomized experiments on subscription pricing.", origin="Employment",
+              tools="Analyzed transactions using SQL and Python."):
+        posting = replace(Job(**postings[0]), raw_text=text, title=title)
+        decision = evaluate_job(StoredJob(1, posting, NOW.isoformat(), False), policy, cutoff=NOW - timedelta(days=30))
+        assert decision.eligible and track in decision.tracks
+        profile = CandidateProfile(
+            {"first": "Built a market sizing forecast.", "method": method, "tools": tools, "education": degree},
+            (), years, {"first": "Employment", "method": origin, "tools": "Employment", "education": "Education"},
+        )
+        return _score_job(MultiCitationModel(track, "first"), decision, profile, {t: "Quantitative work." for t in decision.tracks})
+
+    return score
+
+
+DEGREE_ROUTES = (
+    "A BA/BS in math, statistics or computer science with ≥5+ years of relevant experience "
+    "or a PhD in a technical field with with ≥3+ years of relevant experience"
+)
+PLATFORM = (
+    "What you'll be doing:\nDesign and analyze pricing experiments.\n"
+    "Own product metrics from instrumentation to release.\nGuide code reviews and create well-maintained ETL jobs.\n"
+    "What we look for in you:\n" + DEGREE_ROUTES + "\nProfessional experience using SQL and Python.\n"
+    "Pay Transparency Notice: salary varies by region."
+)
+RESEARCH = (
+    "Responsibilities\nDesign algorithms to allocate scarce resources.\n"
+    "We’re excited about you because you have...\nPhD. or masters in mathematics or a related subject\n"
+    "3+ years of research or industry experience in complex optimization using mathematical programming or metaheuristics"
+)
+
+
+def test_bachelors_path_and_missing_operating_scope_despite_optimistic_reviewer(score_posting):
+    result, attempts = score_posting(PLATFORM)
+    assert result["work_alignment"] == 9 and result["fit"] == 6
+    assert result["years_required"] == 3  # Intake is open to either route.
+    assert "at least 5 years" in result["reason"]
+    assert all(x in result["reason"] for x in ("code reviews", "maintained pipelines", "metrics ownership"))
+    assert "randomized experiments" in result["reason"] and "market sizing" not in result["reason"]
+    assert DEGREE_ROUTES in attempts[1]["requirements"].values()
+    assert attempts[1]["displayed_evidence"]["resume_id"] == "method"
+    assert len(attempts) == 2
+
+
+@pytest.mark.parametrize(("degree", "years", "fit"), [
+    ("B.S. in Physics", 5, 8), ("PhD in Math", 3, 8), ("PhD student | BA in Physics", 3, 6),
+    ("BS in Engineering", 4, 7), ("B.A. in Mathematics", None, 7),
+])
+def test_experience_is_specific_to_a_completed_degree_route(score_posting, degree, years, fit):
+    result, _ = score_posting(
+        PLATFORM, degree=degree, years=years,
+        tools="Used SQL and Python. Owned product metrics. Led code reviews. Maintained ETL pipelines.",
+    )
+    assert result["fit"] == fit
+
+
+def test_research_mandatory_degree_and_years_are_both_checked_before_early_exit(score_posting):
+    result, attempts = score_posting(
+        RESEARCH, track="mle", title="Senior Operations Research Scientist",
+        method="Operations Associate Jan 2018 – Jan 2023. Used linear programming to allocate credit.",
+    )
+    assert (result["track"], result["work_alignment"], result["fit"]) == ("ds", 9, 3)
+    assert "master's degree" in result["reason"] and "3 years of optimization" in result["reason"]
+    assert all(q in RESEARCH for q in result["evidence"]) and len(result["evidence"]) == 2
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize(("method", "origin", "qualified"), [
+    ("Operations Associate Jan 2018 – Jan 2023. Solved one complex optimization problem.", "Employment", False),
+    ("Operations Research Scientist Jan 2018 – Jan 2023.", "Independent project", False),
+    ("Software Engineer Jan 2018 – Jan 2023. Implemented one optimization routine.", "Employment", False),
+    ("Operations Research Scientist Jan 2018 – Jan 2021.", "Employment", True),
+    ("3 years of experience in mathematical programming.", "Employment", True),
+])
+def test_methods_or_setting_alternatives_do_not_cancel_specialist_duration(score_posting, method, origin, qualified):
+    result, _ = score_posting(RESEARCH, degree="MSc in Mathematics", method=method, origin=origin)
+    assert (result["fit"] >= 8) is qualified
+    if not qualified:
+        assert "optimization" in result["reason"]
+
+
+def test_compensation_preference_is_independent_of_fit(score_posting):
+    body = (
+        "Responsibilities\nLead operational analysis and cross-functional strategy projects.\n"
+        "We're excited about you because…\nYou have 2–4 years of experience in operations or consulting.\n"
+        "Bachelor's degree\nCompensation\nAnnual base salary range:\n"
+    )
+    for pay in ("$73,000–$105,000", "$120,000–$148,000"):
+        result, _ = score_posting(body + pay, track="biz", title="Business Operations Analyst",
+                                  method="Led operations strategy projects for a consulting team.")
+        assert result["fit"] == 8
+
+
+@pytest.mark.parametrize(("requirement", "credential", "missing"), [
+    ("Master's in economics", "BA in Economics", True),
+    ("You hold a graduate degree in statistics", "Bachelor of Arts", True),
+    ("BS required, MS preferred", "B.A. in Economics", False),
+    ("MS required, PhD preferred", "BA in Economics, Boston, MA", True),
+    ("MS or PhD in mathematics", "Bachelor of science", True),
+    ("Ph.D. or master's degree", "Master of Science", False),
+    ("PhD required", "PhD candidate", True),
+    ("A master's degree\nor equivalent industry experience", "BA in Economics", False),
+    ("Preferred qualifications\nMaster's degree", "BA in Economics", False),
+    ("CPA preferred", "BA", False),
+    ("CPA required", "CPA candidate", True),
+    ("Active CPA required", "Worked with a CPA on audits", True),
+    ("CPA or CFA", "Chartered Financial Analyst", False),
+    ("PMP certification", "Business degree", True),
+    ("Professional engineering license required", "Expired PE license", True),
+    ("Active RN license", "Registered Nurse", False),
+    ("Must hold a medical license", "Bachelor of Science", True),
+    ("Experience with MS Office and master data management", "Bachelor of Arts", False),
+])
+def test_required_credential_vs_preferences_or_equivalency(score_posting, requirement, credential, missing):
+    result, _ = score_posting(
+        "Responsibilities\nDesign pricing experiments.\nMinimum qualifications\n" + requirement,
+        degree=credential,
+    )
+    assert result["fit"] == (3 if missing else 8)
+
+
+def test_specialist_floor_cannot_hide_behind_a_longer_generic_floor(score_posting):
+    result, _ = score_posting(
+        "Qualifications\n4 years of relevant experience.\n2 years of data science experience.\n"
+        "Design pricing experiments.", method="Product Analyst Jan 2020 – Jan 2024. Designed pricing experiments.",
+    )
+    assert result["fit"] < 8 and "2 years of data science" in result["reason"]
+    assert not _scope_gap("2 years of search engine optimization experience.", "Managed SEO.", "Employment")
+
+
+def test_irrelevant_bullets_cannot_establish_direct_method_match(score_posting):
+    result, _ = score_posting("Responsibilities\nDesign controlled experiments.", method="Managed project schedules.")
+    assert result["fit"] < 8 and "Direct match" not in result["reason"]
+    result, attempts = score_posting("Responsibilities\nDesign controlled experiments.")
+    assert result["fit"] >= 8 and "randomized experiments" in result["reason"]
+    assert attempts[1]["displayed_evidence"] == {"requirement": 1, "resume_id": "method"}
+
+
+def test_profile_total_is_independent_of_filters_and_legacy_bound(tmp_path):
+    from jobagent.pipeline.triage import load_profile
+
+    path = tmp_path / "profile.yaml"
+    profile = {"bullets": [{"id": "a", "text": "Designed cost forecasts."}]}
+    for update, expected in (({}, None), ({"experience_years_upper_bound": 5}, 5),
+                             ({"professional_experience_years": 4}, 4), ({"professional_experience_years": 7}, 7)):
+        profile.update(update)
+        path.write_text(json.dumps(profile))
+        assert load_profile(path).professional_experience_years == expected

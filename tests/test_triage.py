@@ -472,9 +472,9 @@ def test_explicit_experience_minimum_filters_before_model_calls(database, postin
 
 
 @pytest.mark.parametrize(("profile_years", "minimum", "fit"), [
-    (None, 5, 8), (6.5, 5, 8), (4, 5, 7), (3, 5, 6), (2, 5, 5), (1, 5, 4), (None, 4, 8),
+    (None, 5, 7), (6.5, 5, 8), (4, 5, 7), (3, 5, 6), (2, 5, 5), (1, 5, 4), (None, 4, 7),
 ])
-def test_search_ceiling_with_full_resume_evidence(
+def test_search_ceiling_never_supplies_missing_candidate_experience(
     database, postings, sample_data, monkeypatch, capsys, profile_years, minimum, fit,
 ):
     posting = Job(**postings[0])
@@ -499,8 +499,8 @@ def test_search_ceiling_with_full_resume_evidence(
     if fit < 8:
         assert required == json.loads(quotes)[0]
         assert f"at least {minimum} years" in reason
-        assert f"{min(profile_years or 5, 5):g} years" in reason
-        assert "required_years_above_ceiling" in json.loads(flags)
+        assert ("tenure unverified" if profile_years is None else f"lists {profile_years:g} year") in reason
+        assert any(f"at least {minimum} years" in gap for gap in json.loads(flags))
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -544,7 +544,7 @@ def test_legacy_custom_config_and_private_rubric_need_no_edits(database, posting
     prompt = requests[0]["messages"][-1]["content"]
     assert rubric.read_text() in prompt and "intermediate grades" in prompt
     with connect_db(database, read_only=True) as db:
-        assert db.execute("SELECT work_alignment, fit, years_required FROM job_scores").fetchall() == [(7, 8, 5)]
+        assert db.execute("SELECT work_alignment, fit, years_required FROM job_scores").fetchall() == [(7, 7, 5)]
 
 
 def test_recommendation_cites_substantive_work_instead_of_using_a_bullet_as_proof_of_tenure(
@@ -604,9 +604,9 @@ def test_fit_scale_uses_scope_and_coverage(database, postings, sample_data, monk
     ("Qualifications", "A PhD in behavioral economics, or a related field.", 3),
     ("Preferred qualifications", "A PhD in behavioral economics.", 8),
     ("Qualifications", "A PhD in behavioral economics or equivalent experience.", 8),
-    ("Qualifications", "A PhD or master's degree in behavioral economics.", 6),
+    ("Qualifications", "A PhD or master's degree in behavioral economics.", 3),
 ])
-def test_unambiguous_required_doctorate_caps_fit(
+def test_unambiguous_required_graduate_degree_caps_fit(
     database, postings, sample_data, monkeypatch, section, degree, expected_fit,
 ):
     posting = Job(**postings[0])
@@ -618,7 +618,7 @@ def test_unambiguous_required_doctorate_caps_fit(
         fit, reason = connection.execute("SELECT fit, reason FROM job_scores").fetchone()
     assert fit == expected_fit
     if fit == 3:
-        assert "doctorate" in reason
+        assert ("master's degree" if "master" in degree else "doctorate") in reason
         assert len(requests) == 1
 
 

@@ -109,6 +109,35 @@ def test_greenhouse_national_salary_and_unrelated_hourly_benefits(cfg):
     assert assess_salary(greenhouse._pay_ranges([small], ""), "", 80_000, (), "")[0] == "salary_below_floor"
 
 
+def test_explicit_exclusions_are_base_salary_in_metadata_text_and_legacy_cache(cfg):
+    title = "Annual base salary range (excluding equity and bonus):"
+    blurb = "Total compensation may also include stock and benefits."
+    description = f"{blurb}\n{title}\n$124,300—$155,600 USD"
+    band = {"title": title, "currency_type": "USD", "min_cents": 12_430_000,
+            "max_cents": 15_560_000, "blurb": blurb}
+    structured = greenhouse._pay_ranges([band], description)
+    assert structured
+    posting = RawPosting("Data Analyst", "https://example.org/role", description, ("Remote - US",))
+    parsed = normalize_posting(Board("Sample", "greenhouse", "sample"), posting)
+    assert parsed.salary_bands != "[]"
+    for encoded, text in [(structured, ""), (parsed.salary_bands, ""), ("[]", description), (None, description)]:
+        assert assess_salary(encoded, text, 80_000, load_filter_policy(cfg).markets, "Remote - US") == (
+            "eligible", "$124,300–$155,600 USD annual base",
+        )
+    assert assess_salary("[]", f"{title}\n$65,000–$77,000", 80_000, ())[0] == "salary_below_floor"
+    assert assess_salary("[]", "Base pay $53/hour", 80_000, ())[1].endswith("unverified")
+
+
+@pytest.mark.parametrize("label", [
+    "Total compensation (excluding equity and bonus)", "Annual base pay including bonus and equity",
+    "Annual base pay and commissions", "Annual base salary (including equity)",
+])
+def test_mixed_pay_cannot_masquerade_as_explicit_base(label):
+    band = {"title": label, "currency_type": "USD", "min_cents": 10_000_000, "max_cents": 14_000_000}
+    assert greenhouse._pay_ranges([band], "") is None
+    assert "unverified" in assess_salary("[]", label + ":\n$100,000–$140,000 USD", 80_000, ())[1]
+
+
 def test_ashby_resolves_the_worksite_from_each_office_address(cfg):
     def office(label, city, state):
         return {"location": label, "address": {"postalAddress": {
