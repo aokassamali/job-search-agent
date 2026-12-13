@@ -81,8 +81,14 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--date", type=date.fromisoformat, required=True)
     audit.add_argument("--config", type=Path, default=Path("config.yaml"))
     audit.add_argument("--profile", type=Path)
-    audit.add_argument("--details", action="store_true", help="Include stored descriptions and private trace outputs")
-    audit.add_argument("--replay", action="store_true", help="Run local triage and public availability checks without saving")
+    output = audit.add_mutually_exclusive_group()
+    output.add_argument("--details", action="store_true", help="Include stored descriptions and private trace outputs")
+    output.add_argument("--summary", action="store_true", help="Show scores, timing, token counts and failures without evidence text")
+    replay = audit.add_mutually_exclusive_group()
+    replay.add_argument("--replay", action="store_true", help="Run local triage and public availability checks without saving")
+    audit.add_argument("--job-id", type=_positive_int, help="Limit the audit to one internal job ID")
+    replay.add_argument("--compare-reasoning", action="store_true",
+                        help="Compare local reasoning off/on sequentially without checking links or saving")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -165,10 +171,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
             return 1
         if args.command == "audit-picks":
-            from jobagent.pipeline.audit import audit_picks
+            from jobagent.pipeline.audit import audit_picks, audit_summary
             report = audit_picks(db_path, args.config, args.date, args.profile or args.data_dir / "master_resume.yaml",
-                                 replay=args.replay, details=args.details)
-            print(json.dumps(report, indent=2, ensure_ascii=False))
+                                 replay=args.replay, details=args.details, job_id=args.job_id, compare=args.compare_reasoning)
+            print(json.dumps(audit_summary(report) if args.summary else report, indent=2, ensure_ascii=False))
             return int(any("replay_error" in item for item in report))
         upgrade_db_if_needed(db_path)
 

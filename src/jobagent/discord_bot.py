@@ -254,6 +254,8 @@ def _nonce(channel_id: int, marker: str) -> str:
 
 def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
     mode = f" · {pick.work_mode.title()}" if pick.work_mode else ""
+    work, separator, fit = pick.reason.partition(" Fit: ")
+    reasons = [_display(work, 160), "Fit: " + _display(fit, 240)] if separator else [_display(pick.reason, 300)]
     quotes = [f"“{_display(quote, 250)}”" for quote in pick.evidence[:2]]
     scores = (
         f"Work alignment {pick.work_alignment}/10 · Resume fit {pick.fit}/10"
@@ -270,7 +272,8 @@ def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
             f"{_display(pick.location or 'Location unavailable', 250)}{mode}",
             f"{_display(pick.ats.title(), 40)} · {pick.effort.title()} effort",
             "",
-            _display(pick.reason, 300),
+            *reasons,
+            *(["Double-check the résumé evidence for this role."] if pick.review_flag else []),
             *quotes,
             *(["Source: [Himalayas](https://himalayas.app)"] if pick.source == "himalayas" else []),
         ]),

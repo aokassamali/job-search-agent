@@ -36,7 +36,8 @@ else:
     output = {{"order": [22, 11]}}
     print(json.dumps(output if '--output-schema' in args else {{"subtype": "success", "structured_output": output}}))
 """)
-    result, order, _ = run_review(name + "_cli", ReviewInput((11, 22), "synthetic input"))
+    result, order, _, flagged = run_review(name + "_cli", ReviewInput((11, 22), "synthetic input"))
+    assert flagged == ()
     assert result == "ranked" and order == (22, 11)
     args, directory, stdin, schema = json.loads(record.read_text())
     assert stdin == "synthetic input" and not Path(directory).exists()
@@ -107,3 +108,11 @@ def test_status_checks_selected_sign_ins_without_inference_or_accessing_inventor
     output = capsys.readouterr().out
     assert "codex_cli → claude_cli → local" in output and "codex_cli: signed in" in output
     assert "private-login-error" not in output and not private.exists()
+
+
+@pytest.mark.parametrize("flags", [[True], [2], [1, 1], "1", None])
+def test_invalid_flags_discard_the_entire_review(monkeypatch, flags):
+    monkeypatch.setattr("jobagent.providers.shortlist.complete",
+                        lambda *args: {"order": [2, 1], "verify": flags})
+    status, order, _, verify = run_review("codex_cli", ReviewInput((1, 2), "fixture", (1,)))
+    assert (status, order, verify) == ("invalid response", (1, 2), ())

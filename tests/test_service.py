@@ -47,11 +47,18 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b'{"data":[{"id":"fixture"}]}')
     def do_POST(self):
         assert self.path == "/v1/chat/completions"
-        self.rfile.read(int(self.headers["Content-Length"]))
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         work = {"track":"other", "work_mode":None, "reason":"Fixture work assessment.", "work_alignment":2}
+        message = {"content":json.dumps(work)}
+        if args[args.index("--reasoning") + 1] == "on":
+            assert args[args.index("--reasoning-budget") + 1] == "256"
+            assert payload["chat_template_kwargs"]["enable_thinking"] and payload["reasoning_effort"] == "low"
+            message["reasoning_content"] = "private scratch text"
+        else:
+            assert payload["reasoning_effort"] == "none"
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps({"choices":[{"message":{"content":json.dumps(work)}}]}).encode())
+        self.wfile.write(json.dumps({"choices":[{"message":message}]}).encode())
 args = sys.argv
 print("Fixture model started", flush=True)
 pathlib.Path(args[args.index('-m') + 1]).write_text(str(os.getpid()))
@@ -69,6 +76,8 @@ def test_managed_server_starts_on_demand_reuses_existing_listener_and_closes_on_
         pid = int(model.read_text())
         with model_server(settings):
             assert int(model.read_text()) == pid
+        with pytest.raises(LocalModelError, match="left running"), model_server(settings, benchmark=False):
+            pytest.fail("comparison must not borrow an existing process")
         os.kill(pid, 0)
         raise ValueError("fixture scoring error")
     with pytest.raises(ProcessLookupError):
@@ -133,6 +142,53 @@ def test_manual_audit_replays_with_installed_wsl_paths_and_releases_model(
         os.kill(int(model.read_text()), 0)
     with lock.open("r") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_compare_reasoning_one_slot_two_modes_no_writes_or_link_checks(
+    database, postings, sample_data, fixture_llama, install_model_paths, monkeypatch, capfd, unsupported,
+):
+    model, binary, settings = fixture_llama
+    repo = install_model_paths(model, binary)
+    config = repo / "config.yaml"
+    data = json.loads((sample_data.parent / "config.yaml").read_text())
+    data["providers"]["triage"]["base_url"] = settings.base_url
+    config.write_text(json.dumps(data))
+    save_jobs(database, [replace(Job(**postings[0]), posted_at="2026-12-10")])
+    with connect_db(database) as conn:
+        conn.execute("INSERT INTO picks(job_id,pick_date,track,rank) VALUES (1,'2026-12-11','da',1)")
+    original = database.read_bytes()
+    monkeypatch.setattr(audit.availability, "probe", lambda *args: pytest.fail("unexpected public request"))
+    modes = []
+
+    def managed(settings, **kwargs):
+        assert settings.parallel_slots == 1
+        modes.append(kwargs["benchmark"])
+        if kwargs["benchmark"]:
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(model.read_text()), 0)
+            if unsupported:
+                raise LocalModelError("unsupported server")
+        return model_server(settings, **kwargs)
+
+    monkeypatch.setattr(audit, "model_server", managed)
+    args = ["--data-dir", str(database.parent), "audit-picks", "--date", "2026-12-11",
+            "--config", str(config), "--profile", str(sample_data / "master_resume.yaml"),
+            "--compare-reasoning", "--summary", "--job-id", "1"]
+    result = main(args)
+    captured = capfd.readouterr()
+    assert result == int(unsupported), captured.err
+    assert "private scratch" not in captured.out and "reason" not in json.loads(captured.out)[0]["saved"]
+    comparison = json.loads(captured.out)[0]["comparison"]
+    assert modes == [False, True]
+    assert not comparison["off"]["reasoning_observed"] and comparison["off"]["work_alignment"] == 2
+    if unsupported:
+        assert comparison["on"]["failed_stage"] == "server_start"
+    else:
+        assert comparison["on"]["reasoning_observed"] and comparison["on"]["work_alignment"] == 2
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(model.read_text()), 0)
+    assert database.read_bytes() == original and not (database.parent / "traces").exists()
 
 
 @pytest.mark.parametrize("override", ["JOBAGENT_MODEL_PATH", "JOBAGENT_LLAMA_SERVER"])

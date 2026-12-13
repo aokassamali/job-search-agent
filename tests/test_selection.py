@@ -468,3 +468,47 @@ def test_select_cli_saves_an_ordered_list_with_both_scores(database, sample_data
     assert main(args) == 0
     assert "Work alignment 7/10 · Resume fit 8/10" in capsys.readouterr().out
     assert database_counts(database)["picks"] == 1
+
+
+def test_advisory_fit_challenge_shares_only_counts_and_preserves_daily_budget(
+    database, sample_data, add_score, monkeypatch,
+):
+    from jobagent.discord_bot import _pick_embed
+
+    config = sample_data.parent / "config.yaml"
+    first, second = add_score("Data Analyst Alpha"), add_score("Data Analyst Beta")
+    private = "private_marker"
+    check = {"requirement": private, "type": "required", "support": "meets",
+             "ids": [private], "retrieved": [private]}
+    assessment = {"work_reason": private, "fit_reason": private, "checks": [check] * 4}
+    with connect_db(database) as conn:
+        conn.execute("UPDATE job_scores SET assessment=?, reason=? WHERE job_id=?",
+                     (json.dumps(assessment), "Work: " + "duty " * 80 + " Fit: Local proof.", first))
+    requests = []
+
+    def review(backend, prompt, schema):
+        requests.append(backend)
+        assert private not in prompt and "Local proof" not in prompt
+        assert schema["required"] == ["order", "verify"]
+        assert schema["properties"]["verify"]["items"]["enum"] == [first]
+        candidates = json.loads(prompt.split("Finalists in local order\n")[1])
+        assert candidates[0]["evidence_counts"] == {
+            "criteria": 4, "scope_confirmed": 4, "distinct_primary_facts": 1,
+            "most_uses_of_one_primary_fact": 4, "criteria_with_retrieval_agreement": 4,
+        }
+        assert "evidence_counts" not in candidates[1]
+        return {"order": [second, first], "verify": [first]}
+
+    _enable_review(monkeypatch, review)
+    result = select_daily(database, config, set(), now=NOW)
+    assert [(p.job_id, p.fit, p.review_flag) for p in result.picks] == [(second, 8, False), (first, 8, True)]
+    assert f"job {first}" in result.ranking
+    embed = _pick_embed(result.picks[1], "example")
+    assert "Fit: Local proof." in embed.description and "Double-check" in embed.description
+    reread = read_daily_picks(database, config, now=NOW)[0]
+    repeated = select_daily(database, config, set(), now=NOW)
+    assert reread.picks == repeated.picks == result.picks
+    assert reread.ranking == repeated.ranking == result.ranking
+    assert requests == ["codex_cli"]
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT verify_ids FROM shortlist_reviews").fetchall() == [(json.dumps([first]),)]

@@ -64,7 +64,7 @@ def _answer(stage, schema, match="supported"):
     return {"checks": [
         {
             "requirement": index, "resume_id": "example-exp-01",
-            "material_gap": None if match == "supported" else "The scope of experimentation is unclear.",
+            "material_gap": None if match == "supported" else "scope",
         }
         for index in criteria[:count]
     ]}
@@ -129,7 +129,7 @@ def test_newest_first_uses_saved_scores_and_carries_unreviewed_jobs_to_tomorrow(
     _mock_local_model(monkeypatch)
     reviewed = []
 
-    def grade(model, candidate, profile, rubrics):
+    def grade(model, candidate, profile, rubrics, progress=None):
         i = candidate.job.id
         reviewed.append(i)
         rating = {5: (7, 10), 7: (10, 5)}.get(i, (8, 6))
@@ -355,8 +355,8 @@ def test_gap_retry_names_the_validation_problem_and_preserves_strict_scoring(
             check["resume_id"] = None
             if len(calls) == 3:
                 prompt = calls[-1]["messages"][-1]["content"]
-                assert "Describe the material gap for a requirement without resume evidence." in prompt
-                check["material_gap"] = "No evidence of forecasting."
+                assert "Choose a material gap category for a requirement without resume evidence." in prompt
+                check["material_gap"] = "method"
         return output
 
     requests = _mock_local_model(monkeypatch, answer)
@@ -413,7 +413,8 @@ def test_important_gap_caps_fit_even_with_a_supported_requirement(database, post
         if stage == "qualifications":
             assert len(output["checks"]) == 2
             output["checks"][1].update(
-                resume_id=None, material_gap="The candidate spent twenty years leading large-scale systems.",
+                resume_id=None, material_gap="The candidate spent twenty years leading large-scale systems."
+                if len(calls) == 2 else "scope",
             )
         return output
 

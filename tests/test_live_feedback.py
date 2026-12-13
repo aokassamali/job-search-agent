@@ -529,7 +529,7 @@ def test_newest_first_scores_beyond_failed_verifications(database, postings, sam
         )
     calls = []
 
-    def grade(model, decision, profile, rubrics):
+    def grade(model, decision, profile, rubrics, progress=None):
         calls.append(decision.job.id)
         return dict(
             track="da",

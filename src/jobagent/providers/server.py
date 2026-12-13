@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from jobagent.pipeline.triage import TriageSettings
-from jobagent.providers.local import LocalModelError
+from jobagent.providers.local import LocalModelError, THINKING_TOKENS
 
 
 def _installed_model_paths(project_dir: Path) -> dict[str, str]:
@@ -36,7 +36,7 @@ def _installed_model_paths(project_dir: Path) -> dict[str, str]:
 
 
 @contextmanager
-def model_server(settings: TriageSettings, *, project_dir: Path | None = None):
+def model_server(settings: TriageSettings, *, project_dir: Path | None = None, benchmark: bool | None = None):
     model = os.environ.get("JOBAGENT_MODEL_PATH", "").strip()
     binary = os.environ.get("JOBAGENT_LLAMA_SERVER")
     if project_dir is not None and not (model and binary):
@@ -44,6 +44,8 @@ def model_server(settings: TriageSettings, *, project_dir: Path | None = None):
         model = model or installed.get("JOBAGENT_MODEL_PATH", "")
         binary = binary or installed.get("JOBAGENT_LLAMA_SERVER")
     if not model:
+        if benchmark is not None:
+            raise LocalModelError("The comparison needs the installed WSL GGUF or JOBAGENT_MODEL_PATH.")
         try:
             yield
         except LocalModelError as error:
@@ -64,6 +66,8 @@ def model_server(settings: TriageSettings, *, project_dir: Path | None = None):
         except httpx.ConnectError:
             response = None
         if response is not None:
+            if benchmark is not None:
+                raise LocalModelError("Comparison needs an idle llama-server port. The existing server was left running.")
             # An existing listener owns this port, including while it loads a model.
             # Let normal model discovery report the result, and leave that process alone.
             yield
@@ -77,8 +81,10 @@ def model_server(settings: TriageSettings, *, project_dir: Path | None = None):
             binary or "llama-server",
             "-m", str(path), "--host", endpoint.hostname, "--port", str(endpoint.port or 80),
             "-ngl", "99", "-np", str(settings.parallel_slots), "-c", str(8192 * settings.parallel_slots),
-            "--reasoning", "off",
+            "--reasoning", "on" if benchmark else "off",
         ]
+        if benchmark:
+            command.extend(["--reasoning-format", "deepseek", "--reasoning-budget", str(THINKING_TOKENS)])
         # Keep CLI stdout available for the JSON report even if the server logs there.
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=2)
         try:

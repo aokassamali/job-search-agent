@@ -30,7 +30,7 @@ _SCORED_JOBS = """
         WHERE work_alignment IS NOT NULL AND score_revision = :revision
     )
     SELECT jobs.*, score.track, score.fit, score.work_alignment,
-           score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at,
+           score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at, score.assessment,
            av.status AS availability_status, av.retry_after,
            EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
     FROM jobs
@@ -39,6 +39,12 @@ _SCORED_JOBS = """
 """
 _SAVED_PICKS = """
     SELECT jobs.*, picks.track, score.track AS latest_track, picks.rank, picks.discord_message_id,
+           picks.job_id IN (SELECT value FROM json_each((
+               SELECT verify_ids FROM shortlist_reviews r
+               WHERE r.pick_date=picks.pick_date AND r.score_revision=picks.score_revision
+                 AND r.outcome='ranked' AND picks.job_id IN (SELECT value FROM json_each(r.ranked_ids))
+               ORDER BY r.id DESC LIMIT 1
+           ))) AS review_flag,
            score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at,
            av.status AS availability_status, av.retry_after,
            EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
@@ -80,6 +86,7 @@ class Pick:
     source: str = ""
     pay_label: str | None = None
     market_label: str | None = None
+    review_flag: bool = False
 
 
 @dataclass(frozen=True)
@@ -279,16 +286,17 @@ def select_daily(
             review_id, outcome, order = reserve_review(connection, backend, reviewer.daily_limit, request, pick_date, call_day)
             if outcome == "pending":
                 connection.commit()  # Let feedback, fetch, and triage write during inference.
-                outcome, order, latency = run_review(backend, request)
+                outcome, order, latency, flagged = run_review(backend, request)
                 verify()
                 connection.execute("BEGIN IMMEDIATE")
                 available, rows, shortfall, release = finalists()
                 if review_input(rows, policy, target_names, backend) != request:
                     outcome = "finalists changed during review"
+                    flagged = ()
                 connection.execute("""
-                    UPDATE shortlist_reviews SET outcome=?, ranked_ids=?, latency_ms=? WHERE id=?
-                """, (outcome, json.dumps(order) if outcome == "ranked" else None, latency, review_id))
-                trace_review(db_path, backend, request, outcome, order, latency)
+                    UPDATE shortlist_reviews SET outcome=?, ranked_ids=?, latency_ms=?, verify_ids=? WHERE id=?
+                """, (outcome, json.dumps(order) if outcome == "ranked" else None, latency, json.dumps(flagged), review_id))
+                trace_review(db_path, backend, request, outcome, order, latency, flagged)
             if outcome == "ranked":
                 rows.sort(key=lambda row: order.index(row["id"]))
                 break
@@ -376,4 +384,5 @@ def _as_pick(row: sqlite3.Row, policy: FilterPolicy, rules: SelectionRules) -> P
     return Pick(
         row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], mode,
         row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
+        bool(row["review_flag"]),
     )

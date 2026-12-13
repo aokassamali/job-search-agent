@@ -11,8 +11,8 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 
 
-SCHEMA_VERSION = 13
-SCORE_REVISION = 4
+SCHEMA_VERSION = 14
+SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
 
@@ -29,6 +29,7 @@ _SCORES_SCHEMA = """
         reason TEXT NOT NULL,
         evidence TEXT NOT NULL CHECK (json_valid(evidence) AND json_type(evidence) = 'array'),
         flags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(flags) AND json_type(flags) = 'array'),
+        assessment TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(assessment)),
         scored_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
         PRIMARY KEY (job_id, model, score_revision)
     ) STRICT
@@ -96,6 +97,7 @@ _REVIEW_SCHEMA = """
         id INTEGER PRIMARY KEY, pick_date TEXT NOT NULL, score_revision INTEGER NOT NULL,
         provider TEXT NOT NULL, prompt_hash TEXT NOT NULL, candidate_ids TEXT NOT NULL,
         call_day TEXT, outcome TEXT NOT NULL, ranked_ids TEXT, latency_ms INTEGER,
+        verify_ids TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(verify_ids)),
         UNIQUE(pick_date, score_revision, provider, prompt_hash)
     ) STRICT
 """
@@ -189,6 +191,8 @@ def initialize_db(path: Path) -> None:
         if version == SCHEMA_VERSION:
             return
         connection.execute(_REVIEW_SCHEMA)
+        if not any(r[1] == "verify_ids" for r in connection.execute("PRAGMA table_info(shortlist_reviews)")):
+            connection.execute("ALTER TABLE shortlist_reviews ADD COLUMN verify_ids TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(verify_ids))")
         connection.execute("CREATE INDEX IF NOT EXISTS shortlist_call_day ON shortlist_reviews(call_day)")
         connection.execute("""CREATE TABLE IF NOT EXISTS job_availability (
             job_id INTEGER PRIMARY KEY REFERENCES jobs(id), url TEXT NOT NULL,
@@ -198,7 +202,15 @@ def initialize_db(path: Path) -> None:
         connection.execute("""CREATE TABLE IF NOT EXISTS source_import_state (
             source TEXT NOT NULL, external_id TEXT NOT NULL, observed TEXT NOT NULL, digest TEXT NOT NULL,
             PRIMARY KEY(source, external_id))""")
-        if version in (11, 12):
+        connection.execute("""CREATE TABLE IF NOT EXISTS triage_checkpoints (
+            job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            phase TEXT NOT NULL CHECK (phase IN ('work','fit')),
+            fingerprint TEXT NOT NULL, result TEXT NOT NULL CHECK(json_valid(result)),
+            PRIMARY KEY (job_id, phase)
+        ) STRICT""")
+        if 5 <= version <= 13 and not any(r[1] == "assessment" for r in connection.execute("PRAGMA table_info(job_scores)")):
+            connection.execute("ALTER TABLE job_scores ADD COLUMN assessment TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(assessment))")
+        if version in (11, 12, 13):
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         if version == 0:
@@ -439,10 +451,10 @@ def save_job_score(
         cursor = connection.execute(
             f"""
             INSERT INTO job_scores (
-                job_id, model, track, fit, work_alignment, years_required, work_mode, reason, evidence, flags, score_revision
+                job_id, model, track, fit, work_alignment, years_required, work_mode, reason, evidence, flags, score_revision, assessment
             )
             SELECT :job_id, :model, :track, :fit, :work_alignment, :years_required, :work_mode,
-                   :reason, :evidence, :flags, :revision
+                   :reason, :evidence, :flags, :revision, :assessment
             WHERE (:body IS NULL OR EXISTS (SELECT 1 FROM jobs WHERE id=:job_id AND raw_text=:body AND title=:title))
               AND (:allow_insert OR (
                 NOT EXISTS (SELECT 1 FROM picks WHERE job_id = :job_id AND {PICK_BLOCKS_RESELECTION})
@@ -457,19 +469,24 @@ def save_job_score(
                 reason = excluded.reason,
                 evidence = excluded.evidence,
                 flags = excluded.flags,
+                assessment = excluded.assessment,
                 scored_at = excluded.scored_at
             WHERE :rescore
             """,
             {
                 **score, "job_id": job_id, "model": model, "work_alignment": score.get("work_alignment"),
                 "evidence": json.dumps(score["evidence"]), "flags": json.dumps(score["flags"]),
+                "assessment": json.dumps(score.get("assessment", {})),
                 "revision": SCORE_REVISION, "rescore": refresh_unshown, "pick_date": pick_date,
                 "allow_insert": pick_date is None and not refresh_unshown,
                 "body": expected_posting.raw_text if expected_posting else None,
                 "title": expected_posting.title if expected_posting else None,
             },
         )
-        return cursor.rowcount == 1
+        if cursor.rowcount == 1:
+            connection.execute("DELETE FROM triage_checkpoints WHERE job_id=?", (job_id,))
+            return True
+        return False
 
 
 def superseded_pick_deliveries(path: Path, pick_date: str) -> list[tuple[int, str, str | None]]:

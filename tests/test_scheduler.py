@@ -287,7 +287,7 @@ def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
         save_jobs(db, records)
         return [FetchResult(b, 1) for b in boards]
 
-    def score(model, candidate, profile, rubrics):
+    def score(model, candidate, profile, rubrics, progress=None):
         return {"track": "da", "fit": 9, "work_alignment": 8, "work_mode": "remote", "years_required": None,
                 "reason": "Product metrics", "evidence": ["Analyze metrics"], "flags": []}, [{"invalid_response": False}]
 

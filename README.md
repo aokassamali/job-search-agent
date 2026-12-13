@@ -96,13 +96,22 @@ uv run --locked jobagent status
 
 Use `--profile PATH` to choose a different profile or `--limit N` to cap one run. Normal triage stops when the daily slots are filled. Use `triage --all` to evaluate the whole unscored queue, or `triage --rescore` to refresh eligible, unshown roles after changing your resume. Triage scores work alignment from the duties and your goals on a 1–10 scale. A 6 represents an acceptable bridge, a 7 involves recurring quantitative decisions, and 8–10 reflect increasing ownership of your preferred work.
 
+The same local model handles two separate questions in fresh requests.
+
+- **Work alignment** uses the full posting, your goals and the track rubrics. It never sees résumé facts. The explanation quotes a duty from the posting.
+- **Résumé fit** starts with requirements extracted from the posting. A small local BM25 index suggests up to three résumé IDs for each criterion, including related terms such as A/B testing and experimentation. Every résumé entry stays available. A search match awards zero points by itself. The qualification, evidence and scope checks see neither your goals nor your work score. The explanation quotes a résumé passage or identifies a gap. The agent keeps the job requirement separate from your claim.
+
+Each qualification check records a gap category or `null`. Possible gaps include a credential, tenure, a method, a tool, scope, ownership or another requirement. The local model can cite supporting evidence alongside an incomplete match. A separate check evaluates the scope of proposed strong matches.
+
+SQLite saves each successful assessment. When one fails, the next eligible attempt can reuse the completed half if its inputs still match. Changes to the posting text, title, location, model ID or scoring revision invalidate both halves. Goal and rubric changes invalidate work checkpoints. Résumé and tenure changes invalidate fit checkpoints. Only complete scores enter selection. The scheduler still defers an individual timeout, output limit, context overflow or exhausted validation retry for the night.
+
 Resume fit uses a separate 1–10 scale. A 6 is a stretch with a material gap. A 7 can reflect a one-year experience shortfall or one partially supported requirement alongside demonstrated work that exceeds another requirement. An 8 means the evidence supports each assessed core requirement at the scope of the role. A 9 or 10 requires evidence above that scope on one or at least two requirements, respectively. A missing mandatory degree or recognized professional credential caps fit at 3. Preferred credentials and paths allowing equivalent experience are assessed separately. Checks cover common spellings and credential families. A documented degree level alone does not establish field equivalence, and license status is not verified against external registries. The CLI shows a short explanation and posting evidence. The reviewer receives up to six substantive criteria drawn across mandatory qualifications and duties. It checks remaining material statements before awarding a competitive score. Verified duties, résumé evidence and its provenance support the explanation in Discord. Detailed checks and retry errors go to `data/traces/`. The qualification trace records the displayed evidence ID where applicable. Treat traces and audit output as private.
 
-The agent upgrades existing databases automatically. After a scoring change, run `jobagent triage` and then `jobagent select`. Triage revisits eligible jobs scored under the old rules, including today's saved picks that have no feedback. Selection fills today's ranks from fresh ten-point scores. The database keeps earlier five-point scores as history alongside past picks, feedback, and Discord message links.
+The service upgrades existing databases automatically and uses the new scorer on the next scheduled search. For a manual refresh, run `jobagent triage` with the local server available and then `jobagent select`. Triage revisits eligible jobs scored under the old rules, including today's saved picks that have no feedback. Selection fills today's ranks from fresh ten-point scores. The database keeps earlier five-point scores as history alongside past picks, feedback, and Discord message links.
 
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 
-Stop `llama-server` with Ctrl+C when triage finishes to release the model's memory. Discord reads the saved picks and feedback from SQLite.
+If you started `llama-server` manually, stop it with Ctrl+C after triage. The agent shuts down a server it starts itself. Discord reads the saved picks and feedback from SQLite.
 
 ## Save the daily shortlist
 
@@ -124,11 +133,23 @@ uv run --locked --env-file .env jobagent audit-picks --date 2026-12-11 --replay
 
 In a checkout installed with `ops/install-wsl.py --model`, replay uses the saved GGUF and llama-server paths. It waits for ongoing triage, reuses a running server, and shuts down a server it starts. To override either path, set `JOBAGENT_MODEL_PATH` or `JOBAGENT_LLAMA_SERVER` in your shell or local `.env`. Omit `--replay` to read the saved digest without loading a model.
 
+### Compare reasoning on the same local model
+
+Use a saved pick date and an internal job ID from the Discord footer. Omit `--job-id` to compare the whole digest.
+
+```sh
+uv run --locked --env-file .env jobagent audit-picks --date 2026-12-11 --job-id 1 --compare-reasoning --summary
+```
+
+The comparison waits for triage to finish and needs an idle port. It runs the same GGUF twice in sequence, with one 8,192-token slot. The second pass requests up to 256 extra tokens for reasoning. The managed server must support `--reasoning-budget`. Neither pass queries job sources, checks links, posts to Discord, calls a subscription reviewer, or writes to the database. Nightly reasoning stays off.
+
+The summary shows both scores, total inference time, per-call token counts when available, and the failed stage when applicable. A blank fit means the assessment did not complete. A mode warning means the response did not confirm the requested setting. Compare evidence locally before enabling any change. `--details` includes private text and traces. The agent discards model reasoning text. Use `--summary` in place of `--details` to omit job and résumé text.
+
 When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
 ### Rank the finalists with a subscription CLI
 
-With two or three new finalists, the default reviewer is Codex. It orders just those jobs. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent keeps free-form posting text, résumé evidence and credentials out of the Codex prompt. Zero or one new finalist needs no review.
+With two or three new finalists, the default reviewer is Codex. It orders just those jobs and can flag thin qualification evidence in the same call. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent also sends counts of criteria, scope confirmations, distinct primary facts, repeated use of one fact and overlap with local retrieval suggestions. It keeps free-form posting text, résumé text, résumé IDs, explanations and credentials out of the Codex prompt. A flag adds a note in the ranking report and on the relevant Discord card. It cannot change a score, disqualify a candidate or add a new one. Zero or one new finalist needs no review.
 
 Install the current Codex CLI in the Ubuntu distribution running the service. Sign in there with your ChatGPT account. Check the agent's access at any time, including on a day with no picks. This check runs the CLIs' sign-in status commands and consumes no model allowance. [Codex CLI setup](https://developers.openai.com/codex/cli/) · [Codex authentication](https://learn.chatgpt.com/docs/auth)
 
@@ -146,7 +167,7 @@ The service looks for each CLI on its PATH, in `~/.local/bin` and in `~/bin`. If
 | Claude first, then local | Set `JOBAGENT_SHORTLIST_PROVIDER=claude_cli` and `JOBAGENT_SHORTLIST_FALLBACK=local` |
 | Local ranking throughout | Set `JOBAGENT_SHORTLIST_PROVIDER=local` |
 
-To enable Claude, install Claude Code in WSL and run `claude auth login` with your Claude plan. Its restricted worker receives each finalist's full public title and job description along with the same local signals. Both providers return only a list of IDs. The agent checks for the exact input IDs before using the order. Existing ranks and Discord receipts persist across retries. The scheduled service loads `.env` automatically. For manual selection with these overrides, use `uv run --locked --env-file .env jobagent select`. [Claude CLI](https://code.claude.com/docs/en/cli-reference) · [Claude plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+To enable Claude, install Claude Code in WSL and run `claude auth login` with your Claude plan. Its restricted worker receives each finalist's full public title and job description along with the same local signals. Both providers return an ordered list of IDs and, when evidence counts are present, a subset to double-check. The agent validates both lists before using the response. Existing ranks and Discord receipts persist across retries. The scheduled service loads `.env` automatically. For manual selection with these overrides, use `uv run --locked --env-file .env jobagent select`. [Claude CLI](https://code.claude.com/docs/en/cli-reference) · [Claude plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
 
 `providers.shortlist.daily_call_limit` defaults to two CLI attempts per local calendar day, shared across providers, manual selection and the scheduler in the same inventory. Its maximum is 40. A typical reviewed night uses one Codex attempt. A rate limit, timeout, missing CLI, ineligible sign-in or invalid reply uses the configured fallback. Local ranking reuses Qwen's saved scores and the recency tie-breaks. The agent records the outcome in `select`, the scheduled health report and SQLite. Subscription usage is subject to your account's allowance and any overage settings you have enabled. The agent does not enable billing or use API-key sign-ins. [ChatGPT usage](https://learn.chatgpt.com/docs/pricing) · [Claude usage](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan)
 

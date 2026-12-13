@@ -81,7 +81,7 @@ def agent(database, sample_data, monkeypatch):
     events = []
     monkeypatch.setattr("jobagent.scheduler.model_server", lambda _: nullcontext())
     monkeypatch.setattr("jobagent.pipeline.triage.LocalModel.connect", lambda *a: SimpleNamespace(model="fixture"))
-    def assess(model, item, profile, rubrics):
+    def assess(model, item, profile, rubrics, progress=None):
         assert profile.facts
         company = item.job.posting.company
         events.append("score " + company)
@@ -237,7 +237,7 @@ def test_stalled_qualifications_do_not_block_discovery_or_repeat_in_later_pages(
 
     grade = triage._score_job
 
-    def grade_fixture(model, item, profile, rubrics):
+    def grade_fixture(model, item, profile, rubrics, progress=None):
         name = item.job.posting.company
         if name in {"slow-a", "slow-b", "missing-evidence"}:
             events.append("score " + name)
@@ -267,7 +267,7 @@ def test_stalled_qualifications_do_not_block_discovery_or_repeat_in_later_pages(
     assert all(events.count("score " + name) == 1 for name in ("slow-a", "slow-b", "missing-evidence"))
     assert "freehire search" in events and "headcount jobs" in events
     assert len(calls) == 4 and all(timeout == 300 for _, timeout in calls)
-    assert any("Describe the material gap" in prompt for prompt, _ in calls)
+    assert any("Choose a material gap category" in prompt for prompt, _ in calls)
     stages = read_stages(pipe.db, DAY)
     assert "3 scores deferred" in stages["health"].counts["summary"]
     assert stages["local"].counts["pending"] == 0

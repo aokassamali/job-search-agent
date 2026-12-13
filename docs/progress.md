@@ -245,3 +245,31 @@ A controlled comparison used three full public descriptions, synthetic facts and
 The platform listing had an annual USD band in Greenhouse metadata and on adjacent lines of the description. Both parsers mistook explicit exclusions of variable pay for mixed compensation. Both paths now recover the same base range. Eligibility also retries annual text from cached empty bands while preserving hourly schedule uncertainty. Existing source budgets, schedule, market thresholds, and delivery remain in place.
 
 All 542 tests passed. Regression coverage includes qualified controls, alternative degrees, preferred and equivalent credentials, overlapping roles, independent work, specialist tenure, stronger supporting evidence, and salary recovery. Keep reviewed examples private. Record work and fit separately from the application decision, rejection reason, system errors and preferences. An unattractive offer can still be a strong qualification match. Use the local read-only digest replay for an actual model comparison.
+
+## Separate work and fit checks, December 13, 2026
+
+Version 0.0.21 advances SQLite to schema 14 and scoring revision 5. The previous scorer already used separate prompts. It lost both results when either assessment failed, and it allowed a free-form scope explanation to add a claim to the displayed résumé passage.
+
+Work and fit now have independent inputs and SQLite checkpoints. The work evaluator quotes a duty. The fit evaluator sees a fixed set of posting criteria, per-criterion BM25 suggestions and the full résumé. Retrieval changes presentation order only. The local scorer retains citations, scope verdicts and structured gaps. Finalists still need complete reviews and the existing eligibility and availability checks. The subscription reviewer can flag concentrated evidence from aggregate counts within its existing ranking call. The flag is advisory.
+
+A read-only comparison runs the same local model with reasoning off and on in succession. It records latency, completion status and token counts where available. The summary omits candidate facts and job text. The detailed audit retains local assessment outputs and excludes hidden reasoning. An interrupted comparison keeps a completed baseline if the second server cannot start.
+
+In a first trial with a synthetic profile, reasoning on put a positive confirmation about the required tools into the material-gap field. The old parser treated any text there as a shortfall. The revised schema accepts a limited set of categories or null. The regression test sends a positive sentence in that field and confirms that validation requests a correction before awarding fit.
+
+### Local replay checks
+
+Compared version 0.0.20 with the new scorer using three public postings and a nine-fact synthetic résumé. The same Qwen3.5 4B Q6_K ran on CPU through llama.cpp build 13132, with one 8,192-token slot. The synthetic profile had a quantitative bachelor's degree and four years of general professional experience. The table reports work alignment and résumé fit on ten-point scales. These examples test behavior and provide no estimate of overall accuracy.
+
+| Posting type | Previous work / fit | Revised work / fit with reasoning off |
+| --- | --- | --- |
+| Platform data science | 8 / 6 | 8 / 6 |
+| Customer experience operations | 6 / 6 | 6 / 6 |
+| Operations research | 9 / 3 | 8 / 3 |
+
+The operations profile documented relevant work without a duration in that discipline. Its score reflects that synthetic input. The research role still had a missing graduate degree and specialist tenure. These checks did not change which jobs qualified.
+
+In the platform replay, reasoning initially changed fit from 6 to 4. After restricting the gap field, both modes returned 8 for work and 6 for fit, identified the tenure gap and surfaced the pricing experiment. Both completed normally. The direct run generated 279 tokens over two calls in 133 seconds. With reasoning, the model generated 850 tokens over two calls in 266 seconds. These are CPU inference times on the test machine. The scheduled default remains reasoning off. There is no evidence from this small check that a larger model is needed.
+
+The new tests cover checkpoint reuse and invalidation, independent prompts, exact source text for citations, partial replay, recovery from output limits, advisory flags and migration from schema 13. All 568 tests passed in the development checkout and a clean export with locked dependencies. Package builds and Ruff's F checks passed. The synthetic database hash matched before and after replay.
+
+The next check is a read-only replay against the owner's private profile in WSL. The earlier personal replay failed without a visible error in the filtered output. Its cause is unresolved. Hold off on learning a ranking function until there are independently labeled examples of both good and poor matches. Preserve pay and personal preference feedback separately from qualification labels.

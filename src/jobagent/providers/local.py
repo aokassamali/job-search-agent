@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import ipaddress
+import re
 from urllib.parse import urlsplit
 
 import httpx
 
 
 COMPLETION_READ_SECONDS = 300
+THINKING_TOKENS = 256
 
 
 class LocalModelError(RuntimeError):
@@ -20,6 +22,10 @@ class CompletionTimeout(LocalModelError):
 
 class ContextLimit(LocalModelError):
     """The complete input cannot fit in the configured context."""
+
+
+class OutputLimit(LocalModelError):
+    """The server stopped generation at the completion token ceiling."""
 
 
 def local_base_url(value: str) -> str:
@@ -45,6 +51,7 @@ class LocalModel:
     client: httpx.Client
     base_url: str
     model: str
+    reasoning: bool = False
 
     @classmethod
     def connect(cls, client: httpx.Client, base_url: str, model: str | None) -> LocalModel:
@@ -61,7 +68,7 @@ class LocalModel:
             raise LocalModelError(f"The local server did not list model {model!r}.")
         return cls(client, url, model if model is not None else identifiers[0])
 
-    def complete(self, prompt: str, schema: dict, *, max_tokens: int = 384) -> str:
+    def complete(self, prompt: str, schema: dict, *, max_tokens: int = 384, metrics: dict | None = None) -> str:
         payload = {
             "model": self.model,
             "messages": [
@@ -73,26 +80,49 @@ class LocalModel:
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0,
-            "max_tokens": max_tokens,
-            "reasoning_effort": "none",
+            "max_tokens": max_tokens + (THINKING_TOKENS if self.reasoning else 0),
+            "reasoning_effort": "low" if self.reasoning else "none",
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": "job_triage", "strict": True, "schema": schema},
             },
         }
+        if self.reasoning:
+            payload["chat_template_kwargs"] = {"enable_thinking": True}
+        if metrics is not None:
+            metrics.update(reasoning_requested=self.reasoning, max_tokens=payload["max_tokens"])
         timeout = httpx.Timeout(self.client.timeout)
         timeout.read = COMPLETION_READ_SECONDS
         data = _request(self.client, "POST", f"{self.base_url}/chat/completions", json=payload, timeout=timeout)
         try:
-            message = data["choices"][0]["message"]
+            choice = data["choices"][0]
+            message = choice["message"]
         except (KeyError, IndexError, TypeError) as error:
             raise LocalModelError("The local server returned an invalid completion.") from error
         if not isinstance(message, dict):
             raise LocalModelError("The local server returned an invalid completion.")
         content = message.get("content")
+        finish = choice.get("finish_reason")
+        usage = data.get("usage")
+        # Capture counts, never the model's private reasoning text.
+        thinking = bool(message.get("reasoning_content") or message.get("reasoning"))
+        if isinstance(content, str) and re.search(r"</?think>", content, re.I):
+            thinking = True
+            content = re.split(r"</think>", content, flags=re.I)[-1]
+            if re.search(r"<think>", content, re.I):
+                content = ""
+        if metrics is not None:
+            metrics.update(reasoning_observed=thinking,
+                           finish_reason=finish if finish in ("length", "stop", "content_filter") else None)
+            if isinstance(usage, dict):
+                for key in ("prompt_tokens", "completion_tokens"):
+                    if type(usage.get(key)) is int:
+                        metrics[key] = usage[key]
+        if finish == "length":
+            tip = " Restart llama-server with --reasoning off and retry triage." if thinking and not self.reasoning else ""
+            raise OutputLimit(f"Generation hit the {payload['max_tokens']}-token output limit.{tip}")
         if not isinstance(content, str) or not content.strip():
-            reasoning = message.get("reasoning_content")
-            if isinstance(reasoning, str) and reasoning.strip():
+            if thinking:
                 raise LocalModelError(
                     "The local model returned reasoning without a JSON answer. "
                     "Restart llama-server with --reasoning off and retry triage."

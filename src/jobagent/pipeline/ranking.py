@@ -10,6 +10,7 @@ from time import monotonic
 from jobagent.db import SCORE_REVISION
 from jobagent.pipeline.descriptions import qualification_inputs, role_description
 from jobagent.pipeline.filters import FilterPolicy, application_effort
+from jobagent.pipeline.matching import evidence_counts
 from jobagent.pipeline.titles import words
 from jobagent.providers import shortlist
 
@@ -18,6 +19,7 @@ from jobagent.providers import shortlist
 class ReviewInput:
     ids: tuple[int, ...]
     prompt: str
+    checkable: tuple[int, ...] = ()
 
     @property
     def digest(self) -> str:
@@ -26,6 +28,7 @@ class ReviewInput:
 
 def review_input(rows: list[sqlite3.Row], policy: FilterPolicy, targets: set[str], backend: str) -> ReviewInput:
     candidates = []
+    checkable = []
     # The Codex CLI has no universal no-tools switch. Only trusted vocabulary,
     # numbers and enums can cross that boundary, never free text from a posting.
     methods = {"sql", "python", "statistics", "experimentation", "forecasting", "optimization",
@@ -45,11 +48,16 @@ def review_input(rows: list[sqlite3.Row], policy: FilterPolicy, targets: set[str
                 term for term in vocabulary if any(f" {term} " in q for q in qualifications)
             ],
         }
+        checks = json.loads(row["assessment"]).get("checks", [])
+        if checks:
+            # No free text, résumé IDs, or user-supplied labels from the assessment leave the machine.
+            candidate["evidence_counts"] = evidence_counts(checks)
+            checkable.append(row["id"])
         if backend == "claude_cli":
             candidate.update(title=row["title"], description=row["raw_text"])
         candidates.append(candidate)
     prompt = shortlist.INSTRUCTIONS + "\nFinalists in local order\n" + json.dumps(candidates, ensure_ascii=False)
-    return ReviewInput(tuple(row["id"] for row in rows), prompt)
+    return ReviewInput(tuple(row["id"] for row in rows), prompt, tuple(checkable))
 
 
 def reserve_review(conn: sqlite3.Connection, backend: str, daily_limit: int, request: ReviewInput,
@@ -75,31 +83,45 @@ def reserve_review(conn: sqlite3.Connection, backend: str, daily_limit: int, req
     return saved.lastrowid, outcome, request.ids
 
 
-def run_review(backend: str, request: ReviewInput) -> tuple[str, tuple[int, ...], int]:
+def run_review(backend: str, request: ReviewInput) -> tuple[str, tuple[int, ...], int, tuple[int, ...]]:
     schema = {
         "type": "object", "additionalProperties": False, "required": ["order"],
         "properties": {"order": {"type": "array", "minItems": len(request.ids), "maxItems": len(request.ids),
                                  "items": {"type": "integer", "enum": list(request.ids)}}},
     }
+    if request.checkable:
+        schema["properties"]["verify"] = {
+            "type": "array", "maxItems": len(request.checkable),
+            "items": {"type": "integer", "enum": list(request.checkable)},
+        }
+        schema["required"].append("verify")
+    flagged = ()
     started = monotonic()
     try:
         value = shortlist.complete(backend, request.prompt, schema)
         order = value.get("order")
-        if (set(value) != {"order"} or not isinstance(order, list) or len(order) != len(request.ids)
+        verify = value.get("verify", [])
+        if (set(value) != set(schema["required"]) or not isinstance(order, list) or len(order) != len(request.ids)
+                or not isinstance(verify, list) or any(type(i) is not int or i not in request.checkable for i in verify)
+                or len(set(verify)) != len(verify)
                 or any(type(i) is not int for i in order) or set(order) != set(request.ids)):
             raise shortlist.ReviewFailure("invalid response")
         outcome, ordered = "ranked", tuple(order)
+        flagged = tuple(verify)
     except shortlist.ReviewFailure as failure:
         outcome, ordered = str(failure), request.ids
     except OSError:
         outcome, ordered = "CLI unavailable", request.ids
-    return outcome, ordered, round((monotonic() - started) * 1000)
+    return outcome, ordered, round((monotonic() - started) * 1000), flagged
 
 
 def trace_review(db_path: Path, backend: str, request: ReviewInput, outcome: str,
-                 ordered: tuple[int, ...], latency_ms: int) -> None:
+                 ordered: tuple[int, ...], latency_ms: int, flagged: tuple[int, ...]) -> None:
+    output = {"order": ordered}
+    if request.checkable:
+        output["verify"] = flagged
     event = dict(stage="shortlist", model=backend, job_ids=request.ids, prompt_hash=request.digest,
-                 latency_ms=latency_ms, output={"order": ordered} if outcome == "ranked" else None,
+                 latency_ms=latency_ms, output=output if outcome == "ranked" else None,
                  error=None if outcome == "ranked" else outcome)
     try:
         folder = db_path.parent / "traces"
@@ -112,7 +134,7 @@ def trace_review(db_path: Path, backend: str, request: ReviewInput, outcome: str
 
 def ranking_note(conn: sqlite3.Connection, pick_date: str) -> str | None:
     rows = conn.execute("""
-        SELECT provider, outcome FROM shortlist_reviews WHERE pick_date=:day AND score_revision=:revision
+        SELECT provider, outcome, verify_ids FROM shortlist_reviews WHERE pick_date=:day AND score_revision=:revision
         AND outcome!='pending' AND candidate_ids=(
             SELECT candidate_ids FROM shortlist_reviews WHERE pick_date=:day AND score_revision=:revision
             AND outcome!='pending' ORDER BY id DESC LIMIT 1
@@ -120,7 +142,9 @@ def ranking_note(conn: sqlite3.Connection, pick_date: str) -> str | None:
     """, {"day": pick_date, "revision": SCORE_REVISION}).fetchall()
     if not rows:
         return None
-    provider, outcome = rows[-1]
+    provider, outcome, flagged = rows[-1]
     note = f"Finalists ranked by {provider}" if outcome == "ranked" else "Used local ranking"
-    failures = [f"{name} {result}" for name, result in rows if result != "ranked"]
+    if ids := json.loads(flagged):
+        note += ". Double-check qualification evidence for " + ", ".join(f"job {i}" for i in ids)
+    failures = [f"{name} {result}" for name, result, _ in rows if result != "ranked"]
     return note + (" (" + ", ".join(failures) + ")" if failures else "") + "."

@@ -1,0 +1,323 @@
+"""Independent local work and résumé reviews. No subscription or live model calls."""
+
+from contextlib import nullcontext
+from dataclasses import replace
+from datetime import date
+import json
+
+import httpx
+import pytest
+
+from jobagent.db import SCHEMA_VERSION, connect_db, database_counts, initialize_db, save_jobs
+from jobagent.pipeline import audit
+from jobagent.pipeline.matching import EvidenceIndex, Requirements, fact_excerpt
+from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.triage import triage_database
+from jobagent.providers.local import LocalModel, OutputLimit, THINKING_TOKENS
+from test_triage import _answer, _mock_local_model
+
+
+def test_retrieval_prefers_relevant_accomplishments_and_can_abstain():
+    facts = {
+        "first": "Built a fundraising forecast for a seed round.",
+        "research": "Conducted A/B tests with digital asset traders. Estimated treatment effects.",
+        "model": "Used integer programming to allocate scarce inventory.",
+        "tools": "Maintained ETL jobs for aggregated reports.",
+    }
+    index = EvidenceIndex(facts)
+    assert list(index.retrieve("Design experiments and causal analyses in crypto.")) == ["research"]
+    assert list(index.retrieve("Optimization and operations research")) == ["model"]
+    assert list(index.retrieve("Build data pipelines")) == ["tools"]
+    assert not index.retrieve("Professional licensing in nursing")
+    assert not EvidenceIndex({}).retrieve("SQL")
+    entry = "EXPERIENCE Company | Employee Jul 2020 – Dec 2021 " + facts["research"]
+    excerpt = fact_excerpt(entry, "Measure causal impact.")
+    assert excerpt == "Estimated treatment effects." and excerpt in entry
+
+
+def test_requirements_are_selected_before_seeing_any_resume():
+    requirements = "\n".join(
+        ["Proactive self-starter with strong communication skills.",
+         "A positive attitude and ability to collaborate.",
+         "Able to work without constant supervision.",
+         "You are comfortable operating in ambiguous environments.",
+         "You build strong relationships across the organization.",
+         "You are passionate about high quality customer experiences.",
+         "3+ years of relevant work experience in analytics."]
+    )
+    duty = "Design controlled experiments and analyze activation funnels."
+    plan = Requirements.extract(f"Responsibilities\n{duty}\nRequired qualifications\n{requirements}")
+    assert duty in plan.choices.values()
+    assert any("3+ years" in s for s in plan.choices.values())
+    assert len(plan.choices) <= 6
+    assert set(plan.required) <= set(plan.choices.values()) | set(plan.remaining)
+
+
+def test_inputs_are_independent_and_displayed_claims_are_grounded(database, postings, sample_data, monkeypatch):
+    posting = Job(**postings[0])
+    save_jobs(database, [posting])
+    profile_path = database.parent / "profile.json"
+    profile = json.loads((sample_data / "master_resume.yaml").read_text())
+    profile["goals"] = ["Unique goal marker for experiments."]
+    profile["bullets"] = [
+        {"id": "fundraising", "text": "Supported a funding round with a forecast."},
+        *profile["bullets"],
+        {"id": "other", "text": "Volunteered at the community center."},
+    ]
+    profile_path.write_text(json.dumps(profile))
+    made_up = "Owned decisions without check-ins."
+
+    def answer(stage, schema, requests):
+        result = _answer(stage, schema)
+        if stage == "work":
+            result["reason"] = "A fictitious responsibility."
+        elif stage == "scope":
+            result["verdicts"][0]["reason"] = made_up
+        return result
+
+    requests = _mock_local_model(monkeypatch, answer)
+    result = triage_database(database, sample_data.parent / "config.yaml", profile_path)
+    assert (result.scored, result.calls) == (1, 4)
+    work, qualifications, *reviews = [request["messages"][-1]["content"] for request in requests]
+    assert "Unique goal marker" in work and "fundraising" not in work and "Designed product" not in work
+    assert all("Unique goal marker" not in text for text in [qualifications, *reviews])
+    assert posting.raw_text in qualifications
+    assert all(bullet["text"] in qualifications for bullet in profile["bullets"])
+    hints = json.loads(qualifications.split("Suggested IDs by criterion\n")[1].splitlines()[0])
+    assert hints["1"][0] == "example-exp-01"
+    with connect_db(database, read_only=True) as conn:
+        reason, raw = conn.execute("SELECT reason,assessment FROM job_scores").fetchone()
+    assessment = json.loads(raw)
+    assert made_up not in reason and "fictitious" not in reason
+    assert assessment["work_reason"] in posting.raw_text
+    assert profile["bullets"][1]["text"] in assessment["fit_reason"]
+    assert assessment["checks"] == [{
+        "requirement": posting.raw_text, "type": "duty", "support": "meets",
+        "ids": ["example-exp-01"], "retrieved": hints["1"],
+    }]
+
+
+@pytest.mark.parametrize(("failure", "cached", "retry"), [
+    ("qualifications", "work", ["qualifications", "evidence", "scope"]),
+    ("scope", "work", ["qualifications", "evidence", "scope"]),
+    ("work", "fit", ["work"]),
+])
+def test_failed_half_cannot_be_selected_and_only_failed_half_retries(
+    database, postings, sample_data, monkeypatch, failure, cached, retry,
+):
+    save_jobs(database, [Job(**postings[0])])
+    fail = True
+
+    def answer(stage, schema, requests):
+        if fail and stage == failure:
+            with connect_db(database, read_only=True) as conn:
+                saved = conn.execute("SELECT phase FROM triage_checkpoints").fetchall()
+            assert saved == ([] if failure == "work" else [("work",)])
+            return {}
+        return _answer(stage, schema)
+
+    requests = _mock_local_model(monkeypatch, answer)
+    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
+    first = triage_database(*args)
+    assert first.failed and first.scored == 0
+    assert database_counts(database)["job_scores"] == database_counts(database)["picks"] == 0
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT phase FROM triage_checkpoints").fetchall() == [(cached,)]
+    requests.clear()
+    fail = False
+    second = triage_database(*args)
+    assert (second.scored, second.calls) == (1, len(retry))
+    assert [r["stage"] for r in requests] == retry
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT work_alignment,fit FROM job_scores").fetchall() == [(7, 8)]
+        assert not conn.execute("SELECT * FROM triage_checkpoints").fetchall()
+
+
+@pytest.mark.parametrize(("change", "reuse_work"), [
+    ("goals", False), ("posting", False), ("rescore", False), ("facts", True),
+])
+def test_checkpoint_reuse_depends_only_on_its_inputs(
+    database, postings, sample_data, monkeypatch, change, reuse_work,
+):
+    save_jobs(database, [Job(**postings[0])])
+    path = database.parent / "fixture.yaml"
+    profile = json.loads((sample_data / "master_resume.yaml").read_text())
+    path.write_text(json.dumps(profile))
+    fail = True
+
+    def answer(stage, schema, requests):
+        return {} if fail and stage == "qualifications" else _answer(stage, schema)
+
+    requests = _mock_local_model(monkeypatch, answer)
+    args = database, sample_data.parent / "config.yaml", path
+    assert triage_database(*args).failed
+    fail = False
+    requests.clear()
+    if change == "goals":
+        profile["goals"] = ["A revised goal."]
+    elif change == "posting":
+        with connect_db(database) as conn:
+            conn.execute("UPDATE jobs SET raw_text=raw_text || ' Measure conversion rates.'")
+    elif change == "facts":
+        profile["bullets"][0]["text"] += " Updated evidence."
+    path.write_text(json.dumps(profile))
+    assert triage_database(*args, rescore=change == "rescore").scored == 1
+    assert ("work" not in [r["stage"] for r in requests]) == reuse_work
+
+
+def test_replay_reports_partial_diagnosis_without_saving(database, postings, sample_data, monkeypatch):
+    base = replace(Job(**postings[0]), posted_at="2026-12-10")
+    save_jobs(database, [base, replace(base, title="Data Analyst", dedupe_key="two", url="https://fixture.test/2")])
+    with connect_db(database) as conn:
+        conn.executemany("INSERT INTO picks(job_id,pick_date,track,rank) VALUES (?,'2026-12-11','da',?)",
+                         [(1, 1), (2, 2)])
+    monkeypatch.setattr(audit, "model_server", lambda *a, **kw: nullcontext())
+
+    def answer(stage, schema, requests):
+        value = _answer(stage, schema)
+        if stage == "qualifications":
+            value["checks"][0]["resume_id"] = None
+        return value
+
+    requests = _mock_local_model(monkeypatch, answer)
+    before = database.read_bytes()
+    args = database, sample_data.parent / "config.yaml", date(2026, 12, 11), sample_data / "master_resume.yaml"
+    item, = audit.audit_picks(*args, replay=True, details=True, job_id=2)
+    assert item["replay"]["work_alignment"] == 7 and item["replay"]["fit"] is None
+    assert item["failed_stage"] == "qualifications" and "material gap" in item["replay_error"]
+    assert item["model_calls"] == len(requests) == 3
+    assert item["stages"][-1]["failure_kind"] == "validation"
+    public, = audit.audit_summary([item])
+    assert public["job_id"] == 2 and public["replay"]["failed_stage"] == "qualifications"
+    assert "resume_id" not in json.dumps(public) and base.raw_text not in json.dumps(public)
+    assert database.read_bytes() == before and not (database.parent / "traces").exists()
+    with pytest.raises(ValueError, match="not in the saved digest"):
+        audit.audit_picks(*args, job_id=555)
+
+
+@pytest.mark.parametrize("finish", ["stop", "length"])
+def test_reasoning_is_never_returned_or_saved_and_limits_are_explicit(finish):
+    def response(request):
+        body = json.loads(request.content)
+        assert body["reasoning_effort"] == "low" and body["chat_template_kwargs"]["enable_thinking"]
+        assert body["max_tokens"] == 100 + THINKING_TOKENS
+        return httpx.Response(200, json={
+            "choices": [{"message": {"reasoning_content": "private scratch",
+                                     "content": '<think>private scratch</think>{"value":1}'},
+                         "finish_reason": finish}],
+            "usage": {"prompt_tokens": 500, "completion_tokens": 123},
+        })
+
+    metrics = {}
+    with httpx.Client(transport=httpx.MockTransport(response)) as client:
+        model = LocalModel(client, "http://127.0.0.1:8080/v1", "fixture", reasoning=True)
+        if finish == "length":
+            with pytest.raises(OutputLimit, match="output limit"):
+                model.complete("prompt", {}, max_tokens=100, metrics=metrics)
+        else:
+            assert model.complete("prompt", {}, max_tokens=100, metrics=metrics) == '{"value":1}'
+    assert metrics["reasoning_observed"] and metrics["finish_reason"] == finish
+    assert (metrics["prompt_tokens"], metrics["completion_tokens"]) == (500, 123)
+    assert "private scratch" not in json.dumps(metrics)
+
+
+def test_upgrade_from_schema_13_preserves_existing_scores(database, postings):
+    save_jobs(database, [Job(**postings[0])])
+    with connect_db(database) as conn:
+        conn.execute("DROP TABLE triage_checkpoints")
+        conn.execute("ALTER TABLE job_scores DROP COLUMN assessment")
+        conn.execute("ALTER TABLE shortlist_reviews DROP COLUMN verify_ids")
+        conn.execute("""
+            INSERT INTO job_scores(job_id, model, track, fit, work_alignment, score_revision, reason, evidence)
+            VALUES(1,'previous','da',8,7,4,'Stored reason','[]')
+        """)
+        conn.execute("PRAGMA user_version=13")
+    initialize_db(database)
+    with connect_db(database) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+        assert conn.execute("SELECT score_revision,fit,assessment FROM job_scores").fetchone() == (4, 8, "{}")
+        assert not conn.execute("SELECT * FROM triage_checkpoints").fetchall()
+        assert not conn.execute("SELECT verify_ids FROM shortlist_reviews").fetchall()
+
+
+def test_generation_cutoff_defers_only_that_job_and_retains_work(
+    database, postings, sample_data, monkeypatch,
+):
+    save_jobs(database, [Job(**postings[0])])
+    requests = _mock_local_model(monkeypatch)
+    complete = LocalModel.complete
+
+    def cutoff(model, prompt, schema, **kwargs):
+        if "checks" in schema["properties"]:
+            raise OutputLimit("Test completion hit its output limit.")
+        return complete(model, prompt, schema, **kwargs)
+
+    monkeypatch.setattr(LocalModel, "complete", cutoff)
+    deferred = {}
+    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
+    result = triage_database(*args, report_deferred=deferred.__setitem__)
+    assert deferred == {1: "qualifications output_limit"}
+    assert result.calls == 2 and not result.failed and not result.scored
+    monkeypatch.setattr(LocalModel, "complete", complete)
+    assert triage_database(*args).calls == 3
+    assert [q["stage"] for q in requests] == ["work", "qualifications", "evidence", "scope"]
+
+
+def test_fit_checkpoint_invalidates_when_resume_changes(
+    database, postings, sample_data, monkeypatch,
+):
+    save_jobs(database, [Job(**postings[0])])
+    profile_path = database.parent / "profile.yaml"
+    profile = json.loads((sample_data / "master_resume.yaml").read_text())
+    profile_path.write_text(json.dumps(profile))
+    fail = True
+
+    def answer(stage, schema, requests):
+        return {} if fail and stage == "work" else _answer(stage, schema)
+
+    requests = _mock_local_model(monkeypatch, answer)
+    args = database, sample_data.parent / "config.yaml", profile_path
+    assert triage_database(*args).failed
+    fail = False
+    requests.clear()
+    profile["professional_experience_years"] = 2
+    profile_path.write_text(json.dumps(profile))
+    assert triage_database(*args).calls == 4
+    assert "Professional years across fields: 2" in requests[1]["messages"][-1]["content"]
+
+
+def test_positive_sentence_in_gap_field_cannot_lower_fit(database, postings, sample_data, monkeypatch):
+    """Reasoning mode once put a sentence confirming the skill in the missing-skill field."""
+    save_jobs(database, [Job(**postings[0])])
+
+    def answer(stage, schema, calls):
+        value = _answer(stage, schema)
+        if stage == "qualifications":
+            gap = schema["$defs"]["RequirementAssessment"]["properties"]["material_gap"]
+            assert {"type": "null"} in gap["anyOf"]
+            assert any("scope" in option.get("enum", []) for option in gap["anyOf"])
+            if len(calls) == 2:
+                value["checks"][0]["material_gap"] = "The required tools are explicitly documented."
+        return value
+
+    calls = _mock_local_model(monkeypatch, answer)
+    result = triage_database(database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml")
+    assert [r["stage"] for r in calls] == ["work", "qualifications", "qualifications", "evidence", "scope"]
+    assert result.invalid == 1 and result.scored == 1
+    with connect_db(database, read_only=True) as conn:
+        assert conn.execute("SELECT fit FROM job_scores").fetchone() == (8,)
+
+
+def test_summary_provides_coverage_without_sending_resume_or_listing_text():
+    marker = "untrusted-private-content"
+    record = {"requirement": marker, "ids": [marker], "retrieved": [marker], "support": "meets"}
+    raw = {"job_id": 10, "company": marker, "saved": {"reason": marker}, "comparison": {
+        "off": {"replay": {"fit": 8, "reason": marker, "assessment": {"checks": [record] * 2}},
+                "stages": [{"stage": "scope", "error": marker}], "replay_traces": [marker]},
+        "on": {"failed_stage": "server_start", "replay_error": marker},
+    }}
+    item, = audit.audit_summary([raw])
+    assert marker not in json.dumps(item)
+    counts = item["comparison"]["off"]["evidence_counts"]
+    assert counts["scope_confirmed"] == counts["most_uses_of_one_primary_fact"] == 2
+    assert item["comparison"]["on"]["failed_stage"] == "server_start"
