@@ -130,8 +130,10 @@ def _limit_line(limits):
     return "Fit limits (jobs, can overlap) · " + " · ".join(f"{k} {v}" for k, v in sorted(limits.items()))
 
 
-def recheck_summary(db_path, config, day=None):
-    """The latest saved regrades can fall outside the scheduler's run window."""
+def recheck_summary(db_path, config, day=None, *, only_ids=None):
+    """Keep an invocation separate from a calendar day, including across local midnight."""
+    if only_ids is not None and not only_ids:
+        return "This command · 0 saved rechecks"
     policy, rules = load_filter_policy(config), selection_rules(config)
     day = day or datetime.now(policy.timezone).date()
     start = datetime.combine(day, datetime.min.time(), tzinfo=policy.timezone)
@@ -140,26 +142,36 @@ def recheck_summary(db_path, config, day=None):
         check_schema(db)
         db.row_factory = sqlite3.Row
         rows = db.execute(_SCORED_JOBS + """
-            WHERE julianday(score.scored_at) >= julianday(:start)
-              AND julianday(score.scored_at) < julianday(:end)
+            WHERE ((:ids IS NULL AND julianday(score.scored_at) >= julianday(:start)
+                    AND julianday(score.scored_at) < julianday(:end))
+                   OR jobs.id IN (SELECT value FROM json_each(:ids)))
               AND json_extract(score.assessment, '$.criteria_version') BETWEEN :first AND :version
               AND json_type(score.assessment, '$.previous.fit') = 'integer'
             ORDER BY jobs.id
         """, dict(revision=SCORE_REVISION, first=HYBRID_VERSION, version=CRITERIA_VERSION,
+                  ids=json.dumps(only_ids) if only_ids is not None else None,
                   start=start.isoformat(), end=end.isoformat())).fetchall()
     if not rows:
         return ""
     changes, decisions, versions, limits = Counter(), Counter(), Counter(), Counter()
+    by_version = {}
     passes = []
-    low_work = low_fit = reviews = 0
+    low_work = low_fit = reviews = searches = 0
     tracks = {t.name for t in policy.tracks}
     for row in rows:
         data = json.loads(row["assessment"])
         parts = data.get("components", {})
-        versions[data["criteria_version"]] += 1
+        version = data["criteria_version"]
+        versions[version] += 1
+        cohort = by_version.setdefault(version, Counter())
+        cohort["reviews"] += bool(parts.get("second_look"))
+        cohort["blended"] += parts.get("decision") == "blended"
+        cohort["raised"] += row["fit"] > data["previous"]["fit"]
+        cohort["lowered"] += row["fit"] < data["previous"]["fit"]
         limits.update(_fit_limits(data))
         changes[data["previous"]["fit"], row["fit"]] += 1
         reviews += bool(parts.get("second_look"))
+        searches += bool(parts.get("fact_search"))
         rule = parts.get("decision")
         decisions[rule if rule in {"blended", "semantic", "unresolved", "limited", "incomplete"} else "other"] += 1
         if row["track"] not in tracks or row["work_alignment"] < _work_floor(row, policy, rules):
@@ -168,9 +180,15 @@ def recheck_summary(db_path, config, day=None):
             low_fit += 1
         else:
             passes.append(f"#{row['id']} (work {row['work_alignment']}, fit {row['fit']})")
+            cohort["passed"] += 1
+    heading = (f"{day} · {len(rows)} saved hybrid rechecks on this local date (may overlap the scheduled run)"
+               if only_ids is None else f"This command · {len(rows)} saved rechecks")
+    decisions.setdefault("blended", 0)
     return "\n".join([
-        f"{day} · {len(rows)} saved hybrid rechecks on this local date (may overlap the scheduled run)"
-        f" · criteria versions {dict(sorted(versions.items()))}",
+        f"{heading} · criteria versions {dict(sorted(versions.items()))} · targeted fact searches {searches}",
+        *[f"v{v} · {versions[v]} jobs · second reviews {c['reviews']} · blended {c['blended']} · "
+          f"fit up {c['raised']} · fit down {c['lowered']} · cleared both {c['passed']}"
+          for v, c in sorted(by_version.items(), reverse=True) if len(versions) > 1],
         "Fit changes · " + " · ".join(f"{old} → {new} ({n})" for (old, new), n in sorted(changes.items())),
         f"Second reviews {reviews} · " + " · ".join(f"{k} {v}" for k, v in sorted(decisions.items())),
         *([_limit_line(limits)] if limits else []),

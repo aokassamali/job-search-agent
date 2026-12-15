@@ -71,6 +71,8 @@ class Reviewer:
         fields = schema["properties"]
         if "track" in fields:
             return json.dumps(dict(_answer("work", schema), work_alignment=self.work))
+        if "matches" in fields:
+            return json.dumps(_answer("fact_search", schema))
         if "checks" in fields:
             lines = json.loads(prompt.split("Job criteria by number\n")[1].splitlines()[0])
             answer = _answer("qualifications", schema)
@@ -208,7 +210,8 @@ def test_text_retrieval_can_propose_an_unlisted_competency_without_fabricating_o
     assert good["fit"] == 8 and attempts[2]["reviewed_ids"] == {1: ["study"]}
     poor, attempts = score(text=text, line=line, kind="scope", cited=None, verdict="meets",
                            facts={**FACTS, "study": "Prepared a weekly customer report."})
-    assert poor["fit"] < 8 and len(attempts) == 2
+    assert poor["fit"] < 8 and [a["stage"] for a in attempts] == ["work", "qualifications", "fact_search"]
+    assert not poor["assessment"]["components"]["second_look"]
 
 
 @pytest.mark.parametrize("line,extra", [
@@ -376,14 +379,19 @@ def test_previous_hybrid_misses_use_local_evidence_before_loading_model(
             "--recheck-misses"]
     assert main(args) == 0
     report = capsys.readouterr().out
-    assert "checked locally 2 · skipped without enough supporting evidence 1" in report
+    assert "checked locally 2 · skipped by local screen 1" in report
+    assert "Local skips · required gap 1" in report
+    assert "This command · 1 saved rechecks" in report and "previously scored" in report
     assert "#1 · fit 6 → 8" in report and "Triage queued 1" in report
     assert "Second reviews 1 · blended 1" in report and "2 verified jobs available" in report
     assert main(args) == 0
-    assert "Triage queued 0" in capsys.readouterr().out
+    repeat = capsys.readouterr().out
+    assert "Triage queued 0" in repeat and "This command · 0 saved rechecks" in repeat
+    assert "Second reviews" not in repeat
     assert len(starts) == 1 and len(requests) == 4
     with connect_db(database, read_only=True) as db:
-        assert db.execute("SELECT job_id FROM job_scores WHERE json_extract(assessment,'$.criteria_version')=4").fetchall() == [(1,)]
+        assert db.execute("SELECT job_id FROM job_scores WHERE json_extract(assessment,'$.criteria_version')=?",
+                          (CRITERIA_VERSION,)).fetchall() == [(1,)]
         assert db.execute("SELECT job_id FROM feedback").fetchall() == [(6,)]
         assert not db.execute("SELECT * FROM picks").fetchall()
 
@@ -435,3 +443,167 @@ def test_automatic_recheck_requires_completed_scope_verification_and_survives_re
     assert triage_database(database, config, profile).queued == 0
     with connect_db(database, read_only=True) as db:
         assert db.execute("SELECT fit, json_extract(assessment, '$.previous.fit') FROM job_scores").fetchall() == [(8, 6)]
+
+
+# Numeric coverage values mirror the two live reports. These are constructed
+# roles with known ground truth, not reconstructions of the private postings.
+TRANSFER = "Translate consumer patterns into commercial recommendations."
+RELATED = "Recommended promotions after reviewing shopper behavior."
+
+
+def _disagreement(postings, *, weak=False, matches=None, verdict="meets", additional=""):
+    final = "Analyze credit allocation with SQL." if weak else TASKS[0]
+    body = f"Requirements\n{TRANSFER}\nResponsibilities\n{TASKS[1]}\n{final}" + additional
+    job = replace(Job(**postings[0]), raw_text=body)
+    decision = EligibilityDecision(StoredJob(1, job, "", False), "unknown", "low", "eligible", ("da",))
+    facts = {**FACTS, "study": RELATED, "list": "Skills: consumer trends."}
+    if weak:
+        facts["metrics"] = "Queried lending limits and borrower balances with SQL."
+    profile = CandidateProfile(facts, ("Private work goal.",), 4, dict.fromkeys(facts, "Employment"))
+
+    class SearchReviewer(Reviewer):
+        def complete(self, prompt, schema, **kwargs):
+            fields = schema["properties"]
+            if "matches" in fields:
+                assert TRANSFER in prompt and RELATED in prompt and TASKS[1] not in prompt
+                assert "Private work goal." not in prompt and "Skills:" not in prompt
+                assert fields["matches"]["minItems"] == fields["matches"]["maxItems"] == 1
+                assert kwargs["max_tokens"] == 192
+                return json.dumps({"matches": [["study"]] if matches is None else matches})
+            answer = json.loads(super().complete(prompt, schema, **kwargs))
+            if "checks" in fields:
+                lines = json.loads(prompt.split("Job criteria by number\n")[1].splitlines()[0])
+                for c in answer["checks"]:
+                    line = lines[str(c["requirement"])]
+                    if weak and line == TASKS[1]:
+                        c.update(material_gap="method", resume_id=None)
+                    if line == final:
+                        c["resume_id"] = "metrics"
+            return json.dumps(answer)
+    reviewer = SearchReviewer(TRANSFER, "scope", None, verdict, 9 if weak else 6, None)
+    return _score_job(reviewer, decision, profile, {"da": "Tasks."})
+
+
+@pytest.mark.parametrize(("weak", "coverage", "initial", "work"), [(False, 10., 6, 6), (True, 7.5, 5, 9)])
+def test_strong_skill_disagreement_gets_isolated_fact_search_then_two_reviews(postings, weak, coverage, initial, work):
+    result, attempts = _disagreement(postings, weak=weak)
+    assert [a["stage"] for a in attempts] == ["work", "qualifications", "fact_search", "evidence", "scope"]
+    parts = result["assessment"]["components"]
+    assert (parts["classical"], parts["initial_fit"], parts["semantic"]) == (coverage, initial, 9)
+    assert parts["second_look"] and parts["fact_search"] and parts["decision"] == "blended"
+    assert (result["work_alignment"], result["fit"]) == (work, 8)
+    assert attempts[3]["reviewed_ids"] == attempts[4]["reviewed_ids"]
+    assert attempts[3]["reviewed_ids"][1] == ["study"]
+    if weak:
+        assert attempts[3]["reviewed_ids"][2] == ["experiments"]
+
+
+@pytest.mark.parametrize(("verdict", "matches", "last"), [
+    ("meets", [[]], "fact_search"), ("reject", None, "evidence"),
+    ("missing", None, "scope"), ("partial", None, "scope"),
+])
+def test_retrieval_cannot_grant_credit_or_erase_a_required_gap(postings, verdict, matches, last):
+    result, attempts = _disagreement(postings, matches=matches, verdict=verdict)
+    assert result["fit"] < 8 and attempts[-1]["stage"] == last
+    parts = result["assessment"]["components"]
+    assert parts["classical"] == 10 and parts["fact_search"]
+    assert parts["semantic"] is None and parts["limits"] == ["required scope"]
+
+
+@pytest.mark.parametrize("matches", [[["invented"]], [["study", "study"]], [["list"]], [[], []]])
+def test_invalid_search_citations_fail_closed(postings, matches):
+    result, attempts = _disagreement(postings, matches=matches)
+    assert result is None and len(attempts) == 4
+    assert all(a["failure_kind"] == "validation" and a["stage"] == "fact_search" for a in attempts[2:])
+
+
+def test_low_coverage_and_tenure_limit_cannot_start_extra_search(postings):
+    for extra in ("\nBuild predictive models in Java, R and Power BI.", "\nRequirements\n5 years of relevant experience."):
+        result, attempts = _disagreement(postings, additional=extra)
+        assert result["fit"] < 8
+        assert not result["assessment"]["components"]["fact_search"]
+        assert len(attempts) == 2
+
+
+def test_missing_named_tool_is_protected_even_for_a_misclassified_gap(score):
+    line = "Design pricing experiments on Kubernetes."
+    result, attempts = score(text=BODY + "\nRequirements\n" + line, line=line, kind="scope", cited=None)
+    assert result["assessment"]["components"]["classical"] >= 7.5
+    assert result["fit"] < 8 and len(attempts) == 2
+
+
+def test_two_disputed_criteria_can_go_straight_to_verification(postings):
+    class ReviewerWithTwoDisputes(Reviewer):
+        def complete(self, prompt, schema, **kwargs):
+            answer = json.loads(super().complete(prompt, schema, **kwargs))
+            if "checks" in answer:
+                answer["checks"][1].update(material_gap="method", resume_id=None)
+            return json.dumps(answer)
+    job = replace(Job(**postings[0]), raw_text="Responsibilities\n" + "\n".join(TASKS[:3]))
+    decision = EligibilityDecision(StoredJob(1, job, "", False), "unknown", "low", "eligible", ("da",))
+    model = ReviewerWithTwoDisputes(TASKS[0], "tool", None, "meets", 8, None)
+    result, attempts = _score_job(model, decision, CandidateProfile(FACTS, (), 4, ORIGINS), {"da": "Tasks."})
+    assert [a["stage"] for a in attempts] == ["work", "qualifications", "evidence", "scope"]
+    assert result["fit"] == 8 and result["assessment"]["components"]["initial_fit"] == 5
+    assert len(attempts[-1]["reviewed_ids"]) == 2
+
+
+def test_scheduled_rechecks_see_v4_conflicts_and_one_ordinary_duty_but_keep_real_limits(
+    database, sample_data, postings, monkeypatch,
+):
+    base = Job(**postings[0])
+    final = "Analyze credit allocation with SQL."
+    # Two flagged checks, a single ordinary duty with no direct retrieval hit,
+    # an explicit hard gap and an earlier evidence rejection.
+    for i in range(1, 6):
+        text = f"Requirements\n{TRANSFER}\nResponsibilities\n{TASKS[1]}\n{final}"
+        checks = [{"requirement": TRANSFER, "gap": "scope"}, {"requirement": TASKS[1], "gap": "method"},
+                  {"requirement": final, "support": "unverified"}]
+        if i == 2:
+            text = BODY
+            checks = [{"requirement": TASKS[-1], "gap": "other"}, {"requirement": TASKS[0]}]
+        if i == 3:
+            text += "\nRequirements\n5 years of relevant experience."
+        save_jobs(database, [replace(base, raw_text=text, dedupe_key=str(i), title=f"Data Analyst {i}",
+                                     url=f"https://example.test/analyst/{i}")])
+        parts = {"decision": "limited", "second_look": i == 4}
+        if i == 5:
+            parts["limits"] = ["specialist tenure"]
+        score = dict(track="da", fit=6 if i == 2 else 5, work_alignment=8, years_required=None,
+                     work_mode="remote", reason="old", evidence=[], flags=[],
+                     assessment={"criteria_version": 4, "components": parts, "checks": checks})
+        assert save_job_score(database, i, "fixture-local", score)
+    facts = {**FACTS, "study": RELATED, "metrics": "Queried lending limits and borrower balances with SQL."}
+    path = database.parent / "master_resume.yaml"
+    path.write_text(json.dumps({"professional_experience_years": 4, "bullets": [
+        {"id": key, "text": text, "kind": "employment"} for key, text in facts.items()]}))
+
+    def serve(stage, schema, requests):
+        if stage == "fact_search":
+            return {"matches": [["study"]]}
+        answer = _answer(stage, schema)
+        if stage == "qualifications":
+            lines = json.loads(requests[-1]["messages"][-1]["content"].split("Job criteria by number\n")[1].splitlines()[0])
+            for check in answer["checks"]:
+                line = lines[str(check["requirement"])]
+                if line in (TRANSFER, TASKS[-1]) or (TRANSFER in lines.values() and line == TASKS[1]):
+                    check.update(resume_id=None, material_gap="scope")
+                else:
+                    check["resume_id"] = {TASKS[1]: "experiments", TASKS[2]: "forecast"}.get(line, "metrics")
+        return answer
+
+    calls = _mock_local_model(monkeypatch, serve)
+    args = database, sample_data.parent / "config.yaml", path
+    run = triage_database(*args)
+    assert (run.screened_rechecks, run.skipped_rechecks, run.scored) == (3, 1, 2)
+    assert run.skip_reasons == {"fixed qualification limit": 1}
+    assert sum(call["stage"] == "fact_search" for call in calls) == 1
+    calls.clear()
+    assert triage_database(*args).queued == 0 and not calls
+    with connect_db(database, read_only=True) as db:
+        rows = db.execute("SELECT job_id, fit, json_extract(assessment,'$.criteria_version') FROM job_scores ORDER BY job_id").fetchall()
+        # The ordinary duty stays in the denominator. With five of six skills
+        # and three of four checks, the actual weighted score rounds to seven.
+        assert rows == [(1, 8, CRITERIA_VERSION), (2, 7, CRITERIA_VERSION), (3, 5, 4), (4, 5, 4), (5, 5, 4)]
+        assert db.execute("SELECT json_extract(assessment,'$.components.decision') FROM job_scores WHERE job_id=2").fetchone() == ("blended",)
+        assert db.execute("SELECT count(*) FROM picks").fetchone() == (0,)

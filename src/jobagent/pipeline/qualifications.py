@@ -8,7 +8,7 @@ from jobagent.pipeline.descriptions import administrative_criterion, degree_leve
 
 
 HYBRID_VERSION = 3
-CRITERIA_VERSION = 4
+CRITERIA_VERSION = 5
 
 
 _UNFINISHED = re.compile(
@@ -196,12 +196,18 @@ def needs_criteria_review(assessment, fit=None):
             line, gap = check.get("requirement", ""), check.get("gap")
             if gap and (administrative_criterion(line) or gap_category(gap, line) != gap):
                 return True
-    if version == 3:
+    if version >= HYBRID_VERSION:
         parts = assessment.get("components", {})
         if parts.get("second_look") or parts.get("decision") not in {"limited", "incomplete", "unresolved"}:
             return False
+        if set(parts.get("limits", [])) & {"credential", "total tenure", "specialist tenure", "ownership",
+                                          "uncovered requirement", "operating scope"}:
+            return False
     flags = [gap_category(c["gap"], c.get("requirement", "")) for c in checks if c.get("gap")]
-    return (fit in (6, 7) and 1 <= len(flags) <= 2 and len(flags) < len(checks)
+    # Two disputed checks out of three produced a preliminary 5 even when
+    # both had concrete evidence. The local screen will check that proof.
+    two_disputed = version >= HYBRID_VERSION and fit == 5 and len(flags) == 2 and len(checks) == 3
+    return ((fit in (6, 7) or two_disputed) and 1 <= len(flags) <= 2 and len(flags) < len(checks)
             and not {"credential", "tenure", "ownership"}.intersection(flags))
 
 

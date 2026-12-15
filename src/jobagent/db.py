@@ -9,7 +9,7 @@ import sqlite3
 from jobagent.pipeline.identity import posting_aliases, url_aliases
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.qualifications import needs_criteria_review
+from jobagent.pipeline.qualifications import HYBRID_VERSION, needs_criteria_review
 
 
 SCHEMA_VERSION = 14
@@ -446,9 +446,11 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
             assessment = json.loads(saved) if not blocked and saved is not None else {}
             recheck = bool(assessment) and needs_criteria_review(assessment, fit)
             gaps = ()
-            if recheck and assessment.get("criteria_version") == 3:
+            if recheck and assessment.get("criteria_version", 1) >= HYBRID_VERSION:
                 gaps = tuple((c["requirement"], c["gap"]) for c in assessment["checks"]
                              if c.get("gap") and c.get("requirement"))
+                if len(gaps) != sum(bool(c.get("gap")) for c in assessment["checks"]):
+                    recheck, gaps = False, ()
             already_seen = blocked or (saved is not None and not recheck)
             yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen, recheck,
                             fit if recheck else None, work if recheck else None, gaps)

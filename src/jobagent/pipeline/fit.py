@@ -43,6 +43,10 @@ _SKILLS = {
 }
 _PATTERN = re.compile(r"\b(?:" + "|".join(f"({p})" for p in _SKILLS.values()) + r")\b", re.I)
 _NAMES = tuple(_SKILLS)
+_TOOLS = frozenset({
+    "sql", "python", "r", "excel", "tableau", "power bi", "looker", "spark", "sas", "java", "scala",
+    "aws", "azure", "gcp", "pytorch", "tensorflow", "docker", "kubernetes", "airflow", "dbt", "snowflake", "bigquery",
+})
 _NEGATED = re.compile(r"\b(?:no|never|without|lack(?:ing)?|not)\b[^,.;\n]{0,34}$", re.I)
 _OR = re.compile(r"\s*(?:,?\s*(?:or|and/or)|/)\s*", re.I)
 _LIST = re.compile(r"\s*,\s*")
@@ -134,6 +138,11 @@ class Coverage:
             targets -= candidates.pop(key)
             selected.append(key)
         return [] if targets else selected
+
+    def covers_tools(self, line, keys):
+        """A broader search for transferable work cannot waive a named tool."""
+        tools = {skill for key in keys if self.credit[key] > .65 for skill in self.skills[key]}
+        return all(group & tools for group in _groups(line) if group & _TOOLS)
 
     def cited_skills(self, line, key):
         return {group for group in _groups(line) if self.credit[key] > .65 and self.skills[key] & group}

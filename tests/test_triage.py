@@ -32,6 +32,8 @@ def _mock_local_model(monkeypatch, answer=None):
         assert schema["strict"] is True
         fields = schema["schema"]["properties"]
         stage = "work" if "track" in fields else "qualifications" if "checks" in fields else "evidence"
+        if "matches" in fields:
+            stage = "fact_search"
         if stage == "evidence" and "\nRole: " in payload["messages"][-1]["content"]:
             stage = "scope"
         payload["stage"] = stage
@@ -49,6 +51,8 @@ def _mock_local_model(monkeypatch, answer=None):
 
 
 def _answer(stage, schema, match="supported"):
+    if stage == "fact_search":
+        return {"matches": [[] for _ in range(schema["properties"]["matches"]["minItems"])]}
     if stage == "work":
         return {
             "track": "da", "work_mode": "remote", "work_alignment": 7,

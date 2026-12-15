@@ -227,3 +227,24 @@ def test_recheck_limits_are_versioned_and_never_echo_untrusted_text(database, sa
     assert "criteria versions {3: 1, 4: 1}" in output
     assert "specialist tenure 1 · v3 flagged required tool 1" in output
     assert "private" not in output
+
+
+def test_mixed_day_and_current_command_are_separate_even_across_midnight(database, sample_data, add):
+    from jobagent.pipeline.misses import recheck_summary
+
+    for i in range(1, 20):
+        add(i, fit=5 if i == 18 else 6, at="2026-12-15T08:01:00Z" if i == 19 else "2026-12-15T07:59:00Z")
+        with connect_db(database) as db:
+            db.execute("UPDATE job_scores SET assessment=? WHERE job_id=?", (json.dumps({
+                "criteria_version": 3 if i < 17 else 4, "previous": {"fit": 6},
+                "components": {"decision": "limited", "second_look": i == 1}
+            }), i))
+    config = sample_data.parent / "config.yaml"
+    day = recheck_summary(database, config, DAY)
+    assert "18 saved hybrid rechecks" in day
+    assert "v4 · 2 jobs · second reviews 0 · blended 0 · fit up 0 · fit down 1 · cleared both 0" in day
+    assert "v3 · 16 jobs · second reviews 1 · blended 0" in day
+    current = recheck_summary(database, config, DAY, only_ids=[18, 19])
+    assert "This command · 2 saved rechecks · criteria versions {4: 2}" in current
+    assert "6 → 5 (1) · 6 → 6 (1)" in current and "Second reviews 0 · blended 0" in current
+    assert recheck_summary(database, config, DAY, only_ids=[]) == "This command · 0 saved rechecks"

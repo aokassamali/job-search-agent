@@ -305,3 +305,42 @@ def test_scheduled_run_reports_completed_manual_pages(database, sample_data, mon
     result = asyncio.run(pipeline.fetch({}, DAY))
     source = result.counts["sources"][feed.key]
     assert (source["pages"], source["fetched"], source["inserted"]) == (4, 2, 2)
+
+
+def test_known_older_opening_overrules_recent_update_and_active_cache(database, sample_data, monkeypatch, capsys):
+    now = datetime.now(UTC)
+    old = (now - timedelta(days=104)).date().isoformat()
+    stamp = int(now.timestamp())
+    items = [listed(i, pubDate=stamp - i * 300, expiryDate=stamp + 3600) for i in (1, 2)]
+    _store_page(database, str(DAY), "analyst", 1, page(1, items))
+    for i in (1, 2):
+        assert save_job_score(database, i, "fixture", dict(track="da", fit=8, work_alignment=7, work_mode="remote",
+                              years_required=None, reason="fixture", evidence=[], flags=[]))
+    with connect_db(database) as db:
+        db.execute("INSERT INTO job_availability SELECT id,url,'active','fixture',url,?,? FROM jobs",
+                   (stamp - 60, stamp + 600))
+        scores = db.execute("SELECT * FROM job_scores").fetchall()
+    monkeypatch.setattr(availability, "probe", lambda *a: pytest.fail("unexpected network request"))
+    args = ["--data-dir", str(database.parent)]
+    preview = args + ["verify-matches", "--config", str(sample_data.parent / "config.yaml")]
+    assert main(preview) == 0
+    assert "2 verified jobs" in capsys.readouterr().out
+    correct = args + ["record-opening"]
+    assert main(correct + [items[0]["guid"], old]) == 0
+    assert main(correct + [items[0]["applicationLink"], old]) == 0
+    assert main(correct + [items[0]["guid"], now.date().isoformat()]) == 1
+    assert main(correct + [listed(3)["guid"], old]) == 1
+    assert main(correct + ["https://example.org/jobs/role-1", old]) == 1
+    # A feed refresh cannot undo the correction or consume a slot for the old listing.
+    _store_page(database, str(DAY), "analytics", 1, page(1, [{**items[0], "pubDate": stamp}]))
+    capsys.readouterr()
+    assert main(preview) == 0
+    report = capsys.readouterr().out
+    assert "1 verified job available" in report and items[1]["applicationLink"] in report
+    assert items[0]["applicationLink"] not in report
+    with connect_db(database) as db:
+        assert db.execute("SELECT posted_at FROM jobs WHERE id=1").fetchone() == (old,)
+        assert db.execute("SELECT * FROM job_scores").fetchall() == scores
+        assert db.execute("SELECT * FROM picks").fetchall() == []
+        assert db.execute("SELECT * FROM feedback").fetchall() == []
+        assert db.execute("SELECT status FROM job_availability WHERE job_id=1").fetchone() == ("active",)

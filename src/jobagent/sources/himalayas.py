@@ -68,6 +68,32 @@ def listing_guid(url: str) -> str | None:
     return "https://himalayas.app" + path
 
 
+def record_opening(db_path: Path, url: str, opened: date) -> int:
+    """Use an earlier 'Open since' date the owner checked on the exact listing.
+
+    The API always gives a timestamp for the feed update. A date-only value
+    records the actual opening day and uses the normal local cutoff policy.
+    """
+    guid = listing_guid(url)
+    if not guid:
+        raise ValueError("Supply the complete Himalayas listing URL.")
+    with connect_db(db_path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT j.id, j.url, j.posted_at FROM himalayas_listings h JOIN jobs j ON j.id=h.job_id
+            WHERE h.guid=? AND j.source='himalayas'
+        """, (guid,)).fetchone()
+        if not row or listing_guid(row[1]) != guid:
+            raise ValueError("No matching Himalayas listing in this inventory.")
+        job_id, _, current = row
+        if current == opened.isoformat():
+            return job_id
+        if not current or opened >= date.fromisoformat(current[:10]):
+            raise ValueError("Only an earlier opening day can replace the stored date.")
+        db.execute("UPDATE jobs SET posted_at=? WHERE id=?", (opened.isoformat(), job_id))
+    return job_id
+
+
 def _parse_job(item: dict) -> tuple[str, Job]:
     guid = text(item.get("guid"))
     if not guid or listing_guid(guid) != guid:

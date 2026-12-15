@@ -374,3 +374,26 @@ The same synthetic postings, résumé facts and scripted verdicts ran against th
 | Operations research role with a missing graduate degree | 3 | 3 |
 
 All 651 offline tests passed. A temporary inventory exercised the selective upgrade, unchanged prior scores, preserved feedback and zero repeated model calls after completion. These tests check scoring behavior under known verdicts. The private WSL postings, actual Qwen verdicts and interview outcomes remain unmeasured.
+
+## Review strong skill matches that stop before weighting
+
+Version 0.0.28 uses criteria version 5. A mixed report combined 16 older reviews with two new ones. Both new jobs had strong measured coverage and no weighted evidence score. The reports did not identify the exact requirements or whether either applicant match was genuine.
+
+The local screen and the model now share the rules for disputed checks. A preliminary 5 with two disputes in three checks can reach verification. An ordinary duty may remain open subject to the same corroboration rule as a fresh score. A disagreement on method, scope or another task can trigger a focused Qwen search for résumé facts at 7.5/10 classical coverage with two or more matched groups. The cutoff for this additional search is a heuristic. Identifiers are validated locally. Only evidence and scope approval can close a dispute. A search that finds no proof leaves the gap intact. The fit formula, score floors, source budgets and scheduling are unchanged.
+
+A manual recheck reports the current command separately from older scores still available for a slot. The calendar report separates different criteria versions. A new offline correction can record an earlier opening date from the exact Himalayas listing URL. The public API supplies an update time and the website can show an earlier opening day. The command applies the verified day to the existing recency checks and leaves the link status alone. Other rows with unknown opening dates still rely on feed updates.
+
+### Controlled comparison
+
+The same synthetic roles, facts and scripted responses ran against versions 0.0.27 and 0.0.28. Work alignment was unchanged. The first two rows assume the additional reviews established the actual qualification.
+
+| Skill coverage | Result of looking for equivalent work | Previous fit | New fit | New local calls |
+| --- | --- | --- | --- | --- |
+| 10 | Both checks accept | 6 | 8 | 5 |
+| 7.5 | Both checks accept | 5 | 8 | 5 |
+| 7.5 | Scope missing | 5 | 6 | 5 |
+| 10 | Scope partial | 6 | 6 | 5 |
+| 10 | Evidence rejected | 6 | 6 | 4 |
+| 10 | No relevant fact | 6 | 6 | 3 |
+
+All 667 offline tests passed. A temporary inventory showed that repeating a completed review made no new model calls. A cached active listing older than the age cutoff was excluded after the date correction, including after a feed refresh. Mixed reports and a recheck spanning midnight counted the intended jobs. Live Qwen judgments and the private inventory remain untested. No external job searches or Discord deliveries ran in these tests.

@@ -46,6 +46,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="Show the local database and its row counts")
     show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
     show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
+    opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
+    opening.add_argument("url", help="Exact public Himalayas listing URL")
+    opening.add_argument("opened", type=date.fromisoformat, metavar="YYYY-MM-DD")
     ranker = commands.add_parser("ranker-status", help="Check shortlist CLI sign-ins without running inference")
     ranker.add_argument("--config", type=Path, default=Path("config.yaml"))
     sources = commands.add_parser("sources", help="List enabled job sources and the configured company boards")
@@ -212,6 +215,11 @@ def main(argv: list[str] | None = None) -> int:
             return int(any("replay_error" in item for item in report))
         upgrade_db_if_needed(db_path)
 
+        if args.command == "record-opening":
+            job_id = himalayas.record_opening(db_path, args.url, args.opened)
+            print(f"#{job_id} · opening date {args.opened} · used for recency and ordering")
+            return 0
+
         if args.command == "verify-matches":
             _preview_matches(db_path, args.config, args.rechecked_on)
             return 0
@@ -225,9 +233,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "triage":
             profile = args.profile or args.data_dir / "master_resume.yaml"
+            changed = []
+
+            def report_change(job_id, previous, score):
+                changed.append(job_id)
+                _show_change(job_id, previous, score)
+
             summary = triage_database(
                 db_path, args.config, profile, limit=args.limit, rescore=args.rescore, all_eligible=args.all,
-                rechecks_only=args.recheck_misses, report_recheck=_show_change if args.recheck_misses else None,
+                rechecks_only=args.recheck_misses, report_recheck=report_change if args.recheck_misses else None,
                 server=(lambda settings: model_server(settings, project_dir=args.config.parent))
                 if args.recheck_misses else None,
             )
@@ -235,10 +249,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
             if args.recheck_misses and summary.screened_rechecks:
                 print(f"Earlier hybrid misses checked locally {summary.screened_rechecks} · "
-                      f"skipped without enough supporting evidence {summary.skipped_rechecks}")
+                      f"skipped by local screen {summary.skipped_rechecks}")
+                if summary.skip_reasons:
+                    print("Local skips · " + " · ".join(f"{k} {v}" for k, v in sorted(summary.skip_reasons.items())))
             print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
             if args.recheck_misses:
-                _preview_matches(db_path, args.config)
+                _preview_matches(db_path, args.config, changed=changed)
             return int(bool(summary.failed))
 
         if args.command == "select":
@@ -274,21 +290,26 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _show_change(job_id, previous, score):
+    from jobagent.pipeline.misses import _fit_limits
+
     parts = score["assessment"].get("components", {})
     skill = parts.get("classical")
     semantic = parts.get("semantic")
+    limits = sorted(_fit_limits(score["assessment"]))
     print(f"#{job_id} · fit {previous} → {score['fit']} · work {score['work_alignment']} · "
-          f"skill coverage {skill if skill is not None else '–'} · "
-          f"verified evidence {semantic if semantic is not None else '–'}", flush=True)
+          f"skill coverage {skill if skill is not None else 'unavailable'} · "
+          f"verified evidence {semantic if semantic is not None else 'not calculated'}"
+          + (" · searched for equivalent work" if parts.get("fact_search") else "")
+          + (" · " + ", ".join(limits) if limits else ""), flush=True)
 
 
-def _preview_matches(db_path, config, day=None):
+def _preview_matches(db_path, config, day=None, *, changed=None):
     from jobagent.pipeline.misses import link_summary, recheck_summary
     from jobagent.pipeline.selection import preview_verified, selection_rules, verify_finalists
 
     # Long model runs can outlast a status check made at the start of triage.
     verify_finalists(db_path, load_filter_policy(config), selection_rules(config), datetime.now(UTC))
-    if report := recheck_summary(db_path, config, day):
+    if report := recheck_summary(db_path, config, day, only_ids=changed):
         print(report)
     blocked = []
     rows = preview_verified(db_path, config, blocked_links=blocked)
@@ -299,9 +320,13 @@ def _preview_matches(db_path, config, day=None):
     for row in rows:
         text = (f"#{row['id']} · {row['company']} · {row['title']} · {row['location'] or 'Location unspecified'} · "
                 f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
+        if changed is not None:
+            text += " · rescored this command" if row["id"] in changed else " · previously scored"
         credit = "Source: Himalayas · " if row["source"] == "himalayas" else ""
         if credit:
-            text += f" · feed update at discovery {(row['posted_at'] or 'unknown')[:10]} · original date unknown"
+            stamp = row["posted_at"] or "unknown"
+            text += (f" · opened {stamp}" if len(stamp) == 10 else
+                     f" · feed update at discovery {stamp[:10]} · original date unknown")
         for line in (text, credit + row["url"]):
             print("".join(c for c in line if c.isprintable()))
 

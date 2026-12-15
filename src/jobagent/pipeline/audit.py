@@ -31,7 +31,7 @@ def audit_summary(report):
         checks = assessment.get("checks", [])
         parts = assessment.get("components", {})
         fit_inputs = {k: parts[k] for k in ("classical", "semantic", "classical_weight", "matched",
-                                           "targets", "initial_fit", "second_look", "scope_bonus")
+                                           "targets", "initial_fit", "second_look", "fact_search", "scope_bonus")
                       if type(parts.get(k)) in (int, float, bool)}
         return {
             **scores(score),
