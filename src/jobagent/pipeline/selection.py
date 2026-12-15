@@ -1,4 +1,4 @@
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
@@ -97,6 +97,23 @@ class ScoreShortfall:
     below_fit_only: int
     below_both: int
     secondary_alignment: int = 0
+    one_below_fit: int = 0
+    closed: int = 0
+    unverified: int = 0
+
+    def explain(self) -> str:
+        """Summarize the unshown pool, which can include scores from earlier nights."""
+        parts = []
+        if self.below_fit_only:
+            parts.append(f"{self.below_fit_only} cleared work but missed fit "
+                         f"({self.one_below_fit} at {self.minimum_resume_fit - 1}/10, need {self.minimum_resume_fit}/10)")
+        if self.below_alignment_only:
+            parts.append(f"{self.below_alignment_only} missed work only")
+        if self.below_both:
+            parts.append(f"{self.below_both} missed both")
+        if self.closed or self.unverified:
+            parts.append(f"Passed both · {self.closed} closed · {self.unverified} unverified")
+        return "Recent unshown jobs · " + " · ".join(parts) if parts else ""
 
 
 @dataclass(frozen=True)
@@ -171,20 +188,28 @@ def selection_pool(
             {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp(), "historical_end": historical_end},
         )
         below_alignment = below_fit = below_both = 0
+        one_below_fit = closed = unverified = 0
         for row in candidates:
-            if _blocked(row, now) or row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
+            if row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
                 continue
             low_work, low_fit = row["work_alignment"] < _work_floor(row, policy, rules), row["fit"] < rules.fit
+            if _blocked(row, now):
+                if not low_work and not low_fit:
+                    closed += row["availability_status"] == "closed"
+                    unverified += row["availability_status"] == "unverified"
+                continue
             if low_work and low_fit:
                 below_both += 1
             elif low_work:
                 below_alignment += 1
             elif low_fit:
                 below_fit += 1
+                one_below_fit += row["fit"] == rules.fit - 1
             else:
                 qualified.append(row)
         if len(qualified) < len(available):
-            shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both, policy.secondary_alignment)
+            shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both,
+                                       policy.secondary_alignment, one_below_fit, closed, unverified)
     return available, qualified, shortfall, release
 
 
@@ -343,8 +368,9 @@ def read_daily_picks(
 
 def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_companies=frozenset()):
     live_at = live_at or datetime.now(UTC)
-    select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
-    return read_daily_picks(db_path, config_path, now=now or live_at, live_at=live_at)
+    selected = select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
+    saved, receipts = read_daily_picks(db_path, config_path, now=now or live_at, live_at=live_at)
+    return replace(saved, shortfall=selected.shortfall), receipts
 
 
 def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:

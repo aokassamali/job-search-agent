@@ -10,7 +10,7 @@ import pytest
 from jobagent.db import connect_db, save_discord_feedback, save_job_score, save_jobs
 from jobagent.discord_bot import DiscordSettings, JobAgentBot, PickActions, deliver_daily, deliver_health, load_discord_settings
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.selection import read_daily_picks, select_daily
+from jobagent.pipeline.selection import ScoreShortfall, read_daily_picks, select_daily
 from jobagent.scheduler import Night, Result
 
 
@@ -201,6 +201,27 @@ def test_empty_digest_distinguishes_deferred_scores_and_keeps_one_message(databa
     description = notice.embeds[0].description
     assert "among scored jobs" in description and "2 postings" in description
     assert "next nightly run" in description
+
+
+def test_empty_digest_separates_run_totals_from_unshown_pool_without_raw_errors(database, sample_data):
+    channel = FakeChannel()
+    selection, receipts = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+    night = Night(database, date.fromisoformat(selection.date), lambda: NOW)
+    night.save("fallback", Result(counts={
+        "providers": {"freehire": {"requests": 8, "imported": 3}, "headcount": {"error": "PRIVATE"}},
+        "outcomes": {"saved": 3, "rechecked": 1, "work": 2, "both": 1},
+        "deferred_scores": {"1": "PRIVATE"},
+    }))
+    night.save("fetch", Result(counts={"ok": 1, "sources": {"fixture": {"inserted": 5}}}))
+    selection = replace(selection, shortfall=ScoreShortfall(6, 8, 0, 12, 3, 8, 4, 0, 1))
+    for _ in range(2):
+        assert asyncio.run(deliver_daily(channel, database, SETTINGS, selection, receipts, BOT_ID)) == 0
+    notice, = channel.posts
+    message = notice.embeds[0].description
+    assert "1/1 scheduled feeds, 5 added · FreeHire 8 requests, 3 added · Headcount unavailable" in message
+    assert "This run · 3 scores saved (1 rechecked) · 2 cleared work · 1 cleared both" in message
+    assert "Recent unshown jobs · 12 cleared work but missed fit (4 at 7/10, need 8/10)" in message
+    assert "1 unverified" in message and "1 posting was deferred" in message and "PRIVATE" not in message
 
 
 def test_upgrade_edits_existing_cards_and_keeps_feedback_links(database, sample_data, add_pick):

@@ -17,7 +17,7 @@ from jobagent.pipeline.source_pilot import HEADCOUNT_CAP, SCHEMA, run_pilot, sto
 from jobagent.pipeline import triage
 from jobagent.pipeline.triage import _score_job as _grade_with_model
 from jobagent.providers.local import LocalModel
-from jobagent.scheduler import Night, Pipeline, Result, read_stages
+from jobagent.scheduler import Night, Pipeline, Result, read_stages, scoring_summary
 from jobagent.sources.boards import Board
 from jobagent.sources.pilot_feeds import freehire_record, stamp
 
@@ -144,6 +144,19 @@ def test_three_local_including_pilot_cache_skip_all_discovery_and_post_once(agen
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone() == (3,)
 
 
+def test_rechecks_count_even_if_score_table_does_not_grow(agent):
+    pipe, events = agent
+    add_local(pipe, "weak-fit", scored=True)
+    legacy = {"checks": [{"gap": "other", "requirement": "Originally posted on ExampleJobs"}]}
+    with connect_db(pipe.db) as connection:
+        connection.execute("UPDATE job_scores SET assessment=?", (json.dumps(legacy),))
+    night = Night(pipe.db, DAY, lambda: NOW)
+    result = asyncio.run(pipe.triage(night, {}, 0, 0, NOW, "local"))
+    assert events == ["score weak-fit"]
+    assert result.counts["scored"] == 0
+    assert result.counts["outcomes"] == {"saved": 1, "rechecked": 1, "work": 1, "both": 0}
+
+
 @pytest.mark.parametrize("free_pass", [True, False])
 def test_fallback_stops_at_three_and_checks_both_cutoffs(agent, monkeypatch, free_pass):
     pipe, events = agent
@@ -163,6 +176,10 @@ def test_fallback_stops_at_three_and_checks_both_cutoffs(agent, monkeypatch, fre
         assert db.execute("SELECT count(*) FROM jobs WHERE company IN ('outside','expired')").fetchone() == (0,)
     assert tick(pipe)
     assert events == expected
+    saved = 2 if free_pass else 3
+    assert scoring_summary(read_stages(pipe.db, DAY)) == (
+        f"{saved} scores saved (0 rechecked) · {saved} cleared work · 2 cleared both cutoffs"
+    )
 
 
 def test_optional_source_failure_does_not_block_other_provider_or_spend_more_after_full(agent,monkeypatch):

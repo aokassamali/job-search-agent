@@ -323,6 +323,32 @@ def test_underfilled_shortlist_counts_each_eligible_miss_once(database, sample_d
         counts = result.shortfall
         assert (counts.minimum_work_alignment, counts.minimum_resume_fit) == (6, 8)
         assert (counts.below_fit_only, counts.below_alignment_only, counts.below_both) == (2, 1, 1)
+        assert counts.one_below_fit == 1
+
+
+def test_delivery_explains_failed_links_separately_from_cutoffs(database, sample_data, add_score, monkeypatch):
+    from jobagent.pipeline import availability
+    from jobagent.pipeline.selection import delivery_picks
+
+    add_score("Data Analyst Closed")
+    add_score("Data Analyst Restricted")
+    add_score("Data Analyst Near", fit=7)
+    add_score("Data Analyst Below Work", fit=7, location="Dallas, TX", alignment=7)
+    add_score("Data Analyst Wrong Track", track="other", fit=7)
+    probed = []
+
+    def probe(url, title, now):
+        probed.append(title)
+        return availability.Availability("closed" if "Closed" in title else "unverified", "fixture", url)
+
+    monkeypatch.setattr(availability, "probe", probe)
+    for _ in range(2):
+        selection, linked = delivery_picks(database, sample_data.parent / "config.yaml", now=NOW, live_at=NOW)
+        assert not selection.picks and not linked
+        explanation = selection.shortfall.explain()
+        assert "1 cleared work but missed fit (1 at 7/10, need 8/10)" in explanation
+        assert "1 missed both" in explanation and "1 closed · 1 unverified" in explanation
+    assert sorted(probed) == ["Data Analyst Closed", "Data Analyst Restricted"]
 
 
 def test_select_is_repeatable_and_remembers_prior_picks(database, sample_data, add_score):

@@ -17,7 +17,7 @@ from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
 from jobagent.providers.shortlist import ReviewSettings, sign_in_status
-from jobagent.scheduler import Pipeline, Schedule
+from jobagent.scheduler import Pipeline, Schedule, deferred_scores, discovery_summary, read_stages
 from jobagent.service import run_service
 from jobagent.sources import himalayas
 from jobagent.sources.boards import load_boards, nightly_board_limit
@@ -96,7 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     misses.add_argument("--config", type=Path, default=Path("config.yaml"))
     misses.add_argument("--profile", type=Path)
     misses.add_argument("--per-fit", type=_positive_int, default=8, help="Sample size per fit score (default 8)")
-    misses.add_argument("--blind", action="store_true", help="Show local review links and criteria without scores")
+    view = misses.add_mutually_exclusive_group()
+    view.add_argument("--blind", action="store_true", help="Show local review links and criteria without scores")
+    view.add_argument("--summary", action="store_true", help="Show aggregate results without loading a profile or printing job text")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -181,7 +183,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "show-job":
             return _show_jobs(db_path, args.ids)
         if args.command == "audit-misses":
-            from jobagent.pipeline.misses import audit_misses
+            from jobagent.pipeline.misses import audit_misses, miss_summary
+            if args.summary:
+                print(miss_summary(db_path, args.config, args.date))
+                stages = read_stages(db_path, args.date)
+                if sources := discovery_summary(stages):
+                    print(sources)
+                print(f"Deferred scoring · {len(deferred_scores(stages))}")
+                return 0
             print(audit_misses(db_path, args.config, args.date, args.profile or args.data_dir / "master_resume.yaml",
                                per_fit=args.per_fit, blind=args.blind))
             return 0

@@ -99,6 +99,34 @@ def test_no_window_or_empty_band(database, sample_data, add):
     assert "0 jobs for review" in audit_misses(*args, DAY, None)
 
 
+def test_summary_counts_replacements_and_counts_each_gap_once_without_private_data(database, sample_data, add, capsys):
+    add(1, fit=2)
+    add(1, fit=7, at="2026-12-15T00:31:00Z", model="second",
+        checks=[{"gap": "method"}, {"gap": "method"}, {"gap": "private"}])
+    add(2, track="other")
+    add(3, fit=9, work=7, location="Dallas, TX")
+    add(4, fit=8, work=8, location="Dallas, TX")
+    add(5, fit=8, at="2026-12-15T01:30:00Z")
+    add(6)
+    with connect_db(database) as db:
+        db.execute("UPDATE job_scores SET assessment=json_set(assessment, '$.criteria_version', 2) WHERE job_id=4")
+        db.execute("UPDATE runs SET counts=?", (json.dumps({"deferred_scores": {"42": "private"}}),))
+        db.execute("""INSERT INTO runs (kind, run_date, status, started_at, finished_at, counts)
+                      VALUES ('fallback', '2026-12-14', 'succeeded', '2026-12-14T23:00:00Z', '2026-12-14T23:25:00Z', ?)""",
+                   (json.dumps({"providers": {"freehire": {"requests": 8, "imported": 3, "error": "private"}}}),))
+    before = database.read_bytes()
+    assert main(["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(),
+                 "--config", str(sample_data.parent / "config.yaml"), "--summary"]) == 0
+    output = capsys.readouterr().out
+    assert "5 saved scores" in output and "criteria versions {1: 4, 2: 1}" in output
+    assert "Other track 1 · below work 1 · cleared work 3 · cleared both 1" in output
+    assert "{6: 1, 7: 1, 8: 1}" in output and "{'method': 2}" in output
+    assert "one flagged check · 1 (partial duty only · 1)" in output
+    assert "FreeHire 8 requests, 3 added" in output and "Deferred scoring · 1" in output
+    assert not any(x in output for x in ("private", "sensitive", "Analyst", "Proficiency"))
+    assert database.read_bytes() == before
+
+
 def test_lexical_signal_counts_distinct_mentions_only():
     assert _mentions("NoSQL, JavaScript, R&D, SASs, PySpark") == set()
     assert _mentions("Power BI and PowerBI, SQL or R, randomized trials and A/B tests") == {

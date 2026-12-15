@@ -24,9 +24,9 @@ _SCORES = """
         WHERE score_revision = ? AND work_alignment IS NOT NULL AND julianday(scored_at) BETWEEN ? AND ?
     )
     SELECT j.id, j.title, j.company, j.location, j.raw_text, j.salary_bands, j.url,
-           s.fit, s.work_alignment, s.assessment
+           s.fit, s.work_alignment, s.assessment, s.track
     FROM scored s JOIN jobs j ON j.id = s.job_id
-    WHERE s.n = 1 AND s.track <> 'other' AND s.fit IN (?, ?)
+    WHERE s.n = 1
 """
 # Count distinct mentions, never individual requirements. A posting can give alternatives.
 _TOOLS = re.compile(
@@ -43,9 +43,7 @@ def _mentions(text):
     return names | (_METHODS & terms(text).keys())
 
 
-def _sample(db_path, config, day, per_fit):
-    policy, rules = load_filter_policy(config), selection_rules(config)
-    bands = {score: [] for score in (rules.fit - 1, rules.fit - 2) if score > 0}
+def _window(db_path, day, fit_scores=None):
     with connect_db(db_path, read_only=True) as db:
         check_schema(db)
         db.row_factory = sqlite3.Row
@@ -55,9 +53,52 @@ def _sample(db_path, config, day, per_fit):
         """, (day.isoformat(),)).fetchone()
         if start is None or end is None:
             raise ValueError(f"No completed scoring window for {day}.")
-        for row in db.execute(_SCORES, (SCORE_REVISION, start, end, rules.fit - 1, rules.fit - 2)):
-            if row["work_alignment"] >= _work_floor(row, policy, rules):
-                bands[row["fit"]].append(row)
+        query = _SCORES
+        if fit_scores is not None:
+            query += " AND s.track <> 'other' AND s.fit IN (?, ?)"
+        yield from db.execute(query, (SCORE_REVISION, start, end, *(fit_scores or ())))
+
+
+def miss_summary(db_path, config, day):
+    """Inspect scores still present in the run window, including replacement scores."""
+    policy, rules = load_filter_policy(config), selection_rules(config)
+    versions, fit, gaps = Counter(), Counter(), Counter()
+    other = low_work = both = single = partial_duty = 0
+    for row in _window(db_path, day):
+        assessment = json.loads(row["assessment"])
+        version = assessment.get("criteria_version", 1)
+        versions[version if type(version) is int else 0] += 1
+        if row["track"] == "other":
+            other += 1
+        elif row["work_alignment"] < _work_floor(row, policy, rules):
+            low_work += 1
+        else:
+            fit[row["fit"]] += 1
+            if row["fit"] >= rules.fit:
+                both += 1
+            else:
+                # Multiple checks on one posting can cite the same gap.
+                flags = _gaps(assessment.get("checks", []))
+                if len(flags) == 1:
+                    single += 1
+                    partial_duty += flags[0].get("type") == "duty" and flags[0].get("support") == "partial"
+                gaps.update({c["gap"] for c in flags
+                             if c["gap"] in {"tenure", "tool", "scope", "ownership", "method", "credential", "other"}})
+    return "\n".join([
+        f"{day} · {versions.total()} saved scores in run window · criteria versions {dict(sorted(versions.items()))}",
+        f"Other track {other} · below work {low_work} · cleared work {fit.total()} · cleared both {both}",
+        f"Fit among work passes (need {rules.fit}/10) · {dict(sorted(fit.items()))}",
+        f"Jobs per gap among fit-only misses (can overlap) · {dict(sorted(gaps.items()))}",
+        f"Fit-only misses with one flagged check · {single} (partial duty only · {partial_duty})",
+    ])
+
+
+def _sample(db_path, config, day, per_fit):
+    policy, rules = load_filter_policy(config), selection_rules(config)
+    bands = {score: [] for score in (rules.fit - 1, rules.fit - 2) if score > 0}
+    for row in _window(db_path, day, (rules.fit - 1, rules.fit - 2)):
+        if row["work_alignment"] >= _work_floor(row, policy, rules):
+            bands[row["fit"]].append(row)
 
     def order(row):
         return sha256(f"{day}:{row['id']}".encode()).digest()

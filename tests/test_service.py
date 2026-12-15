@@ -299,7 +299,8 @@ def test_cli_catchup_sends_one_empty_day_through_discord_client_and_skips_repeat
     monkeypatch.setattr("discord.http.HTTPClient.send_message", send)
     command = ["--data-dir", str(database.parent), "run", "--config", str(sample_data.parent / "config.yaml")]
     assert main(command) == main(command) == 0
-    assert contents == ["No qualifying picks today."]
+    assert len(contents) == 1 and contents[0].startswith("No qualifying picks today.")
+    assert "scheduled feeds" in contents[0] and "This run · 0 scores saved" in contents[0]
     login.assert_awaited_once()
 
 

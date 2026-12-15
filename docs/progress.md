@@ -298,3 +298,11 @@ Controlled comparisons used synthetic postings and résumé facts. The test revi
 | Doctoral requirement under a parenthesized minimum heading, bachelor's profile | 6 | 3 |
 
 All 589 tests passed with locked dependencies. The comparison checks the decision rules only. It cannot predict the private model's new scores. Check the next eligible replays in WSL and obtain independent fit labels before changing the scoring formula.
+
+## Diagnosing empty daily shortlists
+
+Version 0.0.24 adds source activity and scoring outcomes to empty daily Discord notices. Scheduled saves now count rechecks even when they replace an existing score. The counters and the score commit together. The delivery notice separately describes recent unshown jobs, including fit misses one point below the cutoff and jobs that passed both cutoffs but failed availability checks.
+
+The read-only `audit-misses --date YYYY-MM-DD --summary` command reports the criteria versions still present for the scoring window, scores that cleared the market-specific work floor, the fit distribution, gap counts by job, source activity and deferrals. Later score replacements can change historical totals. The report uses current thresholds. It requires no private profile or external requests.
+
+All 593 tests passed with locked dependencies. Tests cover process termination and recovery, replacement scores, retries across multiple discovery pages, secondary markets, distinct gap counts, restricted and closed links, and idempotent Discord delivery. The checks used temporary data and simulated providers. No scoring, budget, eligibility or scheduling policy changed. The December 15 diagnosis still requires the local WSL records.

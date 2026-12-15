@@ -92,6 +92,44 @@ def deferred_scores(stages: dict[str, Stage]) -> dict[int, str]:
     }
 
 
+def discovery_summary(stages: dict[str, Stage]) -> str:
+    """Report source activity without publishing API errors or source payloads."""
+    sources = []
+    if fetch := stages.get("fetch"):
+        feeds = fetch.counts.get("sources", {})
+        added = sum(item.get("inserted", 0) for item in feeds.values())
+        sources.append(f"{fetch.counts.get('ok', 0)}/{len(feeds)} scheduled feeds, {added} added")
+    if fallback := stages.get("fallback"):
+        providers = fallback.counts.get("providers", {})
+        for key, name in (("freehire", "FreeHire"), ("headcount", "Headcount")):
+            if key in providers:
+                detail = providers[key]
+                requests = detail.get("requests", 0)
+                if not requests and detail.get("error"):
+                    sources.append(f"{name} unavailable (0 requests)")
+                else:
+                    sources.append(f"{name} {requests} requests, {detail.get('imported', 0)} added")
+    return " · ".join(sources)
+
+
+def scoring_summary(stages: dict[str, Stage]) -> str:
+    """Count successful saves, including replacements that don't grow job_scores."""
+    scoring = [stages[k].counts for k in ("local", "fallback", "triage") if k in stages]
+    if not scoring:
+        return ""
+    if all("outcomes" in c for c in scoring):
+        saved, rechecked, work, both = (sum(c["outcomes"][k] for c in scoring)
+                                       for k in ("saved", "rechecked", "work", "both"))
+        label = "score" if saved == 1 else "scores"
+        return (f"{saved} {label} saved ({rechecked} rechecked) · {work} cleared work · "
+                f"{both} cleared both cutoffs")
+    # Older or partly upgraded runs recorded only the growth of the score table.
+    snapshots = [c for c in scoring if "score_total" in c]
+    scored = (max(c["score_total"] for c in snapshots) - min(c["baseline"] for c in snapshots)
+              if snapshots else sum(c.get("scored", 0) for c in scoring))
+    return f"{scored} newly scored"
+
+
 @contextmanager
 def scheduler_lock(db: Path):
     # On WSL/Linux the kernel releases this lock even after SIGKILL.
@@ -198,20 +236,37 @@ class Pipeline:
         if baseline is None:
             baseline = self.score_count()
         counts = {**previous, "sources": sources, "inserted": inserted, "baseline": baseline}
+        if "baseline" not in previous:
+            counts["outcomes"] = dict(saved=0, rechecked=0, work=0, both=0)
+        elif "outcomes" in previous:
+            counts["outcomes"] = previous["outcomes"].copy()
         night.save(stage, Result("running", counts))
+
+        def record_score(rechecked, cleared_work, fit, conn):
+            # Commit these counters with the score. An interrupted stage can resume
+            # even when a replacement did not increase the size of job_scores.
+            if "outcomes" in counts:
+                outcomes = counts["outcomes"].copy()
+                outcomes["saved"] += 1
+                outcomes["rechecked"] += rechecked
+                outcomes["work"] += cleared_work
+                outcomes["both"] += cleared_work and fit >= self.rules.fit
+                conn.execute("UPDATE runs SET counts=json_set(counts, '$.outcomes', json(?)) WHERE run_date=? AND kind=?",
+                             (json.dumps(outcomes), night.day.isoformat(), stage))
+                counts["outcomes"] = outcomes
 
         def record_deferred(job_id, reason):
             # The per-job progress checkpoint below includes this ID, even across restarts.
             counts.setdefault("deferred_scores", {})[str(job_id)] = reason
 
         def record_calls(calls, invalid):
-            night.save(stage, Result("running", {
-                **counts, "calls": previous.get("calls", 0) + calls, "invalid": previous.get("invalid", 0) + invalid,
-            }))
+            counts.update(calls=previous.get("calls", 0) + calls, invalid=previous.get("invalid", 0) + invalid)
+            night.save(stage, Result("running", counts))
 
         run = await asyncio.to_thread(
             triage_database, self.db, self.config, self.profile, now=as_of, server=model_server,
-            report_calls=record_calls, skip_ids=deferred_scores(night.stages), report_deferred=record_deferred,
+            report_calls=record_calls, report_score=record_score,
+            skip_ids=deferred_scores(night.stages), report_deferred=record_deferred,
         )
         total_scores = self.score_count()
         counts.update(scored=total_scores - baseline, score_total=total_scores, pending=len(run.failed), shortlist_full=run.shortlist_full,
@@ -305,6 +360,8 @@ class Pipeline:
         if not count and not complete:
             return Result("partial", {"picks": 0}, "Waiting for scheduled sources and triage before posting an empty day")
         counts = {"picks": count}
+        if not count and selection.shortfall:
+            counts["shortfall"] = selection.shortfall.explain()
         if selection.ranking:
             counts["ranking"] = selection.ranking
         return Result(counts=counts)
@@ -428,10 +485,7 @@ def health_line(night: Night, schedule: Schedule) -> str:
         summary.append(f"HiringCafe {sum(s['inserted'] for s in cafe)} new from {sum(s['fetched'] for s in cafe)} results")
     scoring = [stages[name].counts for name in ("local", "triage", "fallback") if name in stages]
     if scoring:
-        snapshots = [c for c in scoring if "score_total" in c]
-        scored = (max(c["score_total"] for c in snapshots) - min(c["baseline"] for c in snapshots)
-                  if snapshots else sum(c.get("scored", 0) for c in scoring))
-        summary.append(f"{scored} newly scored")
+        summary.append(scoring_summary(stages))
         invalid, calls = (sum(c.get(key, 0) for c in scoring) for key in ("invalid", "calls"))
         if invalid * 10 > calls:
             summary.append(f"{invalid}/{calls} model replies failed JSON validation")
@@ -447,6 +501,8 @@ def health_line(night: Night, schedule: Schedule) -> str:
             summary.append(f"{count} pick(s)")
         else:
             summary.append("no qualifying picks among scored jobs" if deferred else "no qualifying picks")
+            if selected.counts.get("shortfall"):
+                summary.append(selected.counts["shortfall"])
         if selected.counts.get("ranking"):
             summary.append(selected.counts["ranking"])
     for name in ("local", "fetch", "triage", "fallback", "select", "post"):

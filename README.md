@@ -147,6 +147,18 @@ The summary shows both scores, total inference time, per-call token counts when 
 
 When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
+### Diagnose an empty shortlist
+
+Use the date from Discord. This command reads existing SQLite records, needs no résumé or API keys and makes no calls to the model or the job sources.
+
+```sh
+uv run --offline --no-sync jobagent audit-misses --date 2026-12-15 --summary
+```
+
+The summary shows the saved scores still available for that run, the work and fit thresholds they cleared, the fit distribution, the most common gaps, source activity and deferred jobs. Each job counts once per gap category and can have multiple categories. One flagged check can leave other checks unverified. Criteria version 2 includes the updated handling of administrative requirements from version 0.0.23. A later rescore can replace an older result.
+
+On an empty day, Discord separates **This run** from **Recent unshown jobs**. The first counts successful score saves, including rechecks, before link verification. The second includes eligible scores from previous nights and shows how many jobs missed each cutoff or passed both but had closed or unverified links. A deferred posting has no completed assessment from that attempt. It can be retried on a later night if still eligible.
+
 ### Inspect jobs just below the fit cutoff
 
 Use the date on the daily digest, including a day with no picks. First review the jobs locally without seeing scores. Then compare your judgment with the saved checks for the same sample.

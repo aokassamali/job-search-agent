@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from functools import wraps
@@ -450,6 +450,7 @@ def save_job_score(
     refresh_unshown: bool = False,
     expected_posting: Job | None = None,
     pick_date: str | None = None,
+    on_saved: Callable[[sqlite3.Connection], None] | None = None,
 ) -> bool:
     with connect_db(path) as connection:
         cursor = connection.execute(
@@ -489,6 +490,8 @@ def save_job_score(
         )
         if cursor.rowcount == 1:
             connection.execute("DELETE FROM triage_checkpoints WHERE job_id=?", (job_id,))
+            if on_saved:
+                on_saved(connection)
             return True
         return False
 

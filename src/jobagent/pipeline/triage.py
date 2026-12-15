@@ -3,9 +3,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from hashlib import sha256
 import json
 import re
+import sqlite3
 from math import ceil
 from pathlib import Path
 from textwrap import shorten
@@ -172,6 +174,7 @@ def triage_database(
     now: datetime | None = None,
     server: Callable[[TriageSettings], AbstractContextManager] | None = None,
     report_calls: Callable[[int, int], None] | None = None,
+    report_score: Callable[[bool, bool, int, sqlite3.Connection], None] | None = None,
     skip_ids: Collection[int] = (),
     report_deferred: Callable[[int, str], None] | None = None,
 ) -> TriageRun:
@@ -257,9 +260,15 @@ def triage_database(
                     if report_calls:
                         report_calls(calls, invalid)
                     if score is not None:
+                        on_saved = None
+                        if report_score:
+                            job = stored_job.posting
+                            floor = policy.alignment_floor(job.location, job.raw_text, job.salary_bands, rules.alignment)
+                            work_pass = score["track"] in needed_tracks and score["work_alignment"] >= floor
+                            on_saved = partial(report_score, stored_job.recheck, work_pass, score["fit"])
                         saved = save_job_score(
                             db_path, job_id, model.model, score, refresh_unshown=rescore or stored_job.recheck,
-                            pick_date=pick_date, expected_posting=stored_job.posting,
+                            pick_date=pick_date, expected_posting=stored_job.posting, on_saved=on_saved,
                         )
                         scored += saved
                         if (stop_when_full and saved and score["track"] in needed_tracks

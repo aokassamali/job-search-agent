@@ -351,5 +351,6 @@ def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
     assert [counts[k] for k in ("jobs", "job_scores", "picks", "feedback")] == [2, 2, 2, 1]
     triaged = read_stages(pipeline.db, day)["triage"].counts
     assert (triaged["scored"], triaged["calls"]) == (2, 2)
+    assert triaged["outcomes"] == {"saved": 2, "rechecked": 0, "work": 2, "both": 2}
     with connect_db(pipeline.db) as conn:
         assert conn.execute("SELECT rank, discord_message_id FROM picks ORDER BY rank").fetchall() == [(1, "100"), (2, "101")]

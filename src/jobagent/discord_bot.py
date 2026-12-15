@@ -12,7 +12,7 @@ import discord
 
 from jobagent.db import link_pick_message, save_discord_feedback, superseded_pick_deliveries
 from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
-from jobagent.scheduler import deferred_scores, read_stages
+from jobagent.scheduler import deferred_scores, discovery_summary, read_stages, scoring_summary
 
 
 _TRACK_NAMES = {"da": "Data Analyst", "ds": "Data Scientist", "mle": "ML Engineer", "biz": "Business and Finance"}
@@ -148,6 +148,22 @@ def _history_since_day(channel, day: str):
     return channel.history(limit=None, after=start, oldest_first=False)
 
 
+def _empty_summary(stages, shortfall):
+    """One daily notice. Keep run totals separate from the multi-day candidate pool."""
+    deferred = len(deferred_scores(stages))
+    lines = ["No qualifying picks among scored jobs." if deferred else "No qualifying picks today."]
+    if sources := discovery_summary(stages):
+        lines.append(sources)
+    if summary := scoring_summary(stages):
+        lines.append(f"This run · {summary}")
+    if shortfall and (reason := shortfall.explain()):
+        lines.append(reason)
+    if deferred:
+        label = "posting" if deferred == 1 else "postings"
+        lines.append(f"Scoring for {deferred} {label} was deferred until the next nightly run.")
+    return "\n".join(lines)
+
+
 async def deliver_daily(
     channel: discord.TextChannel,
     db_path: Path,
@@ -211,14 +227,7 @@ async def deliver_daily(
         summary_text = f"Ranked picks today · {count}"
     else:
         stages = await asyncio.to_thread(read_stages, db_path, date.fromisoformat(selection.date))
-        deferred = len(deferred_scores(stages))
-        summary_text = "No qualifying picks today."
-        if deferred:
-            label = "posting" if deferred == 1 else "postings"
-            summary_text = (
-                f"No qualifying picks among scored jobs. Scoring for {deferred} {label} "
-                "was deferred until the next nightly run."
-            )
+        summary_text = _empty_summary(stages, selection.shortfall)
     summary = discord.Embed(
         title=f"Daily shortlist · {selection.date}",
         description=summary_text,
