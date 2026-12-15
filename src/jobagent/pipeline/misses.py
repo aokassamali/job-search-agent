@@ -1,16 +1,19 @@
 """Inspect near misses from a scheduled scoring window without rerunning any stage."""
 
 from collections import Counter
+from dataclasses import fields
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 import re
 import sqlite3
 from textwrap import shorten
 
-from jobagent.db import SCORE_REVISION, check_schema, connect_db
-from jobagent.pipeline.filters import load_filter_policy
+from jobagent.db import SCORE_REVISION, StoredJob, check_schema, connect_db
+from jobagent.pipeline.filters import evaluate_job, load_filter_policy
 from jobagent.pipeline.matching import Requirements, terms
-from jobagent.pipeline.qualifications import documented_years
+from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.qualifications import CRITERIA_VERSION, documented_years
 from jobagent.pipeline.selection import _work_floor, selection_rules
 from jobagent.pipeline.triage import load_profile
 
@@ -18,14 +21,19 @@ from jobagent.pipeline.triage import load_profile
 # Filter *before* choosing a model's latest result. A later night can have another model's score.
 _SCORES = """
     WITH scored AS (
-        SELECT job_id, track, fit, work_alignment, assessment,
+        SELECT job_id, track, fit, work_alignment, assessment, years_required,
                row_number() OVER (PARTITION BY job_id ORDER BY julianday(scored_at) DESC, rowid DESC) AS n
         FROM job_scores
         WHERE score_revision = ? AND work_alignment IS NOT NULL AND julianday(scored_at) BETWEEN ? AND ?
     )
-    SELECT j.id, j.title, j.company, j.location, j.raw_text, j.salary_bands, j.url,
-           s.fit, s.work_alignment, s.assessment, s.track
+    SELECT j.*, s.fit, s.work_alignment, s.assessment, s.track, s.years_required,
+           a.status AS link_status, a.reason AS link_reason, a.checked_at, a.retry_after,
+           p.pick_date, p.discord_message_id IS NOT NULL AS delivered,
+           EXISTS(SELECT 1 FROM feedback f WHERE f.job_id=j.id) AS feedback,
+           (? - 2440587.5) * 86400 AS window_end
     FROM scored s JOIN jobs j ON j.id = s.job_id
+    LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
+    LEFT JOIN picks p ON p.job_id=j.id
     WHERE s.n = 1
 """
 # Count distinct mentions, never individual requirements. A posting can give alternatives.
@@ -56,18 +64,55 @@ def _window(db_path, day, fit_scores=None):
         query = _SCORES
         if fit_scores is not None:
             query += " AND s.track <> 'other' AND s.fit IN (?, ?)"
-        yield from db.execute(query, (SCORE_REVISION, start, end, *(fit_scores or ())))
+        yield from db.execute(query, (SCORE_REVISION, start, end, end, *(fit_scores or ())))
+
+
+def _outcome(row, policy, day):
+    """The availability table retains one check per URL. Never backdate a later check."""
+    if row["pick_date"] == day.isoformat():
+        return "delivery recorded" if row["delivered"] else "reserved without a delivery receipt"
+    if row["pick_date"] and row["pick_date"] < day.isoformat():
+        return "previous pick"
+    if row["feedback"]:
+        return "feedback on file"
+    end = row["window_end"]
+    if row["checked_at"] and row["checked_at"] > end + .001:
+        return "link checked again after this run"
+    job = Job(**{f.name: row[f.name] for f in fields(Job)})
+    decision = evaluate_job(StoredJob(row["id"], job, row["first_seen_at"], False), policy,
+                            cutoff=datetime.fromtimestamp(end, UTC) - timedelta(days=policy.max_age_days),
+                            scored_years=row["years_required"])
+    if not decision.eligible:
+        return f"stored posting fails {decision.reason}"
+    if row["link_status"] in {"unverified", "closed"}:
+        reason = row["link_reason"] or ""
+        safe = reason in {"access challenge", "no job-specific acceptance signal", "ATS record unconfirmed",
+                          "application destination explicitly closed", "destination could not be verified",
+                          "no unique employer application destination", "posting deadline passed",
+                          "redirect or link to general careers page"} or re.fullmatch(r"HTTP \d{3}", reason)
+        return f"last link check {row['link_status']}" + (f" ({reason})" if safe else "")
+    if row["link_status"] == "active":
+        return "active check expired" if row["retry_after"] <= end else "active, no pick recorded for this run"
+    return "no matching link check on file"
 
 
 def miss_summary(db_path, config, day):
     """Inspect scores still present in the run window, including replacement scores."""
     policy, rules = load_filter_policy(config), selection_rules(config)
     versions, fit, gaps = Counter(), Counter(), Counter()
+    passes = []
+    reviewed = moved_up = moved_down = 0
     other = low_work = both = single = partial_duty = 0
     for row in _window(db_path, day):
         assessment = json.loads(row["assessment"])
         version = assessment.get("criteria_version", 1)
         versions[version if type(version) is int else 0] += 1
+        components = assessment.get("components", {})
+        if components:
+            reviewed += bool(components.get("second_look"))
+            old = assessment.get("previous", {}).get("fit", components.get("initial_fit", row["fit"]))
+            moved_up += old < rules.fit <= row["fit"]
+            moved_down += old >= rules.fit > row["fit"]
         if row["track"] == "other":
             other += 1
         elif row["work_alignment"] < _work_floor(row, policy, rules):
@@ -76,6 +121,7 @@ def miss_summary(db_path, config, day):
             fit[row["fit"]] += 1
             if row["fit"] >= rules.fit:
                 both += 1
+                passes.append(f"#{row['id']} · {_outcome(row, policy, day)}")
             else:
                 # Multiple checks on one posting can cite the same gap.
                 flags = _gaps(assessment.get("checks", []))
@@ -90,6 +136,9 @@ def miss_summary(db_path, config, day):
         f"Fit among work passes (need {rules.fit}/10) · {dict(sorted(fit.items()))}",
         f"Jobs per gap among fit-only misses (can overlap) · {dict(sorted(gaps.items()))}",
         f"Fit-only misses with one flagged check · {single} (partial duty only · {partial_duty})",
+        *([f"Second reviews {reviewed} · crossed fit cutoff upward {moved_up} · downward {moved_down}"]
+          if versions[CRITERIA_VERSION] else []),
+        *passes,
     ])
 
 

@@ -16,6 +16,7 @@ from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
+from jobagent.providers.server import model_server
 from jobagent.providers.shortlist import ReviewSettings, sign_in_status
 from jobagent.scheduler import Pipeline, Schedule, deferred_scores, discovery_summary, read_stages
 from jobagent.service import run_service
@@ -79,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of eligible postings to process")
     triage_parser.add_argument("--rescore", action="store_true", help="Refresh eligible, unshown scores")
     triage_parser.add_argument("--all", action="store_true", help="Score the entire eligible queue for evaluation")
+    triage_parser.add_argument("--recheck-misses", action="store_true",
+                               help="Revisit affected unshown scores with the installed model, then preview verified jobs")
     audit = commands.add_parser("audit-picks", help="Inspect a saved digest and optionally replay it locally")
     audit.add_argument("--date", type=date.fromisoformat, required=True)
     audit.add_argument("--config", type=Path, default=Path("config.yaml"))
@@ -115,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
         commands.add_parser(command, help=planned_help, description=planned_help)
 
     args = parser.parse_args(argv)
+    if args.command == "triage" and args.recheck_misses and (args.all or args.rescore):
+        parser.error("--recheck-misses cannot be combined with --all or --rescore")
     if args.command in _PLANNED_COMMANDS:
         milestone, _ = _PLANNED_COMMANDS[args.command]
         print(f"{args.command} is planned for milestone {milestone}.", file=sys.stderr)
@@ -211,10 +216,17 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "triage":
             profile = args.profile or args.data_dir / "master_resume.yaml"
-            summary = triage_database(db_path, args.config, profile, limit=args.limit, rescore=args.rescore, all_eligible=args.all)
+            summary = triage_database(
+                db_path, args.config, profile, limit=args.limit, rescore=args.rescore, all_eligible=args.all,
+                rechecks_only=args.recheck_misses, report_recheck=_show_change if args.recheck_misses else None,
+                server=(lambda settings: model_server(settings, project_dir=args.config.parent))
+                if args.recheck_misses else None,
+            )
             for job_id, error in summary.failed:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
             print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
+            if args.recheck_misses:
+                _preview_matches(db_path, args.config)
             return int(bool(summary.failed))
 
         if args.command == "select":
@@ -247,6 +259,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"jobagent could not {args.command} {db_path}. {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _show_change(job_id, previous, score):
+    parts = score["assessment"].get("components", {})
+    skill = parts.get("classical")
+    semantic = parts.get("semantic")
+    print(f"#{job_id} · fit {previous} → {score['fit']} · work {score['work_alignment']} · "
+          f"skill coverage {skill if skill is not None else '–'} · "
+          f"verified evidence {semantic if semantic is not None else '–'}", flush=True)
+
+
+def _preview_matches(db_path, config):
+    from jobagent.pipeline.selection import preview_verified
+
+    rows = preview_verified(db_path, config)
+    label = "job" if len(rows) == 1 else "jobs"
+    print(f"{len(rows)} verified {label} available for open slots. Preview only. No reservations or Discord messages.")
+    for row in rows:
+        text = (f"#{row['id']} · {row['company']} · {row['title']} · {row['location'] or 'Location unspecified'} · "
+                f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
+        for line in (text, row["url"]):
+            print("".join(c for c in line if c.isprintable()))
 
 
 def _show_jobs(db_path, job_ids):

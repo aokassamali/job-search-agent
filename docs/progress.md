@@ -306,3 +306,30 @@ Version 0.0.24 adds source activity and scoring outcomes to empty daily Discord 
 The read-only `audit-misses --date YYYY-MM-DD --summary` command reports the criteria versions still present for the scoring window, scores that cleared the market-specific work floor, the fit distribution, gap counts by job, source activity and deferrals. Later score replacements can change historical totals. The report uses current thresholds. It requires no private profile or external requests.
 
 All 593 tests passed with locked dependencies. Tests cover process termination and recovery, replacement scores, retries across multiple discovery pages, secondary markets, distinct gap counts, restricted and closed links, and idempotent Discord delivery. The checks used temporary data and simulated providers. No scoring, budget, eligibility or scheduling policy changed. The December 15 diagnosis still requires the local WSL records.
+
+## Hybrid résumé fit and targeted second reviews
+
+Version 0.0.25 uses criteria version 3. Work alignment remains separate. The local model verifies evidence and scope, and a deterministic skill and experience score contributes up to 30% of fit. These are starting weights. The scorer has no trained coefficients or new dependencies. One ordinary duty can remain open when other verified work is strong. The reason and quoted duty identify the gap. Missing mandatory qualifications and explicit experience limits still apply.
+
+A targeted recheck revisits eligible, unshown earlier near misses in posting order, with applied, skipped and already selected roles excluded. The next scheduled run handles this automatically. The optional command `triage --recheck-misses` uses the installed model, prints score changes, and previews verified openings locally without reserving ranks. Existing search budgets, scheduling and Discord delivery rules stay in force. Run a historical `audit-misses --summary` before rechecks to inspect the previous scoring window and available evidence for any job that passed both thresholds. The latest cached link status can change over time.
+
+### Controlled comparison
+
+The same synthetic postings, profiles and scripted model responses ran against the 0.0.24 tree and the new code. Work scores stayed constant. All figures below are résumé fit out of ten.
+
+| Scenario | Previous | Hybrid |
+| --- | --- | --- |
+| One partial reporting duty, three verified quantitative duties | 6 | 8 |
+| One unsupported reporting duty, three verified quantitative duties | 6 | 8 |
+| Omitted SQL evidence accepted on both checks | 6 | 8 |
+| Omitted SQL evidence rejected | 6 | 6 |
+| Missing production infrastructure experience | 6 | 6 |
+| Optimistic verdict with no matching listed skills | 8 | 6 |
+| Strong direct evidence | 8 | 8 |
+| Senior platform role with tenure and ownership gaps | 6 | 6 |
+| Operations research role with mandatory graduate degree | 3 | 3 |
+| Strategy and operations match | 8 | 8 |
+
+The three improved examples used four calls instead of two. A failed evidence check stopped after three. The remaining six cases used the same number of calls as before. No private profile, live WSL inference, external search or Discord post was used. The results check the scoring rules. Actual changes in shortlist quality need local reviews and later interview outcomes.
+
+All 615 offline tests passed with locked dependencies. The suite covers independent work scoring, alternative evidence acceptance and rejection, incomplete reviews, selective retries, saved feedback, availability diagnostics and the WSL preview.

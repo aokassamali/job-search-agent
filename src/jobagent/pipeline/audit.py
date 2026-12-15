@@ -27,9 +27,15 @@ def audit_summary(report):
     def run(result):
         stages = result.get("stages", [])
         score = result.get("replay") or {}
-        checks = score.get("assessment", score).get("checks", [])
+        assessment = score.get("assessment", score)
+        checks = assessment.get("checks", [])
+        parts = assessment.get("components", {})
+        fit_inputs = {k: parts[k] for k in ("classical", "semantic", "classical_weight", "matched",
+                                           "targets", "initial_fit", "second_look", "scope_bonus")
+                      if type(parts.get(k)) in (int, float, bool)}
         return {
             **scores(score),
+            **({"fit_inputs": fit_inputs} if fit_inputs else {}),
             **({"evidence_counts": evidence_counts(checks)} if checks else {}),
             **{k: result[k] for k in ("model_calls", "inference_ms", "reasoning_observed",
                                       "failed_stage", "mode_warning") if k in result},

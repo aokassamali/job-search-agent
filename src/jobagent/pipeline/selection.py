@@ -345,6 +345,16 @@ def select_daily(
         return DailySelection(pick_date, picks, shortfall, ranking_note(connection, pick_date))
 
 
+def preview_verified(db_path: Path, config_path: Path):
+    """Read currently verified openings without reserving a rank, invoking a reviewer or contacting a source."""
+    now = datetime.now(UTC)
+    policy, rules = load_filter_policy(config_path), selection_rules(config_path)
+    with connect_db(db_path, read_only=True) as conn:
+        ranks, rows, _, _ = selection_pool(conn, policy, rules, now)
+        active = [row for row in rows if row["availability_status"] == "active" and row["retry_after"] > now.timestamp()]
+        return sorted(active, key=lambda r: _rank_key(r, set()))[:len(ranks)]
+
+
 def read_daily_picks(
     db_path: Path,
     config_path: Path,

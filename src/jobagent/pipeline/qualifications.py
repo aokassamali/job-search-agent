@@ -7,7 +7,7 @@ import re
 from jobagent.pipeline.descriptions import administrative_criterion, degree_levels, degree_requirement
 
 
-CRITERIA_VERSION = 2
+CRITERIA_VERSION = 3
 
 
 _UNFINISHED = re.compile(
@@ -180,16 +180,21 @@ def gap_category(gap, line):
     return gap
 
 
-def needs_criteria_review(assessment):
-    """Revisit an old result only when a flagged check matches a corrected rule."""
-    if assessment.get("criteria_version", 1) >= CRITERIA_VERSION:
+def needs_criteria_review(assessment, fit=None):
+    """Limit upgrades to affected earlier assessments and plausible near misses."""
+    version = assessment.get("criteria_version", 1)
+    if version >= CRITERIA_VERSION:
         return False
-    for check in assessment.get("checks", []):
-        line, gap = check.get("requirement", ""), check.get("gap")
-        if gap and (administrative_criterion(line) or gap_category(gap, line) != gap
-                    or (gap == "ownership" and metric_definition_only(line))):
-            return True
-    return False
+    checks = assessment.get("checks", [])
+    if version < 2:
+        for check in checks:
+            line, gap = check.get("requirement", ""), check.get("gap")
+            if gap and (administrative_criterion(line) or gap_category(gap, line) != gap
+                        or (gap == "ownership" and metric_definition_only(line))):
+                return True
+    flags = [c["gap"] for c in checks if c.get("gap")]
+    return (fit in (6, 7) and 1 <= len(flags) <= 2 and len(flags) < len(checks)
+            and not {"credential", "tenure", "ownership"}.intersection(flags))
 
 
 def missing_ownership(lines, citations):

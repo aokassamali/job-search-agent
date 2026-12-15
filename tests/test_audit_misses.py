@@ -132,3 +132,47 @@ def test_lexical_signal_counts_distinct_mentions_only():
     assert _mentions("Power BI and PowerBI, SQL or R, randomized trials and A/B tests") == {
         "powerbi", "sql", "r", "experiment",
     }
+
+
+@pytest.mark.parametrize("status,reason,checked,expected", [
+    ("unverified", "HTTP 403", "2026-12-15T00:55:00Z", "last link check unverified (HTTP 403)"),
+    ("closed", "application destination explicitly closed", "2026-12-15T00:55:00Z",
+     "last link check closed (application destination explicitly closed)"),
+    ("unverified", "private", "2026-12-15T00:55:00Z", "last link check unverified"),
+    ("active", "private", "2026-12-15T00:55:00Z", "active, no pick recorded"),
+    ("closed", "private", "2026-12-16T00:30:00Z", "link checked again after this run"),
+])
+def test_score_pass_explains_cached_outcome_without_rechecking_or_leaking_text(
+    database, sample_data, add, capsys, monkeypatch, status, reason, checked, expected,
+):
+    add(1, fit=8)
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET title='Data Scientist'")
+        db.execute("""INSERT INTO job_availability
+                      SELECT id,url,?,?,url,strftime('%s',?),strftime('%s',?)+3600 FROM jobs""",
+                   (status, reason, checked, checked))
+    monkeypatch.setattr("jobagent.pipeline.availability.probe", lambda *args: pytest.fail("network access"))
+    args = ["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(),
+            "--config", str(sample_data.parent / "config.yaml"), "--summary"]
+    before = database.read_bytes()
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert f"#1 · {expected}" in text and "private" not in text and "sensitive" not in text
+    assert database.read_bytes() == before
+
+
+def test_hybrid_audit_distinguishes_actual_saved_revision_from_first_pass(database, sample_data, add, capsys):
+    add(1, fit=8)
+    add(2, fit=7)
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET title='Data Scientist'")
+        db.execute("UPDATE job_scores SET assessment=?", (json.dumps({
+            "criteria_version": 3, "previous": {"fit": 6},
+            "components": {"second_look": True, "initial_fit": 8}}),))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=2", (json.dumps({
+            "criteria_version": 3, "components": {"second_look": False, "initial_fit": 8}}),))
+    assert main(["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(),
+                 "--config", str(sample_data.parent / "config.yaml"), "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert "Second reviews 1 · crossed fit cutoff upward 1 · downward 1" in text
+    assert "#1 · no matching link check on file" in text

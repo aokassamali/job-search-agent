@@ -158,6 +158,8 @@ class StoredJob:
     first_seen_at: str
     already_seen: bool
     recheck: bool = False
+    previous_fit: int | None = None
+    previous_work: int | None = None
 
 
 @contextmanager
@@ -421,11 +423,14 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
         rows = connection.execute(
             f"""
             SELECT jobs.*,
-                   (SELECT assessment FROM job_scores WHERE job_id = jobs.id AND score_revision = :revision
-                    AND :skip_scored ORDER BY julianday(scored_at) DESC, rowid DESC LIMIT 1) AS last_assessment,
+                   s.assessment AS last_assessment, s.fit AS previous_fit, s.work_alignment AS previous_work,
                    EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
                    OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
             FROM jobs
+            LEFT JOIN job_scores s ON s.rowid=(
+                SELECT rowid FROM job_scores WHERE job_id = jobs.id AND score_revision = :revision
+                AND :skip_scored ORDER BY julianday(scored_at) DESC, rowid DESC LIMIT 1
+            )
             ORDER BY jobs.id
             """,
             {"skip_scored": not include_scored, "revision": SCORE_REVISION, "pick_date": pick_date},
@@ -436,9 +441,11 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
             first_seen_at = fields.pop("first_seen_at")
             blocked = bool(fields.pop("already_seen"))
             saved = fields.pop("last_assessment")
-            recheck = not blocked and saved is not None and needs_criteria_review(json.loads(saved))
+            fit, work = fields.pop("previous_fit"), fields.pop("previous_work")
+            recheck = not blocked and saved is not None and needs_criteria_review(json.loads(saved), fit)
             already_seen = blocked or (saved is not None and not recheck)
-            yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen, recheck)
+            yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen, recheck,
+                            fit if recheck else None, work if recheck else None)
 
 
 def save_job_score(
