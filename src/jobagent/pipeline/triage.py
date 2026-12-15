@@ -110,6 +110,8 @@ class TriageRun:
     calls: int = 0
     invalid: int = 0
     shortlist_full: bool = False
+    screened_rechecks: int = 0
+    skipped_rechecks: int = 0
 
 
 @dataclass(frozen=True)
@@ -204,7 +206,7 @@ def triage_database(
             """, (now.timestamp(),))}
         candidates = [c for c in candidates if not c.job.recheck or c.job.id not in closed]
     queue = sorted(((posting_recency(c.job.posting.posted_at, c.job.first_seen_at), c) for c in candidates),
-                   key=lambda item: (-item[0], item[1].job.id))[:limit]
+                   key=lambda item: (-item[0], item[1].job.id))
     known = []
     seats = len(queue)
     stop_when_full = not (all_eligible or rescore)
@@ -218,8 +220,20 @@ def triage_database(
 
     if stop_when_full:
         refresh_verified_pool()
+    profile = None
+    screened = sum(bool(c.job.review_gaps) for _, c in queue) if seats else 0
+    skipped = 0
+    if screened:
+        profile = load_profile(profile_path)
+        index = EvidenceIndex(profile.facts)
+        size = len(queue)
+        queue = [(stamp, c) for stamp, c in queue
+                 if not c.job.review_gaps or _can_reconsider(c.job, profile, index)]
+        skipped = size - len(queue)
+    queue = queue[:limit]
     if not queue or not seats:
-        return TriageRun(0, 0, (), shortlist_full=stop_when_full and len(known) >= seats)
+        return TriageRun(0, 0, (), shortlist_full=stop_when_full and len(known) >= seats,
+                         screened_rechecks=screened, skipped_rechecks=skipped)
     settings = _load_settings(config_path, policy.maximum_required_years)
     attempted = 0
 
@@ -234,8 +248,8 @@ def triage_database(
 
     batch = next_batch()
     if not batch:
-        return TriageRun(0, 0, (), shortlist_full=True)
-    profile = load_profile(profile_path)
+        return TriageRun(0, 0, (), shortlist_full=True, screened_rechecks=screened, skipped_rechecks=skipped)
+    profile = profile or load_profile(profile_path)
     needed_tracks = {track for candidate in candidates for track in candidate.tracks}
     rubrics = {
         track.name: _read_rubric(track, db_path.parent)
@@ -299,7 +313,8 @@ def triage_database(
                 if stop_when_full and not batch:
                     refresh_verified_pool()
                     batch = next_batch()
-    return TriageRun(attempted, scored, tuple(sorted(failed)), calls, invalid, stop_when_full and len(known) >= seats)
+    return TriageRun(attempted, scored, tuple(sorted(failed)), calls, invalid,
+                     stop_when_full and len(known) >= seats, screened, skipped)
 
 
 def _load_settings(config_path: Path, maximum_required_years: float) -> TriageSettings:
@@ -481,21 +496,44 @@ def _ordinary_duty(line, gap, required):
                               r"model serving|reinforcement learning|fine.tun\w*|clearance|certification)\b", line, re.I))
 
 
+def _propose(line, gap, cited, coverage, profile, retrieval):
+    if gap in {"credential", "tenure", "ownership"} or experience_requirement(line):
+        return []
+    keys = coverage.propose(line, cited, retrieval, profile.facts)
+    proof = [(profile.facts[k], profile.origins.get(k, "")) for k in keys]
+    if (not proof or _scope_gap(line, *proof[0], proof[1:])
+            or _named_skill_gap(line, " ".join(fact for fact, _ in proof))):
+        return []
+    return keys
+
+
+def _can_reconsider(item, profile, index):
+    """Screen previous hybrid misses locally before starting the model."""
+    plan = Requirements.extract(item.posting.raw_text)
+    coverage = classical_fit(plan, profile.facts, profile.origins, None, None)
+    proposed = False
+    for line, gap in item.review_gaps:
+        if line not in plan.choices.values():
+            return False
+        gap = gap_category(gap, line)
+        if _propose(line, gap, (), coverage, profile, index.retrieve(line)):
+            proposed = True
+        elif not _ordinary_duty(line, gap, plan.required):
+            return False
+    return proposed
+
+
 def _second_look(review, plan, coverage, profile, retrieval):
-    """Select proposed pairs for independent verification, with no extra model stages."""
+    """Re-evaluate disputed evidence without telling either reviewer the first verdict."""
     proposals = {}
     for check in review.checks:
         if not check.material_gap:
             continue
         line = plan.choices[check.requirement]
-        if check.material_gap in {"credential", "tenure", "ownership"} or experience_requirement(line):
-            return {}
         cited = [check.resume_id, *check.supporting_ids]
-        key = coverage.alternative(line, cited, retrieval[check.requirement])
-        if key and not _scope_gap(line, profile.facts[key], profile.origins.get(key, "")) and not _named_skill_gap(
-            line, profile.facts[key]
-        ):
-            proposals[check.requirement] = key
+        keys = _propose(line, check.material_gap, cited, coverage, profile, retrieval[check.requirement])
+        if keys:
+            proposals[check.requirement] = check.model_copy(update={"resume_id": keys[0], "supporting_ids": keys[1:]})
         elif not _ordinary_duty(line, check.material_gap, plan.required):
             return {}
     return proposals
@@ -513,7 +551,7 @@ def _verify_checks(model, decision, plan, profile, review, coverage, retrieval, 
     """Validate every claimed match, including alternate evidence for a disputed check."""
     choices, required = plan.choices, plan.required
     attempts = []
-    absent_scope = set()
+    scope_gaps = {}
     for check in review.checks:
         cited = [k for k in [check.resume_id, *check.supporting_ids] if k]
         requirement = choices[check.requirement]
@@ -522,18 +560,27 @@ def _verify_checks(model, decision, plan, profile, review, coverage, retrieval, 
             primary, *extra = [(profile.facts[key], profile.origins.get(key, "")) for key in cited]
             gap = _scope_gap(requirement, *primary, extra)
             if (not gap and _named_skill_gap(requirement, " ".join(profile.facts[k] for k in cited))
-                    and coverage.alternative(requirement, cited, retrieval[check.requirement])):
+                    and coverage.propose(requirement, cited, retrieval[check.requirement], profile.facts)):
                 gap = "tool"
             if gap:
                 check.material_gap = gap
+                scope_gaps[check.requirement] = set()
                 if re.search(r"monitor|troubleshoot|maintain|on.call|reliability", requirement, re.I):
-                    absent_scope.add("operations")
+                    scope_gaps[check.requirement].add("operations")
                 if re.search(r"deploy|serving|inferen|operationaliz", requirement, re.I):
-                    absent_scope.add("deployment")
+                    scope_gaps[check.requirement].add("deployment")
     initial = _grounded_qualifications(review, choices, 0)["fit"]
     disputed = [c for c in review.checks if c.material_gap]
-    second_look = bool(disputed and not hard_limit and initial >= 6 and len(disputed) <= 2)
+    # A posting compressed to one criterion cannot get a preliminary 6 with
+    # any gap. Revisit it only with multiple concrete matches on that line.
+    second_look = bool(disputed and not hard_limit and len(disputed) <= 2
+                       and (initial >= 6 or len(review.checks) == 1))
     proposed = _second_look(review, plan, coverage, profile, retrieval) if second_look else {}
+    if proposed and initial < 6:
+        pair = next(iter(proposed.values()))
+        if coverage.corroborated([{"requirement": choices[pair.requirement],
+                                   "ids": [pair.resume_id, *pair.supporting_ids]}]) < 2:
+            proposed.clear()
     numbers = {c.requirement: c for c in review.checks}
 
     # Keep the initial gap until both reviewers accept replacement evidence.
@@ -556,8 +603,7 @@ def _verify_checks(model, decision, plan, profile, review, coverage, retrieval, 
         if not reviewable():
             break
         reconsidered |= second_look
-        pairs = [c.model_copy(update={"resume_id": proposed[c.requirement], "supporting_ids": []})
-                 if c.requirement in proposed else c for c in review.checks if c.resume_id or c.requirement in proposed]
+        pairs = [proposed.get(c.requirement, c) for c in review.checks if c.resume_id or c.requirement in proposed]
         evidence_review, evidence_attempts = _review_evidence(
             model, decision.job.id, stage, context, pairs, choices, profile.facts, profile.origins,
             plan.remaining if stage == "scope" else [],
@@ -565,7 +611,8 @@ def _verify_checks(model, decision, plan, profile, review, coverage, retrieval, 
         for attempt in evidence_attempts:
             attempt["criteria"] = [c.requirement for c in pairs]
             if proposed:
-                attempt["alternative_ids"] = proposed.copy()
+                attempt["alternative_ids"] = {n: pair.resume_id for n, pair in proposed.items()}
+                attempt["reviewed_ids"] = {n: [pair.resume_id, *pair.supporting_ids] for n, pair in proposed.items()}
         attempts.extend(evidence_attempts)
         if evidence_review is None:
             return None, attempts
@@ -580,10 +627,10 @@ def _verify_checks(model, decision, plan, profile, review, coverage, retrieval, 
                     check.resume_id = None
                     check.supporting_ids = []
                 elif pair is not check:
-                    check.resume_id, check.supporting_ids = pair.resume_id, []
+                    check.resume_id, check.supporting_ids = pair.resume_id, pair.supporting_ids
             elif stage == "scope":
                 if pair.requirement in proposed:
-                    check.resume_id, check.supporting_ids = pair.resume_id, []
+                    check.resume_id, check.supporting_ids = pair.resume_id, pair.supporting_ids
                     check.material_gap = None
                 if check.material_gap:
                     continue
@@ -595,6 +642,7 @@ def _verify_checks(model, decision, plan, profile, review, coverage, retrieval, 
             if _named_skill_gap(choices[check.requirement], proof):
                 check.material_gap = "tool"
                 verified.pop(check.requirement, None)
+    absent_scope = {gap for n, issues in scope_gaps.items() if n not in verified for gap in issues}
     return Verification(verified, uncovered_gap, absent_scope, initial if reconsidered else None), attempts
 
 
@@ -621,6 +669,7 @@ def _assess_fit(model, decision, plan, profile, available=True):
             **stored, "fit": 3, "evidence": list(dict.fromkeys(line for _, line in gaps)),
             "flags": [gap for gap, _ in gaps],
             "reason": " ".join(gap for gap, _ in gaps),
+            "components": {"decision": "limited", "limits": ["credential"]},
             "checks": [{"requirement": line, "type": "required", "support": "missing",
                         "ids": [], "retrieved": [], "gap": "credential" if i == 0 else "tenure"}
                        for i, (_, line) in enumerate(gaps)],
@@ -753,12 +802,18 @@ def _assess_fit(model, decision, plan, profile, available=True):
                    for line, category in blockers.items() if line not in criteria)
     grounded["checks"] = records
     baseline = grounded["fit"]
-    limited = bool(hard_limit or uncovered_gap or absent_scope or any(
-        c.material_gap and not _ordinary_duty(choices[c.requirement], c.material_gap, required)
-        for c in review.checks
-    ))
-    grounded["fit"], components = hybrid_fit(coverage, records, baseline, limited=limited)
-    grounded["components"] = {**components, "second_look": verification.reconsidered_from is not None,
+    limits = {label for label, applies in (
+        ("total tenure", experience_gap), ("specialist tenure", specialist), ("ownership", ownership),
+        ("uncovered requirement", uncovered_gap), ("operating scope", absent_scope),
+    ) if applies}
+    for check in review.checks:
+        line = choices[check.requirement]
+        if check.material_gap and line not in blockers and not _ordinary_duty(line, check.material_gap, required):
+            category = "required" if line in required else "duty"
+            limits.add(f"{category} {check.material_gap}")
+    grounded["fit"], components = hybrid_fit(coverage, records, baseline, limited=bool(limits))
+    grounded["components"] = {**components, "limits": sorted(limits),
+                              "second_look": verification.reconsidered_from is not None,
                               "initial_fit": verification.reconsidered_from or baseline}
     if grounded["fit"] < 8 <= baseline:
         grounded["reason"] = f"Documented skill coverage is low ({coverage.matched}/{coverage.total})."
@@ -794,11 +849,17 @@ def _scope_gap(requirement, fact, origin, extra=()):
     operating_system = re.search(r"model serving|deployed models|inference infrastructure|ML infrastructure|"
                                  r"infrastructure.{0,50}(?:monitor|reliability|scale)", requirement, re.I)
     if (production.search(requirement) or operating_system) and operations.search(requirement) and not re.search(r"\bor equivalent\b", requirement, re.I):
-        negative = re.search(r"(?:no|never|not|without)\b.{0,30}\b(?:deployed|production|operated|maintained)\b", fact, re.I)
-        documented = production.search(fact) or re.search(r"\b(?:customers|live traffic|active users|on.call)\b", fact, re.I)
-        if operating_system and not production.search(requirement):
-            documented = documented or re.search(r"infrastructure|deployed models|serving systems?", fact, re.I)
-        if negative or not (documented and operations.search(fact)):
+        def operated_live_system(text):
+            if re.search(r"\b(?:no|never|not|without)\b.{0,30}\b(?:deployed|production|operated|maintained)\b", text, re.I):
+                return False
+            documented = production.search(text) or re.search(r"\b(?:customers|live traffic|active users|on.call)\b", text, re.I)
+            if operating_system and not production.search(requirement):
+                documented = documented or re.search(r"infrastructure|deployed models|serving systems?", text, re.I)
+            return documented and operations.search(text)
+
+        # A deployment in one project and production data in another do not
+        # establish production deployment.
+        if not any(operated_live_system(text) for text, _ in citations):
             return "scope"
     if re.search(r"\b(?:reinforcement learning|RL) environments?\b", requirement, re.I) and not re.search(
             r"reinforcement learning|\bRL\b|reward function|policy gradient", fact, re.I):
@@ -851,6 +912,8 @@ def _review_evidence(
     prompt = (
         "Return a separate evidence verdict for every pair, in the order shown. "
         f"{rating}"
+        "Read the primary and additional facts together. Different accomplishments can demonstrate different "
+        "skills. Do not transfer duration, ownership, scale or production use from one project to another. "
         f"{scope_prompt}State the specific overlapping work or the important gap in at most 18 words per verdict. "
         f"A shared tool, verb or broad subject alone is partial. {scope_rule}"
         "When a requirement specifies both an ability and a tool, citing the tool alone leaves the ability unproven. "

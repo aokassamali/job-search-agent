@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import floor
 import re
 
-from jobagent.pipeline.matching import Requirements
+from jobagent.pipeline.matching import Requirements, terms
 
 # Count a skill once, even if mentioned in several bullets. Avoid generic tokens
 # like "model", "analysis" and "experience" that mean very different things across roles.
@@ -109,12 +109,31 @@ class Coverage:
     skills: dict[str, frozenset[str]]
     credit: dict[str, float]
 
-    def alternative(self, line, cited, retrieval):
-        """Propose an uncited, skill-specific fact. Two model checks still have to verify it."""
-        groups = _groups(line)
-        candidates = [key for key, names in self.skills.items() if key not in cited
-                      and groups and all(group & names for group in groups) and self.credit[key] > .65]
-        return max(candidates, key=lambda k: (retrieval.get(k, 0), self.credit[k]), default=None)
+    def propose(self, line, cited, retrieval, facts):
+        """Find a compact set of facts for review. Retrieval alone never awards credit."""
+        targets = set(_groups(line))
+        if not targets:
+            # Some duties (e.g. customer research) have no named tool or skill.
+            # Ask the two reviewers only when several concrete terms agree.
+            query = terms(line).keys() - {"analysis", "ability", "knowledge", "management", "results",
+                                          "stakeholders", "leadership", "communication", "process"}
+            for key in retrieval:
+                if self.credit[key] > .65 and len(query & terms(facts[key]).keys()) >= 2:
+                    return [key]
+            return []
+
+        # Keep an already-cited accomplishment when it contributes to the proof.
+        # Add complementary facts up to the existing primary + two supporting ID limit.
+        candidates = {k: self.cited_skills(line, k) for k in self.skills if self.credit[k] > .65}
+        selected = []
+        while targets and candidates and len(selected) < 3:
+            key = max(candidates, key=lambda k: (len(targets & candidates[k]), retrieval.get(k, 0),
+                                                self.credit[k], k in cited))
+            if not targets & candidates[key]:
+                return []
+            targets -= candidates.pop(key)
+            selected.append(key)
+        return [] if targets else selected
 
     def cited_skills(self, line, key):
         return {group for group in _groups(line) if self.credit[key] > .65 and self.skills[key] & group}

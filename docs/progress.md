@@ -343,3 +343,34 @@ The agent retains source attribution and keeps the stable ID as the deduplicatio
 `verify-matches` reuses existing scores to preview verified openings without reserving slots or sending messages. It also summarizes saved hybrid rechecks, including those performed after a scheduled run. The same data appears separately in the offline summary for the requested local date.
 
 All 635 offline tests passed. A live public lookup returned an open listing and an attributed application URL. Replaying that response against a temporary inventory with a prior 403 and a fixture score produced one verified preview. A repeat used the cache. Neither preview changed scores or booked a rank. The private WSL inventory, actual local score changes and employer submission form were not checked.
+
+## Review complementary evidence before limiting fit
+
+Version 0.0.27 uses criteria version 4. A live summary showed 18 rechecks, one second review and zero weighted decisions. Earlier code could stop the review when a disputed requirement needed more than one résumé fact or the strongest evidence was already cited. The aggregate counts alone could not identify which individual decisions were correct.
+
+The new review can use up to three complementary facts. It can also propose a fact for an unrecognized skill when at least two substantive search terms match. A single disputed criterion scoring below 6 at first pass needs at least two matching skill groups to qualify for review. Both the evidence and scope verdicts must confirm the proposed facts to clear the gap. Production use and operational work must be documented together. The skill weights, minimum scores, discovery budgets and daily slot rules remain unchanged.
+
+Earlier unshown version 3 near misses receive a local evidence check first. Jobs with no viable evidence stay out of the model queue. A saved version 4 score ends automatic reconsideration for that job. The offline report distinguishes earlier flags from recorded version 4 limits.
+
+### Controlled comparisons
+
+The same synthetic postings, résumé facts and scripted verdicts ran against the 0.0.26 and 0.0.27 source trees. These figures show fit out of ten. Work alignment stayed unchanged.
+
+| Scenario | Previous | New |
+| --- | --- | --- |
+| SQL and Python in separate accomplishments, both reviews accept | 6 | 8 |
+| Pricing experiments and SQL analysis in separate accomplishments, both accept | 4 | 8 |
+| Forecasting in Python using an already cited fact, both accept | 4 | 8 |
+| Same forecasting case, evidence rejected | 4 | 2 |
+| Same forecasting case, scope partial | 4 | 4 |
+| Customer interviews with matching work, both accept | 6 | 8 |
+| Missing Kubernetes experience | 6 | 6 |
+| Missing required license | 3 | 3 |
+| Missing metrics ownership | 6 | 6 |
+| One ordinary partial duty | 8 | 8 |
+| Five years required with four documented | 6 | 6 |
+| Keyword present only in a skills list | 6 | 6 |
+| Senior platform role with tenure and operating gaps | 6 | 6 |
+| Operations research role with a missing graduate degree | 3 | 3 |
+
+All 651 offline tests passed. A temporary inventory exercised the selective upgrade, unchanged prior scores, preserved feedback and zero repeated model calls after completion. These tests check scoring behavior under known verdicts. The private WSL postings, actual Qwen verdicts and interview outcomes remain unmeasured.

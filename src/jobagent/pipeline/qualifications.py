@@ -7,7 +7,8 @@ import re
 from jobagent.pipeline.descriptions import administrative_criterion, degree_levels, degree_requirement
 
 
-CRITERIA_VERSION = 3
+HYBRID_VERSION = 3
+CRITERIA_VERSION = 4
 
 
 _UNFINISHED = re.compile(
@@ -169,6 +170,10 @@ def metric_definition_only(line):
 
 def gap_category(gap, line):
     """A missing tool or unresolved equivalent is still a gap, never a free pass."""
+    if gap == "ownership" and metric_definition_only(line):
+        # Defining a metric is still a substantive task. Let reviewers judge the
+        # evidence for it without assuming responsibility for a whole system.
+        return "scope"
     if gap == "credential":
         if re.search(r"\b(?:certifi\w*|credential|licen[cs]\w*|clearance)\b", line, re.I):
             return gap
@@ -189,10 +194,13 @@ def needs_criteria_review(assessment, fit=None):
     if version < 2:
         for check in checks:
             line, gap = check.get("requirement", ""), check.get("gap")
-            if gap and (administrative_criterion(line) or gap_category(gap, line) != gap
-                        or (gap == "ownership" and metric_definition_only(line))):
+            if gap and (administrative_criterion(line) or gap_category(gap, line) != gap):
                 return True
-    flags = [c["gap"] for c in checks if c.get("gap")]
+    if version == 3:
+        parts = assessment.get("components", {})
+        if parts.get("second_look") or parts.get("decision") not in {"limited", "incomplete", "unresolved"}:
+            return False
+    flags = [gap_category(c["gap"], c.get("requirement", "")) for c in checks if c.get("gap")]
     return (fit in (6, 7) and 1 <= len(flags) <= 2 and len(flags) < len(checks)
             and not {"credential", "tenure", "ownership"}.intersection(flags))
 

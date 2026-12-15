@@ -168,6 +168,78 @@ def test_retrieved_fact_for_required_tool_must_pass_both_independent_reviews(sco
         assert check["support"] == ("partial" if verdict == "partial" else "missing")
 
 
+@pytest.mark.parametrize(("line", "cited", "expected"), [
+    ("Proficiency with SQL and Python.", None, {"metrics", "forecast"}),
+    ("Design pricing experiments and analyze product metrics in SQL.", "experiments", {"metrics", "experiments"}),
+    ("Use SQL and Python to design pricing experiments.", "forecast", {"metrics", "forecast", "experiments"}),
+    ("Build demand forecasts using Python.", "forecast", {"forecast"}),
+])
+def test_disputed_evidence_can_include_cited_and_complementary_facts(score, line, cited, expected):
+    result, attempts = score(text=BODY + "\nRequirements\n" + line, line=line, kind="method",
+                             cited=cited, verdict="meets")
+    parts = result["assessment"]["components"]
+    assert parts["decision"] == "blended" and parts["second_look"] and parts["classical_weight"] == .3
+    assert (result["work_alignment"], result["fit"]) == (8, 8)
+    assert [a["stage"] for a in attempts] == ["work", "qualifications", "evidence", "scope"]
+    check = result["assessment"]["checks"][0]
+    assert check["requirement"] == line and check["support"] == "meets" and "gap" not in check
+    assert set(check["ids"]) == expected
+    assert all(t["reviewed_ids"][1] == check["ids"] for t in attempts[2:])
+
+
+@pytest.mark.parametrize("verdict", ["reject", "partial", "missing"])
+def test_a_disputed_combination_requires_both_reviewers(score, verdict):
+    line = "Proficiency with SQL and Python."
+    result, attempts = score(text=BODY + "\nRequirements\n" + line, line=line, kind="tool",
+                             cited="forecast", verdict=verdict)
+    parts = result["assessment"]["components"]
+    assert parts["classical"] == 10 and parts["limits"] == ["required tool"]
+    assert result["fit"] < 8 and len(attempts) == (3 if verdict == "reject" else 4)
+    first = result["assessment"]["checks"][0]
+    assert first["gap"] == "tool"
+    assert set(first["ids"]) == ({"forecast", "metrics"} if verdict == "partial" else set())
+
+
+def test_text_retrieval_can_propose_an_unlisted_competency_without_fabricating_one(score):
+    line = "Conduct customer interviews and synthesize findings."
+    text = BODY + "\nRequirements\n" + line
+    good, attempts = score(text=text, line=line, kind="scope", cited=None, verdict="meets",
+                           facts={**FACTS, "study": "Conducted customer interviews and summarized findings."})
+    assert good["fit"] == 8 and attempts[2]["reviewed_ids"] == {1: ["study"]}
+    poor, attempts = score(text=text, line=line, kind="scope", cited=None, verdict="meets",
+                           facts={**FACTS, "study": "Prepared a weekly customer report."})
+    assert poor["fit"] < 8 and len(attempts) == 2
+
+
+@pytest.mark.parametrize("line,extra", [
+    ("Proficiency with SQL and Java.", "Skills: Java"),
+    ("Proficiency with SQL and Java.", "Never used Java."),
+    ("Maintain production ETL pipelines in SQL.", "Built an ETL pipeline for a course."),
+    ("Use SQL, Python, Tableau and Java.", "Developed Java services."),
+])
+def test_incomplete_or_unrelated_facts_do_not_trigger_a_rescue(score, line, extra):
+    result, attempts = score(text=BODY + "\nRequirements\n" + line, line=line, kind="tool",
+                             cited=None, verdict="meets",
+                             facts={**FACTS, "extra": extra, "dashboard": "Built Tableau dashboards."})
+    assert result["fit"] < 8 and len(attempts) == 2
+
+
+def test_single_disputed_check_needs_more_than_a_single_tool(score):
+    line = "Proficiency with SQL."
+    result, attempts = score(text="Requirements\n" + line, line=line, kind="tool", cited="metrics", verdict="meets")
+    assert result["fit"] < 8 and len(attempts) == 2
+
+
+def test_separate_projects_cannot_be_combined_to_imply_production_experience(score):
+    line = "Deploy Python forecasts to production."
+    facts = {**FACTS, "forecast": "Deployed Python scripts for a course.",
+             "example": "Analyzed historic forecasts from a production system."}
+    result, attempts = score(text=BODY + "\nRequirements\n" + line, line=line, kind="scope",
+                             cited="example", verdict="meets", facts=facts)
+    assert result["fit"] < 8 and len(attempts) == 2
+    assert result["assessment"]["components"]["limits"] == ["required scope"]
+
+
 def test_actual_scope_and_required_gaps_are_never_averaged_away(score):
     for line, section, gap in [
         ("Operate production model serving infrastructure.", "Responsibilities", "scope"),
@@ -263,6 +335,57 @@ def test_named_tools_keep_conjunctions_and_ignore_unrelated_or():
     assert named_skill_gap("SQL proficiency.", "No SQL experience.")
     assert not named_skill_gap("R&D experience.", "Designed experiments.")
     assert not named_skill_gap("Power BI, Tableau or similar tools.", "Designed Looker dashboards.")
+
+
+def test_previous_hybrid_misses_use_local_evidence_before_loading_model(
+    database, sample_data, postings, monkeypatch, capsys,
+):
+    line = "Proficiency with SQL and Python."
+    missing = "Proficiency with SQL and Kubernetes."
+    base = Job(**postings[0])
+    for i in range(1, 8):
+        criterion = missing if i == 2 else line
+        posting = replace(base, title=f"Product Analyst {i}", dedupe_key=str(i), url=f"https://example.org/{i}",
+                          raw_text=BODY + "\nRequirements\n" + criterion)
+        assert save_jobs(database, [posting]) == 1
+        parts = {"decision": "blended" if i == 5 else "limited", "second_look": i == 3}
+        assessment = {"criteria_version": 3, "components": parts,
+                      "checks": [{"type": "required", "requirement": criterion,
+                                  "gap": "tenure" if i == 4 else "tool", "support": "partial"},
+                                 {"type": "duty", "requirement": TASKS[1], "support": "unverified"}]}
+        assert save_job_score(database, i, "fixture-local", dict(
+            assessment=assessment, track="da", fit=8 if i == 7 else 6, work_alignment=7,
+            years_required=None, work_mode="remote", reason="prior", evidence=[], flags=[]))
+    with connect_db(database) as db:
+        db.execute("INSERT INTO feedback(job_id,action) VALUES(6,'applied')")
+    profile = database.parent / "master_resume.yaml"
+    profile.write_text(json.dumps({"bullets": [{"id": k, "text": text} for k, text in FACTS.items()]}))
+    reviewer = Reviewer(line, "tool", "forecast", "meets", 7, None)
+    def serve(stage, schema, requests):
+        return json.loads(reviewer.complete(requests[-1]["messages"][-1]["content"], schema))
+
+    starts = []
+    @contextmanager
+    def server(settings, project_dir):
+        starts.append(project_dir)
+        yield
+
+    requests = _mock_local_model(monkeypatch, serve)
+    monkeypatch.setattr("jobagent.cli.model_server", server)
+    args = ["--data-dir", str(database.parent), "triage", "--config", str(sample_data.parent / "config.yaml"),
+            "--recheck-misses"]
+    assert main(args) == 0
+    report = capsys.readouterr().out
+    assert "checked locally 2 · skipped without enough supporting evidence 1" in report
+    assert "#1 · fit 6 → 8" in report and "Triage queued 1" in report
+    assert "Second reviews 1 · blended 1" in report and "2 verified jobs available" in report
+    assert main(args) == 0
+    assert "Triage queued 0" in capsys.readouterr().out
+    assert len(starts) == 1 and len(requests) == 4
+    with connect_db(database, read_only=True) as db:
+        assert db.execute("SELECT job_id FROM job_scores WHERE json_extract(assessment,'$.criteria_version')=4").fetchall() == [(1,)]
+        assert db.execute("SELECT job_id FROM feedback").fetchall() == [(6,)]
+        assert not db.execute("SELECT * FROM picks").fetchall()
 
 
 def test_unrelated_keyword_lists_cannot_cover_one_missing_duty(score):

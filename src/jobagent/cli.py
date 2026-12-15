@@ -233,6 +233,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             for job_id, error in summary.failed:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
+            if args.recheck_misses and summary.screened_rechecks:
+                print(f"Earlier hybrid misses checked locally {summary.screened_rechecks} · "
+                      f"skipped without enough supporting evidence {summary.skipped_rechecks}")
             print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
             if args.recheck_misses:
                 _preview_matches(db_path, args.config)

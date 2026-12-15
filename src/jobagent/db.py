@@ -160,6 +160,7 @@ class StoredJob:
     recheck: bool = False
     previous_fit: int | None = None
     previous_work: int | None = None
+    review_gaps: tuple[tuple[str, str], ...] = ()
 
 
 @contextmanager
@@ -442,10 +443,15 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
             blocked = bool(fields.pop("already_seen"))
             saved = fields.pop("last_assessment")
             fit, work = fields.pop("previous_fit"), fields.pop("previous_work")
-            recheck = not blocked and saved is not None and needs_criteria_review(json.loads(saved), fit)
+            assessment = json.loads(saved) if not blocked and saved is not None else {}
+            recheck = bool(assessment) and needs_criteria_review(assessment, fit)
+            gaps = ()
+            if recheck and assessment.get("criteria_version") == 3:
+                gaps = tuple((c["requirement"], c["gap"]) for c in assessment["checks"]
+                             if c.get("gap") and c.get("requirement"))
             already_seen = blocked or (saved is not None and not recheck)
             yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen, recheck,
-                            fit if recheck else None, work if recheck else None)
+                            fit if recheck else None, work if recheck else None, gaps)
 
 
 def save_job_score(

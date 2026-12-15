@@ -13,7 +13,7 @@ from jobagent.db import SCORE_REVISION, StoredJob, check_schema, connect_db
 from jobagent.pipeline.filters import evaluate_job, load_filter_policy
 from jobagent.pipeline.matching import Requirements, terms
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.qualifications import CRITERIA_VERSION, documented_years
+from jobagent.pipeline.qualifications import CRITERIA_VERSION, HYBRID_VERSION, documented_years
 from jobagent.pipeline.selection import _SCORED_JOBS, _work_floor, selection_rules
 from jobagent.pipeline.triage import load_profile
 
@@ -103,6 +103,33 @@ def _outcome(row, policy, day):
     return "no matching link check on file"
 
 
+_GAPS = {"tenure", "tool", "scope", "ownership", "method", "credential", "other"}
+_LIMITS = {"credential", "total tenure", "specialist tenure", "ownership",
+           "uncovered requirement", "operating scope"} | {
+    f"{kind} {gap}" for kind in ("duty", "required") for gap in _GAPS
+}
+
+
+def _fit_limits(assessment):
+    """Only report recognized categories. Older assessments contain no explicit limit list."""
+    parts = assessment.get("components", {})
+    labels = {label for label in parts.get("limits", []) if label in _LIMITS}
+    if assessment.get("criteria_version") == 3 and parts.get("decision") in {"limited", "incomplete", "unresolved"}:
+        flags = {f"{c.get('type')} {c.get('gap')}" for c in assessment.get("checks", [])}
+        return {f"v3 flagged {label}" for label in flags & _LIMITS} or {"unspecified v3 limit"}
+    if not labels and parts.get("decision") == "limited":
+        return {"unspecified limit"}
+    if parts.get("decision") == "incomplete":
+        return {"insufficient verified evidence"}
+    if parts.get("decision") == "unresolved":
+        return {"unresolved gaps"}
+    return labels
+
+
+def _limit_line(limits):
+    return "Fit limits (jobs, can overlap) · " + " · ".join(f"{k} {v}" for k, v in sorted(limits.items()))
+
+
 def recheck_summary(db_path, config, day=None):
     """The latest saved regrades can fall outside the scheduler's run window."""
     policy, rules = load_filter_policy(config), selection_rules(config)
@@ -115,20 +142,22 @@ def recheck_summary(db_path, config, day=None):
         rows = db.execute(_SCORED_JOBS + """
             WHERE julianday(score.scored_at) >= julianday(:start)
               AND julianday(score.scored_at) < julianday(:end)
-              AND json_extract(score.assessment, '$.criteria_version') = :version
+              AND json_extract(score.assessment, '$.criteria_version') BETWEEN :first AND :version
               AND json_type(score.assessment, '$.previous.fit') = 'integer'
             ORDER BY jobs.id
-        """, dict(revision=SCORE_REVISION, version=CRITERIA_VERSION,
+        """, dict(revision=SCORE_REVISION, first=HYBRID_VERSION, version=CRITERIA_VERSION,
                   start=start.isoformat(), end=end.isoformat())).fetchall()
     if not rows:
         return ""
-    changes, decisions = Counter(), Counter()
+    changes, decisions, versions, limits = Counter(), Counter(), Counter(), Counter()
     passes = []
     low_work = low_fit = reviews = 0
     tracks = {t.name for t in policy.tracks}
     for row in rows:
         data = json.loads(row["assessment"])
         parts = data.get("components", {})
+        versions[data["criteria_version"]] += 1
+        limits.update(_fit_limits(data))
         changes[data["previous"]["fit"], row["fit"]] += 1
         reviews += bool(parts.get("second_look"))
         rule = parts.get("decision")
@@ -140,9 +169,11 @@ def recheck_summary(db_path, config, day=None):
         else:
             passes.append(f"#{row['id']} (work {row['work_alignment']}, fit {row['fit']})")
     return "\n".join([
-        f"{day} · {len(rows)} saved hybrid rechecks on this local date (may overlap the scheduled run)",
+        f"{day} · {len(rows)} saved hybrid rechecks on this local date (may overlap the scheduled run)"
+        f" · criteria versions {dict(sorted(versions.items()))}",
         "Fit changes · " + " · ".join(f"{old} → {new} ({n})" for (old, new), n in sorted(changes.items())),
         f"Second reviews {reviews} · " + " · ".join(f"{k} {v}" for k, v in sorted(decisions.items())),
+        *([_limit_line(limits)] if limits else []),
         f"Outside track or below work {low_work} · missed fit only {low_fit} · cleared both {len(passes)}"
         + (" · " + ", ".join(passes) if passes else ""),
     ])
@@ -151,7 +182,7 @@ def recheck_summary(db_path, config, day=None):
 def miss_summary(db_path, config, day):
     """Inspect scores still present in the run window, including replacement scores."""
     policy, rules = load_filter_policy(config), selection_rules(config)
-    versions, fit, gaps = Counter(), Counter(), Counter()
+    versions, fit, gaps, limits = Counter(), Counter(), Counter(), Counter()
     passes = []
     reviewed = moved_up = moved_down = 0
     other = low_work = both = single = partial_duty = 0
@@ -176,12 +207,12 @@ def miss_summary(db_path, config, day):
                 passes.append(f"#{row['id']} · {_outcome(row, policy, day)}")
             else:
                 # Multiple checks on one posting can cite the same gap.
+                limits.update(_fit_limits(assessment))
                 flags = _gaps(assessment.get("checks", []))
                 if len(flags) == 1:
                     single += 1
                     partial_duty += flags[0].get("type") == "duty" and flags[0].get("support") == "partial"
-                gaps.update({c["gap"] for c in flags
-                             if c["gap"] in {"tenure", "tool", "scope", "ownership", "method", "credential", "other"}})
+                gaps.update({c["gap"] for c in flags if c["gap"] in _GAPS})
     return "\n".join([
         f"{day} · {versions.total()} saved scores in run window · criteria versions {dict(sorted(versions.items()))}",
         f"Other track {other} · below work {low_work} · cleared work {fit.total()} · cleared both {both}",
@@ -189,7 +220,8 @@ def miss_summary(db_path, config, day):
         f"Jobs per gap among fit-only misses (can overlap) · {dict(sorted(gaps.items()))}",
         f"Fit-only misses with one flagged check · {single} (partial duty only · {partial_duty})",
         *([f"Second reviews {reviewed} · crossed fit cutoff upward {moved_up} · downward {moved_down}"]
-          if versions[CRITERIA_VERSION] else []),
+          if any(v >= HYBRID_VERSION for v in versions) else []),
+        *([_limit_line(limits)] if limits else []),
         *passes,
     ])
 

@@ -207,3 +207,23 @@ def test_recheck_summary_includes_local_evening_after_run_without_replaying(data
     assert "Outside track or below work 1 · missed fit only 16 · cleared both 1 · #2 (work 7, fit 8)" in report
     assert all(hidden not in report for hidden in ("private", "sensitive", "example.org", "Data Scientist", "#20", "#21"))
     assert database.read_bytes() == before
+
+
+def test_recheck_limits_are_versioned_and_never_echo_untrusted_text(database, sample_data, add, capsys):
+    add(1)
+    add(2)
+    with connect_db(database) as db:
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=1", (json.dumps({
+            "criteria_version": 3, "previous": {"fit": 6}, "components": {"decision": "limited"},
+            "checks": [{"type": "required", "gap": "tool"}, {"type": "private", "gap": "scope"}],
+        }),))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=2", (json.dumps({
+            "criteria_version": 4, "previous": {"fit": 6}, "components": {
+                "decision": "limited", "limits": ["specialist tenure", "specialist tenure", "private"]},
+        }),))
+    assert main(["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(),
+                 "--config", str(sample_data.parent / "config.yaml"), "--summary"]) == 0
+    output = capsys.readouterr().out
+    assert "criteria versions {3: 1, 4: 1}" in output
+    assert "specialist tenure 1 · v3 flagged required tool 1" in output
+    assert "private" not in output
