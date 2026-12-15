@@ -558,7 +558,8 @@ def test_newest_first_scores_beyond_failed_verifications(database, postings, sam
 
 
 def test_external_apply_link_from_aggregator_is_followed_even_when_listing_looks_active():
-    listing = "https://himalayas.app/companies/sample/jobs/analyst"
+    # HTML-only aggregators still need employer evidence. Himalayas provides a status API.
+    listing = "https://hiringcafe.com/job/analyst"
     application = "https://careers.example/job/closed"
     get, calls = serve(
         {

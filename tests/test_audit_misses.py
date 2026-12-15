@@ -176,3 +176,34 @@ def test_hybrid_audit_distinguishes_actual_saved_revision_from_first_pass(databa
     text = capsys.readouterr().out
     assert "Second reviews 1 · crossed fit cutoff upward 1 · downward 1" in text
     assert "#1 · no matching link check on file" in text
+
+
+def test_recheck_summary_includes_local_evening_after_run_without_replaying(database, sample_data, add, capsys, monkeypatch):
+    add(1, fit=8)
+    # The job was rescored after the scheduled window, on the same Pacific day.
+    for i in range(2, 20):
+        add(i, at="2026-12-15T07:59:59.999Z", fit=8 if i <= 3 else 6,
+            work=7, location="Dallas, TX" if i == 3 else "Seattle, WA")
+    add(20, at="2026-12-15T08:00:00Z", fit=9)
+    add(21, at="2026-12-15T07:30:00Z", fit=8)
+    add(2, at="2026-12-15T05:00:00Z", fit=5, model="earlier")
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET title='Data Scientist'")
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id BETWEEN 2 AND 20", (json.dumps({
+            "criteria_version": 3, "previous": {"fit": 6, "work_alignment": 8},
+            "components": {"decision": "blended", "second_look": True}}),))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=21", (json.dumps({
+            "criteria_version": 3, "components": {"initial_fit": 6}}),))
+        db.execute("UPDATE job_scores SET assessment=json_set(assessment,'$.components.decision','private') WHERE job_id=4")
+    monkeypatch.setattr("jobagent.pipeline.availability.probe", lambda *args: pytest.fail("network access"))
+    before = database.read_bytes()
+    assert main(["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(),
+                 "--config", str(sample_data.parent / "config.yaml"), "--summary"]) == 0
+    report = capsys.readouterr().out
+    assert "1 saved scores in run window" in report
+    assert "18 saved hybrid rechecks" in report
+    assert "6 → 6 (16) · 6 → 8 (2)" in report
+    assert "Second reviews 18 · blended 17 · other 1" in report
+    assert "Outside track or below work 1 · missed fit only 16 · cleared both 1 · #2 (work 7, fit 8)" in report
+    assert all(hidden not in report for hidden in ("private", "sensitive", "example.org", "Data Scientist", "#20", "#21"))
+    assert database.read_bytes() == before

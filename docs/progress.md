@@ -333,3 +333,13 @@ The same synthetic postings, profiles and scripted model responses ran against t
 The three improved examples used four calls instead of two. A failed evidence check stopped after three. The remaining six cases used the same number of calls as before. No private profile, live WSL inference, external search or Discord post was used. The results check the scoring rules. Actual changes in shortlist quality need local reviews and later interview outcomes.
 
 All 615 offline tests passed with locked dependencies. The suite covers independent work scoring, alternative evidence acceptance and rejection, incomplete reviews, selective retries, saved feedback, availability diagnostics and the WSL preview.
+
+## Verify Himalayas finalists and explain saved rechecks
+
+Version 0.0.26 uses the [Himalayas single-job lookup](https://himalayas.app/docs/remote-jobs-api) for a qualifying finalist instead of probing the protected HTML page. The agent validates the returned listing identity, title, application link and dates. It withholds a recommendation if the description, location or stated compensation conflicts with the stored job. A 410 or expired deadline closes the listing. A 404, blocked response or rate limit leaves it unverified. Only a cached 403 at the original Himalayas listing URL is superseded by the move to the API. Successful checks last up to 15 minutes. The four daily search requests, other source budgets, scoring and selection thresholds are unchanged.
+
+The agent retains source attribution and keeps the stable ID as the deduplication key. The feed only reports the last update, so the original opening date remains unknown to the agent. The preview and Discord card label this limitation. A later update by itself never resets the saved age.
+
+`verify-matches` reuses existing scores to preview verified openings without reserving slots or sending messages. It also summarizes saved hybrid rechecks, including those performed after a scheduled run. The same data appears separately in the offline summary for the requested local date.
+
+All 635 offline tests passed. A live public lookup returned an open listing and an attributed application URL. Replaying that response against a temporary inventory with a prior 403 and a fixture score produced one verified preview. A repeat used the cache. Neither preview changed scores or booked a rank. The private WSL inventory, actual local score changes and employer submission form were not checked.

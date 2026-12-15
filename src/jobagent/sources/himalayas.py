@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 import json
 from pathlib import Path
+import re
 import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -53,14 +54,23 @@ def next_page(conn, phrase: str, day: str) -> int:
     return last[0] + 1 if last and last[1] else 2
 
 
+def listing_guid(url: str) -> str | None:
+    """Only build a status URL from a public listing path, never from its query."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    path = parts.path.removesuffix("/")
+    if (parts.scheme != "https" or parts.netloc != "himalayas.app" or parts.fragment
+            or not url.isprintable() or any(c.isspace() for c in url)
+            or not re.fullmatch(r"/companies/[\w-][\w.-]*/jobs/[\w-][\w.-]*", path)):
+        return None
+    return "https://himalayas.app" + path
+
+
 def _parse_job(item: dict) -> tuple[str, Job]:
     guid = text(item.get("guid"))
-    try:
-        target = urlsplit(guid)
-        valid = target.scheme == "https" and target.netloc == "himalayas.app" and target.path.startswith("/companies/")
-    except ValueError:
-        valid = False
-    if not valid:
+    if not guid or listing_guid(guid) != guid:
         raise BoardFetchError("Himalayas returned a job without a valid listing ID")
     countries, zones = item.get("locationRestrictions"), item.get("timezoneRestrictions")
     if not isinstance(countries, list) or not all(isinstance(v, str) for v in countries) or not isinstance(zones, list):
@@ -91,7 +101,11 @@ def _parse_job(item: dict) -> tuple[str, Job]:
     job = normalize_job("himalayas", text(item.get("companyName")), None, raw)
     if not job:
         raise BoardFetchError("Incomplete Himalayas listing")
-    return guid, replace(job, expires_at=expires, dedupe_key=json.dumps(["himalayas", guid]))
+    # Keep the GUID as the identity even if attribution parameters change.
+    # Older feed rows without an applicationLink can still be verified by GUID.
+    link = text(item.get("applicationLink"))
+    return guid, replace(job, url=link if listing_guid(link) == guid else guid,
+                         expires_at=expires, dedupe_key=json.dumps(["himalayas", guid]))
 
 
 @dataclass
@@ -132,8 +146,8 @@ def _store_page(db: Path, day: str, phrase: str, page: int, payload: object) -> 
                 new_ids += 1
                 inserted += added
             else:
-                conn.execute("UPDATE jobs SET expires_at=?, salary_bands=? WHERE id=? AND source='himalayas' AND url=?",
-                             (job.expires_at, job.salary_bands, known[0], job.url))
+                conn.execute("UPDATE jobs SET expires_at=?, salary_bands=? WHERE id=? AND source='himalayas' AND dedupe_key=?",
+                             (job.expires_at, job.salary_bands, known[0], job.dedupe_key))
                 if job.salary_bands and job.salary_bands != "[]":
                     conn.execute("UPDATE jobs SET salary_bands=? WHERE id=? AND COALESCE(salary_bands,'[]')='[]'",
                                  (job.salary_bands, known[0]))

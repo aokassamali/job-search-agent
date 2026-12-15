@@ -1,13 +1,16 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+import json
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 
 from jobagent.cli import main
 from jobagent.db import connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
 from jobagent.discord_bot import _pick_embed
+from jobagent.pipeline import availability
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.normalize import normalize_posting
@@ -15,9 +18,10 @@ from jobagent.pipeline.selection import read_daily_picks, select_daily
 from jobagent.scheduler import Pipeline
 from jobagent.sources.boards import Board
 from jobagent.sources.common import PublicBoardClient, RawPosting
-from jobagent.sources.himalayas import DAILY_REQUESTS, HimalayasFeed, collect, feeds_for, next_page
+from jobagent.sources.himalayas import DAILY_REQUESTS, HimalayasFeed, _parse_job, _store_page, collect, feeds_for, next_page
 
 
+PROBE = availability.probe
 DAY = date(2026, 12, 10)
 ZONE = ZoneInfo("America/Los_Angeles")
 FEED = HimalayasFeed(DAY, ZONE, ("data analyst",))
@@ -32,6 +36,122 @@ def posting(i, **changes):
 
 def page(number, items, total=1000):
     return {"limit":20, "offset": (number-1)*20, "totalCount":total, "jobs":items}
+
+
+def listed(i, **changes):
+    item = posting(i)
+    item["applicationLink"] = item["guid"] + "?utm_source=api"
+    return {**item, **changes}
+
+
+def test_guid_deduplicates_without_stripping_source_attribution(database):
+    item = listed(1)
+    assert _store_page(database, str(DAY), "analytics", 1, page(1, [item])) == (1, 1)
+    assert _store_page(database, str(DAY), "data", 1, page(1, [item])) == (1, 0)
+    with connect_db(database) as db:
+        assert db.execute("SELECT guid,url FROM himalayas_listings JOIN jobs ON jobs.id=job_id").fetchall() == [
+            (item["guid"], item["applicationLink"])
+        ]
+
+
+@pytest.mark.parametrize(("code", "body", "expected"), [
+    (200, {"job": listed(1)}, "active"),
+    (200, {"job": listed(2)}, "unverified"),
+    (200, {"job": listed(1, title="Account Executive")}, "unverified"),
+    (200, {"job": listed(1, applicationLink="https://other.example/apply")}, "unverified"),
+    (200, {"job": listed(1, applicationLink=listed(2)["applicationLink"])}, "unverified"),
+    (200, {"job": posting(1)}, "unverified"),
+    (200, {"job": listed(1, expiryDate=20)}, "closed"),
+    (200, {"job": listed(1, expiryDate="tomorrow")}, "unverified"),
+    (200, {"job": listed(1, pubDate=4102444800)}, "unverified"),
+    (200, {"job": None}, "unverified"),
+    (200, "<h1>Data Analyst</h1><button>Apply</button>", "unverified"),
+    (410, {}, "closed"),
+    (404, {}, "unverified"),
+    (403, {}, "unverified"),
+    (429, {}, "unverified"),
+    (503, {}, "unverified"),
+])
+def test_single_job_api_matches_exact_identity_deadline_and_application_link(code, body, expected):
+    log = []
+    def get(url):
+        log.append(url)
+        return code, {"retry-after": "7200"}, body if isinstance(body, str) else json.dumps(body)
+
+    stamp = datetime(2026, 12, 10, tzinfo=UTC).timestamp()
+    result = PROBE(listed(1)["applicationLink"], "Data Analyst", stamp, fetch=get)
+    assert log == ["https://himalayas.app/jobs/api/companies/example/jobs/role-1"]
+    assert result.status == expected
+    if code == 429:
+        assert result.retry_after > datetime.now(UTC).timestamp() + 7100
+    if expected == "active":
+        assert result.destination == listed(1)["applicationLink"]
+
+
+def test_legacy_403_recovers_in_preview_without_rescoring_or_consuming_a_pick(database, sample_data, monkeypatch, capsys):
+    now = datetime.now(UTC)
+    stamp = int(now.timestamp())
+    item = listed(1, pubDate=stamp - 300, expiryDate=stamp + 600)
+    guid, job = _parse_job(item)
+    assert save_jobs(database, [replace(job, url=guid)]) == 1
+    assert save_job_score(database, 1, "fixture", dict(track="da", fit=8, work_alignment=7, work_mode="remote",
+                          years_required=None, reason="fixture", evidence=[], flags=[], assessment={"criteria_version": 2}))
+    with connect_db(database) as db:
+        db.execute("INSERT INTO himalayas_listings VALUES (?,1)", (guid,))
+        db.execute("INSERT INTO job_availability VALUES(1,?,'unverified','HTTP 403',?,?,?)",
+                   (guid, guid, stamp - 60, stamp + 3540))
+        original = db.execute("SELECT * FROM job_scores").fetchall()
+    calls = []
+    def lookup(client, endpoint):
+        calls.append(endpoint)
+        return 200, {}, json.dumps({"job": {**item, "pubDate": stamp - 10}})
+
+    monkeypatch.setattr(availability, "probe", PROBE)
+    monkeypatch.setattr(availability, "_get", lookup)
+    monkeypatch.setattr("jobagent.cli.triage_database", lambda *a, **k: pytest.fail("inference"))
+    config = sample_data.parent / "config.yaml"
+    args = ["--data-dir", str(database.parent), "verify-matches", "--config", str(config)]
+    assert main(args) == main(args) == 0
+    report = capsys.readouterr().out
+    assert "1 verified job available" in report and "Source: Himalayas · " + item["applicationLink"] in report
+    with connect_db(database) as db:
+        assert db.execute("SELECT * FROM job_scores").fetchall() == original
+        assert db.execute("SELECT posted_at FROM jobs").fetchone() == (job.posted_at,)
+        assert db.execute("SELECT * FROM picks").fetchall() == []
+        assert db.execute("SELECT * FROM shortlist_reviews").fetchall() == []
+        assert db.execute("SELECT status,url,retry_after FROM job_availability").fetchone() == (
+            "active", item["applicationLink"], stamp + 600)
+    picks = select_daily(database, config, set(), now=now).picks
+    assert len(picks) == 1 and picks[0].url == item["applicationLink"]
+    assert "last update" in _pick_embed(picks[0], "fixture").description
+    assert calls == ["https://himalayas.app/jobs/api/companies/example/jobs/role-1"]
+
+
+def test_api_denial_is_cached_and_changed_conditions_cannot_take_a_rank(database, sample_data, monkeypatch, capsys):
+    now = int(datetime.now(UTC).timestamp())
+    records = [listed(i, pubDate=now - i) for i in range(1, 7)]
+    _store_page(database, str(DAY), "analytics", 1, page(1, records))
+    for i in range(1, 7):
+        assert save_job_score(database, i, "fixture", dict(track="da", fit=7 if i==6 else 8, work_alignment=7,
+                              work_mode="remote", years_required=None, reason="fixture", evidence=[], flags=[]))
+    records[1]["locationRestrictions"] = ["Canada"]
+    records[2].update(minSalary=50000, maxSalary=60000, currency="USD")
+    records[3]["description"] = "Requires a PhD."
+    calls = []
+    def lookup(client, endpoint):
+        i = int(endpoint.rsplit("-", 1)[1])
+        calls.append(i)
+        return (403, {}, "") if i == 1 else (200, {}, json.dumps({"job": records[i-1]}))
+
+    monkeypatch.setattr(availability, "probe", PROBE)
+    monkeypatch.setattr(availability, "_get", lookup)
+    args = ["--data-dir", str(database.parent), "verify-matches", "--config", str(sample_data.parent / "config.yaml")]
+    assert main(args) == main(args) == 0
+    report = capsys.readouterr().out
+    assert "#1 · excluded · last link check unverified (HTTP 403)" in report
+    assert "Himalayas posting changed" in report
+    assert "1 verified job available" in report and records[4]["applicationLink"] in report
+    assert calls == [1, 2, 3, 4, 5]
 
 
 def test_thousand_results_resume_after_restart_and_a_cached_replay_is_free(database, sample_data, capsys):

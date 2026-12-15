@@ -15,8 +15,10 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 import httpx
 
 from jobagent.pipeline.identity import generic_link, safe_url
+from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.titles import words
-from jobagent.sources.common import USER_AGENT, retry_after_timestamp
+from jobagent.sources import himalayas
+from jobagent.sources.common import BoardFetchError, USER_AGENT, retry_after_timestamp
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class Availability:
     destination: str
     retry_after: float = 0
     valid_until: float | None = None
+    listing: Job | None = None
 
 
 _CLOSED = re.compile(
@@ -65,7 +68,7 @@ def _get(client, url):
         if retry > 0:
             return 429, {"retry-after": str(int(retry) + 1)}, ""
         start = max(_HOST_TIMES.get(parts.hostname, 0), time.monotonic())
-        _HOST_TIMES[parts.hostname] = start + 0.5
+        _HOST_TIMES[parts.hostname] = start + (1.05 if parts.hostname == "himalayas.app" else 0.5)
     time.sleep(max(0, start - time.monotonic()))
     request = httpx.URL(url)
     headers = {
@@ -88,6 +91,7 @@ def _get(client, url):
         }
         or parts.hostname.endswith(".oraclecloud.com")
         and parts.path.startswith("/hcmRestApi/")
+        or parts.hostname == "himalayas.app" and parts.path.startswith("/jobs/api/companies/")
     )
     if (
         trusted
@@ -96,7 +100,7 @@ def _get(client, url):
         and getproxies().get("https")
         and not proxy_bypass(parts.hostname)
     ):
-        with httpx.Client(timeout=6, follow_redirects=False) as proxied:
+        with httpx.Client(timeout=12 if parts.hostname == "himalayas.app" else 6, follow_redirects=False) as proxied:
             return _download(proxied, request, headers, {}, parts.hostname)
     addrs = [
         ipaddress.ip_address(item[4][0])
@@ -368,6 +372,35 @@ def _ats_status(ats, body, url, key, now):
     )
 
 
+def _himalayas_status(get, guid, title, now):
+    """Himalayas documents this lookup for availability. The HTML page blocks bots."""
+    endpoint = "https://himalayas.app/jobs/api" + urlsplit(guid).path
+    code, headers, body = get(endpoint)
+    if code == 410:
+        return Availability("closed", "Himalayas marked the listing closed", endpoint)
+    if code != 200:
+        # A 404 means this path is unknown to the lookup, unlike a confirmed 410.
+        retry = retry_after_timestamp(headers.get("retry-after", "")) if code == 429 else 0
+        return Availability("unverified", f"HTTP {code}", endpoint, retry)
+    unconfirmed = Availability("unverified", "Himalayas listing unconfirmed", endpoint)
+    try:
+        payload = json.loads(body)
+        item = payload.get("job") if isinstance(payload, dict) else None
+        if not isinstance(item, dict) or item.get("guid") != guid:
+            return unconfirmed
+        _, listing = himalayas._parse_job(item)
+    except (BoardFetchError, ValueError, TypeError):
+        return unconfirmed
+    if not words(title) or words(listing.title) != words(title):
+        return unconfirmed
+    if listing.expires_at is not None and listing.expires_at <= now:
+        return Availability("closed", "posting deadline passed", endpoint)
+    if item.get("applicationLink") != listing.url or item["pubDate"] > now:
+        return unconfirmed
+    return Availability("active", "Himalayas reports open", listing.url,
+                        valid_until=listing.expires_at, listing=listing)
+
+
 def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
     current, seen = url, set()
     try:
@@ -377,6 +410,11 @@ def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
                 if not safe_url(current) or current in seen:
                     break
                 seen.add(current)
+                if urlsplit(current).hostname == "himalayas.app":
+                    guid = himalayas.listing_guid(current)
+                    if not guid:
+                        return Availability("unverified", "Himalayas listing unconfirmed", current)
+                    return _himalayas_status(get, guid, title, now)
                 ats = _ats_endpoint(current)
                 endpoint = ats[1] if ats else current
                 code, headers, body = get(endpoint)
@@ -396,7 +434,6 @@ def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
                 page.feed(body)
                 result = _page_status(body, current, title, now, page)
                 if result.status == "active" and urlsplit(current).hostname in {
-                    "himalayas.app",
                     "freehire.me",
                     "hiring.cafe",
                     "hiringcafe.com",
@@ -414,21 +451,52 @@ def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
     return Availability("unverified", "destination could not be verified", current)
 
 
+def obsolete_page_check(url, status, reason, destination):
+    # A cached denial for the old web page says nothing about the public API.
+    # Never retry an API denial, a redirected destination or a rate limit here.
+    return (status == "unverified" and reason == "HTTP 403" and url == destination
+            and himalayas.listing_guid(url) is not None)
+
+
 def cached_check(connection, row, now):
     """No write transaction spans a network request. An exact URL owns its evidence."""
     stamp = now.timestamp()
     previous = connection.execute(
-        "SELECT status,retry_after FROM job_availability WHERE job_id=? AND url=?",
+        "SELECT status,retry_after,reason,destination FROM job_availability WHERE job_id=? AND url=?",
         (row["id"], row["url"]),
     ).fetchone()
-    if previous and previous[1] > stamp:
+    if (previous and previous[1] > stamp
+            and not obsolete_page_check(row["url"], previous[0], previous[2], previous[3])):
         return previous[0]
     result = probe(row["url"], row["title"], stamp)
+    if result.listing and row["source"] == "himalayas":
+        # A status check cannot carry over a score to a different job or new terms.
+        listing = result.listing
+        # pubDate is the last update. A newer timestamp alone must not refresh
+        # the stored age or disqualify an otherwise identical posting.
+        if (any(getattr(listing, key) != row[key] for key in ("company", "location", "raw_text"))
+                or (row["posted_at"] and listing.posted_at < row["posted_at"])
+                or listing.salary_bands not in (None, "[]", row["salary_bands"])):
+            result = Availability("unverified", "Himalayas posting changed", result.destination)
     ttl = {"active": 2 * 3600, "closed": 7 * 86400, "unverified": 3600}[result.status]
+    if result.listing:
+        ttl = 15 * 60
     until = max(result.retry_after, stamp + ttl)
     if result.valid_until is not None:
         until = min(until, result.valid_until)
     with connection:
+        url = row["url"]
+        if result.listing and row["source"] == "himalayas" and result.destination != url:
+            # Upgrade old GUID-only rows with the exact applicationLink returned by
+            # the source. Keep the ID, score, feedback and discovery checkpoint.
+            changed = connection.execute("""
+                UPDATE jobs SET url=? WHERE id=? AND url=? AND source='himalayas'
+                AND NOT EXISTS (SELECT 1 FROM jobs WHERE url=?)
+            """, (result.destination, row["id"], url, result.destination))
+            if changed.rowcount == 1:
+                url = result.destination
+            else:
+                result = Availability("unverified", "Himalayas listing unconfirmed", result.destination)
         connection.execute(
             """
             INSERT INTO job_availability(job_id,url,status,reason,destination,checked_at,retry_after)
@@ -437,6 +505,6 @@ def cached_check(connection, row, now):
             destination=excluded.destination,checked_at=excluded.checked_at,retry_after=excluded.retry_after
             WHERE job_availability.url != excluded.url OR job_availability.checked_at <= excluded.checked_at
         """,
-            (result.status, result.reason, result.destination, stamp, until, row["id"], row["url"]),
+            (result.status, result.reason, result.destination, stamp, until, row["id"], url),
         )
     return result.status

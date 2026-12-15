@@ -284,7 +284,8 @@ def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
             *reasons,
             *(["Double-check the résumé evidence for this role."] if pick.review_flag else []),
             *quotes,
-            *(["Source: [Himalayas](https://himalayas.app)"] if pick.source == "himalayas" else []),
+            *(["Source: [Himalayas](https://himalayas.app) · The feed dates jobs by last update."]
+              if pick.source == "himalayas" else []),
         ]),
     ).set_footer(text=marker)
 

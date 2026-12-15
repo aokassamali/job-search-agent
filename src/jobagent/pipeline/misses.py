@@ -14,7 +14,7 @@ from jobagent.pipeline.filters import evaluate_job, load_filter_policy
 from jobagent.pipeline.matching import Requirements, terms
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import CRITERIA_VERSION, documented_years
-from jobagent.pipeline.selection import _work_floor, selection_rules
+from jobagent.pipeline.selection import _SCORED_JOBS, _work_floor, selection_rules
 from jobagent.pipeline.triage import load_profile
 
 
@@ -67,6 +67,18 @@ def _window(db_path, day, fit_scores=None):
         yield from db.execute(query, (SCORE_REVISION, start, end, end, *(fit_scores or ())))
 
 
+def link_summary(status, reason):
+    """Keep provider text, redirected URLs and query parameters out of diagnostics."""
+    safe = reason in {
+        "access challenge", "no job-specific acceptance signal", "ATS record unconfirmed",
+        "application destination explicitly closed", "destination could not be verified",
+        "no unique employer application destination", "posting deadline passed",
+        "redirect or link to general careers page", "Himalayas marked the listing closed",
+        "Himalayas listing unconfirmed", "Himalayas posting changed", "Himalayas reports open",
+    } or re.fullmatch(r"(?:job destination )?HTTP \d{3}", reason or "")
+    return f"last link check {status}" + (f" ({reason})" if safe else "")
+
+
 def _outcome(row, policy, day):
     """The availability table retains one check per URL. Never backdate a later check."""
     if row["pick_date"] == day.isoformat():
@@ -85,15 +97,55 @@ def _outcome(row, policy, day):
     if not decision.eligible:
         return f"stored posting fails {decision.reason}"
     if row["link_status"] in {"unverified", "closed"}:
-        reason = row["link_reason"] or ""
-        safe = reason in {"access challenge", "no job-specific acceptance signal", "ATS record unconfirmed",
-                          "application destination explicitly closed", "destination could not be verified",
-                          "no unique employer application destination", "posting deadline passed",
-                          "redirect or link to general careers page"} or re.fullmatch(r"HTTP \d{3}", reason)
-        return f"last link check {row['link_status']}" + (f" ({reason})" if safe else "")
+        return link_summary(row["link_status"], row["link_reason"])
     if row["link_status"] == "active":
         return "active check expired" if row["retry_after"] <= end else "active, no pick recorded for this run"
     return "no matching link check on file"
+
+
+def recheck_summary(db_path, config, day=None):
+    """The latest saved regrades can fall outside the scheduler's run window."""
+    policy, rules = load_filter_policy(config), selection_rules(config)
+    day = day or datetime.now(policy.timezone).date()
+    start = datetime.combine(day, datetime.min.time(), tzinfo=policy.timezone)
+    end = start + timedelta(days=1)
+    with connect_db(db_path, read_only=True) as db:
+        check_schema(db)
+        db.row_factory = sqlite3.Row
+        rows = db.execute(_SCORED_JOBS + """
+            WHERE julianday(score.scored_at) >= julianday(:start)
+              AND julianday(score.scored_at) < julianday(:end)
+              AND json_extract(score.assessment, '$.criteria_version') = :version
+              AND json_type(score.assessment, '$.previous.fit') = 'integer'
+            ORDER BY jobs.id
+        """, dict(revision=SCORE_REVISION, version=CRITERIA_VERSION,
+                  start=start.isoformat(), end=end.isoformat())).fetchall()
+    if not rows:
+        return ""
+    changes, decisions = Counter(), Counter()
+    passes = []
+    low_work = low_fit = reviews = 0
+    tracks = {t.name for t in policy.tracks}
+    for row in rows:
+        data = json.loads(row["assessment"])
+        parts = data.get("components", {})
+        changes[data["previous"]["fit"], row["fit"]] += 1
+        reviews += bool(parts.get("second_look"))
+        rule = parts.get("decision")
+        decisions[rule if rule in {"blended", "semantic", "unresolved", "limited", "incomplete"} else "other"] += 1
+        if row["track"] not in tracks or row["work_alignment"] < _work_floor(row, policy, rules):
+            low_work += 1
+        elif row["fit"] < rules.fit:
+            low_fit += 1
+        else:
+            passes.append(f"#{row['id']} (work {row['work_alignment']}, fit {row['fit']})")
+    return "\n".join([
+        f"{day} · {len(rows)} saved hybrid rechecks on this local date (may overlap the scheduled run)",
+        "Fit changes · " + " · ".join(f"{old} → {new} ({n})" for (old, new), n in sorted(changes.items())),
+        f"Second reviews {reviews} · " + " · ".join(f"{k} {v}" for k, v in sorted(decisions.items())),
+        f"Outside track or below work {low_work} · missed fit only {low_fit} · cleared both {len(passes)}"
+        + (" · " + ", ".join(passes) if passes else ""),
+    ])
 
 
 def miss_summary(db_path, config, day):

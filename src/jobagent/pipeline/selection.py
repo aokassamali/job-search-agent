@@ -31,7 +31,7 @@ _SCORED_JOBS = """
     )
     SELECT jobs.*, score.track, score.fit, score.work_alignment,
            score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at, score.assessment,
-           av.status AS availability_status, av.retry_after,
+           av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
            EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
     FROM jobs
     LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
@@ -46,7 +46,7 @@ _SAVED_PICKS = """
                ORDER BY r.id DESC LIMIT 1
            ))) AS review_flag,
            score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at,
-           av.status AS availability_status, av.retry_after,
+           av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
            EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
     FROM picks
     JOIN jobs ON jobs.id = picks.job_id
@@ -149,6 +149,7 @@ def selection_rules(config_path: Path) -> SelectionRules:
 
 def selection_pool(
     connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime, *, pick_date: str | None = None,
+    blocked_links: list[sqlite3.Row] | None = None,
 ) -> tuple[list[int], list[sqlite3.Row], ScoreShortfall | None, set[int]]:
     """Find open ranks, eligible scores, shortfalls and undelivered reservations to release."""
     connection.row_factory = sqlite3.Row
@@ -197,6 +198,8 @@ def selection_pool(
                 if not low_work and not low_fit:
                     closed += row["availability_status"] == "closed"
                     unverified += row["availability_status"] == "unverified"
+                    if blocked_links is not None:
+                        blocked_links.append(row)
                 continue
             if low_work and low_fit:
                 below_both += 1
@@ -223,7 +226,10 @@ def _work_floor(row, policy, rules):
 
 
 def _blocked(row, now):
-    return row["availability_status"] in ("closed", "unverified") and row["retry_after"] > now.timestamp()
+    return (row["availability_status"] in ("closed", "unverified") and row["retry_after"] > now.timestamp()
+            and not availability.obsolete_page_check(
+                row["url"], row["availability_status"], row["link_reason"], row["destination"]
+            ))
 
 
 def _reserved_eligible(row, policy, rules, now):
@@ -345,12 +351,12 @@ def select_daily(
         return DailySelection(pick_date, picks, shortfall, ranking_note(connection, pick_date))
 
 
-def preview_verified(db_path: Path, config_path: Path):
+def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
     """Read currently verified openings without reserving a rank, invoking a reviewer or contacting a source."""
     now = datetime.now(UTC)
     policy, rules = load_filter_policy(config_path), selection_rules(config_path)
     with connect_db(db_path, read_only=True) as conn:
-        ranks, rows, _, _ = selection_pool(conn, policy, rules, now)
+        ranks, rows, _, _ = selection_pool(conn, policy, rules, now, blocked_links=blocked_links)
         active = [row for row in rows if row["availability_status"] == "active" and row["retry_after"] > now.timestamp()]
         return sorted(active, key=lambda r: _rank_key(r, set()))[:len(ranks)]
 

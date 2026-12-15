@@ -123,6 +123,16 @@ uv run --locked jobagent triage --recheck-misses
 
 This uses the installed WSL model launcher on demand, prints score changes, saves completed assessments and checks the public links of finalists. It previews available matches without booking a daily slot, posting to Discord, invoking a subscription reviewer or requesting job discovery pages. The next scheduled run can select the saved scores. Use `--limit N` to restrict the number reviewed. For an earlier run’s original counts, run the date-specific audit below first.
 
+### Verify saved matches without running the model
+
+```sh
+uv run --offline --no-sync jobagent verify-matches
+```
+
+This checks public availability for current, eligible finalists in order until the open slots are covered. It reuses valid checks, prints any exclusions for closed or unverified links, and previews verified matches. It can update the link cache and restore the source application URL. It makes no discovery requests, runs no inference, reserves no picks and sends no Discord messages. The `--offline` flag applies to uv. The agent still needs network access for uncached status checks.
+
+The preview also summarizes saved hybrid rechecks from the local calendar day. Use `--rechecked-on YYYY-MM-DD` to see another day's score changes alongside **current** availability. The offline `audit-misses --date YYYY-MM-DD --summary` includes the same recheck statistics. These cover the latest scores still on file with a saved previous fit, including rechecks outside the scheduled run window. A scheduled recheck can appear in both groups. The counts should not be added.
+
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 
 If you started `llama-server` manually, stop it with Ctrl+C after triage. The agent shuts down a server it starts itself. Discord reads the saved picks and feedback from SQLite.
@@ -138,6 +148,8 @@ uv run --locked jobagent select
 A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. A blank page, sign-in wall, rate limit or temporary error defers the job. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The nightly pipeline continues in posting-date order until all three slots have verified jobs or its eligible inventory and discovery budget are exhausted.
 
 Pending picks are checked again at delivery against current office/remote eligibility, salary, experience, age, scores and feedback. Already sent cards count toward the daily limit. The database retains the scores from earlier scoring versions.
+
+Himalayas protects its web pages against automated checks. A finalist uses the [single-job status API](https://himalayas.app/docs/remote-jobs-api) in place of a page request. A matching open record must include its own application link. A 410 or passed deadline confirms closure. An unknown path, access restriction, rate limit or incomplete response leaves the job unverified. A cached 403 from the old listing page can be checked immediately through the API. API failures keep their retry times. The agent caches a successful lookup for at most 15 minutes. This confirms the listing on Himalayas, which can differ from the employer’s final application form.
 
 To inspect and replay one digest from WSL using the canonical local résumé, run the following command. Adding `--details` includes the stored job text, original trace outputs found for the saved model and date, numbered requirements, and the new evidence and scope verdicts. The replay uses the local model and checks the public links. It leaves scoring and delivery tables untouched.
 
@@ -239,12 +251,14 @@ The agent keeps its inventory and review history in `data/agent.db`. Newest elig
 | Source | What a successful fetch covers | Nightly behavior |
 | --- | --- | --- |
 | Direct employer boards | Greenhouse hosts Airbnb, Affirm, Anthropic, Chime, Coinbase, DoorDash, Faire, Mercury, Oscar Health and StackAdapt. Ashby hosts Modal, Plaid, Ramp, Snowflake and Vanta. Lever hosts Wealthfront. | Fetch each selected employer’s public listings and follow Lever pages to the end. The default schedules eight employers per night and remembers its place after missed nights. |
-| Himalayas | Remote job board that gathers employer openings and also accepts direct posts. The agent searches its US-remote feed. | Refresh page one and resume older numbered pages for Data Analyst and one rotating phrase. Allow four HTTP requests per local calendar day, including failed attempts. |
+| Himalayas | Remote job board that gathers employer openings and also accepts direct posts. The agent searches its US-remote feed. | Refresh page one and resume older numbered pages for Data Analyst and one rotating phrase. Allow four discovery requests per local calendar day, including failed attempts. Finalist availability checks are separate. |
 | HiringCafe | Cross-employer search returning up to 25 results per query. | Rotate titles through US-remote, nationwide hybrid/onsite, and metro-centered searches. Allow up to eight searches and ten full descriptions within 20 total HTTP requests per local calendar day, including setup and retries. |
 
 Run `uv run --locked jobagent sources` to see your employer list, nightly board count and enabled aggregators. The local database tracks the employers selected for each search night. A retry reuses that night’s group. The next run prioritizes employers least recently scheduled, including any newly added employers. Every full posting faces the same local title or duties, age, location, pay and required-experience checks before scoring. The query radius helps HiringCafe find jobs around a metro center.
 
 **Himalayas.** Set the first item in `himalayas.phrases` to the search to run nightly. The remaining phrases rotate. Each page's stable IDs and full descriptions are saved in the same transaction as its page number. Successful pages survive restarts. An empty page ends the walk and the next visit begins a fresh pass. A short page or a repeated ID can occur before the end. Provider estimates and page contents change as employers add and close jobs. Only the US-remote search uses this source. [Himalayas public API](https://himalayas.app/api)
+
+Himalayas supplies the most recent update in `pubDate`. The original opening date can be older, even when the feed date at discovery falls inside the age limit. Later updates do not reset the stored age. A listing keeps its `guid` for deduplication and its attributed `applicationLink` for applications.
 
 **HiringCafe.** `tracks.*.discovery_phrases` sets priority titles. With the supplied configuration, two of three turns per track go to priority titles and one to other title aliases. Periodic searches omit the experience filter to catch employers with missing metadata. The public connector exposes a single batch and offers no next-page parameter. An ID returned by any query enters the same local queue. IDs awaiting descriptions carry over within the posting window. Previously seen IDs retain their history after that queue expires. Private resume data stays local. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
 

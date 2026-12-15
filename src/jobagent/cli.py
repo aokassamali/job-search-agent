@@ -102,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     view = misses.add_mutually_exclusive_group()
     view.add_argument("--blind", action="store_true", help="Show local review links and criteria without scores")
     view.add_argument("--summary", action="store_true", help="Show aggregate results without loading a profile or printing job text")
+    verify = commands.add_parser("verify-matches", help="Check availability for qualifying saved scores and preview open slots")
+    verify.add_argument("--config", type=Path, default=Path("config.yaml"))
+    verify.add_argument("--rechecked-on", type=date.fromisoformat, help="Local date for recheck statistics only (default today)")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -188,13 +191,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "show-job":
             return _show_jobs(db_path, args.ids)
         if args.command == "audit-misses":
-            from jobagent.pipeline.misses import audit_misses, miss_summary
+            from jobagent.pipeline.misses import audit_misses, miss_summary, recheck_summary
             if args.summary:
                 print(miss_summary(db_path, args.config, args.date))
                 stages = read_stages(db_path, args.date)
                 if sources := discovery_summary(stages):
                     print(sources)
                 print(f"Deferred scoring · {len(deferred_scores(stages))}")
+                if report := recheck_summary(db_path, args.config, args.date):
+                    print(report)
                 return 0
             print(audit_misses(db_path, args.config, args.date, args.profile or args.data_dir / "master_resume.yaml",
                                per_fit=args.per_fit, blind=args.blind))
@@ -206,6 +211,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(audit_summary(report) if args.summary else report, indent=2, ensure_ascii=False))
             return int(any("replay_error" in item for item in report))
         upgrade_db_if_needed(db_path)
+
+        if args.command == "verify-matches":
+            _preview_matches(db_path, args.config, args.rechecked_on)
+            return 0
 
         if args.command == "coverage":
             show_coverage(db_path, args.config, args.phrase)
@@ -270,16 +279,27 @@ def _show_change(job_id, previous, score):
           f"verified evidence {semantic if semantic is not None else '–'}", flush=True)
 
 
-def _preview_matches(db_path, config):
-    from jobagent.pipeline.selection import preview_verified
+def _preview_matches(db_path, config, day=None):
+    from jobagent.pipeline.misses import link_summary, recheck_summary
+    from jobagent.pipeline.selection import preview_verified, selection_rules, verify_finalists
 
-    rows = preview_verified(db_path, config)
+    # Long model runs can outlast a status check made at the start of triage.
+    verify_finalists(db_path, load_filter_policy(config), selection_rules(config), datetime.now(UTC))
+    if report := recheck_summary(db_path, config, day):
+        print(report)
+    blocked = []
+    rows = preview_verified(db_path, config, blocked_links=blocked)
+    for row in blocked:
+        print(f"#{row['id']} · excluded · {link_summary(row['availability_status'], row['link_reason'])}")
     label = "job" if len(rows) == 1 else "jobs"
     print(f"{len(rows)} verified {label} available for open slots. Preview only. No reservations or Discord messages.")
     for row in rows:
         text = (f"#{row['id']} · {row['company']} · {row['title']} · {row['location'] or 'Location unspecified'} · "
                 f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
-        for line in (text, row["url"]):
+        credit = "Source: Himalayas · " if row["source"] == "himalayas" else ""
+        if credit:
+            text += f" · feed update at discovery {(row['posted_at'] or 'unknown')[:10]} · original date unknown"
+        for line in (text, credit + row["url"]):
             print("".join(c for c in line if c.isprintable()))
 
 
