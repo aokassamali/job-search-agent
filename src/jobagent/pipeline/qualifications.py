@@ -4,7 +4,10 @@ from calendar import month_abbr
 from datetime import UTC, datetime
 import re
 
-from jobagent.pipeline.descriptions import degree_levels, degree_requirement
+from jobagent.pipeline.descriptions import administrative_criterion, degree_levels, degree_requirement
+
+
+CRITERIA_VERSION = 2
 
 
 _UNFINISHED = re.compile(
@@ -12,6 +15,7 @@ _UNFINISHED = re.compile(
     r"without|not|no longer)\b",
     re.I,
 )
+_ABD = re.compile(r"\b(?:ABD|all[- ]but[- ]dissertation)\b", re.I)
 _ALTERNATIVE = re.compile(
     r"\b(?:preferred|optional|desirable|a plus|not required|or (?:an? )?(?:equivalent|comparable|commensurate|"
     r"(?:relevant |work )?experience)|in lieu of|may substitute|ability to obtain|eligible for|can obtain)\b",
@@ -44,10 +48,20 @@ def documented_degree(facts) -> int:
 
 def credential_gap(required, facts, degree):
     """Check common credential families. Leave field equivalency to the evidence review."""
+    facts = list(facts)
     for line in required:
         if _ALTERNATIVE.search(line):
             continue
         minimum = degree_requirement(line)
+        # An explicit doctoral route can narrow the generic term "advanced degree".
+        if re.search(r"\b(?:ph\.?d\.?|doctorate)\s+or\s+(?:ABD|all[- ]but[- ]dissertation)\b", line, re.I) and not (
+            degree_levels(re.sub(r"\badvanced degree\b", "", line, flags=re.I)) & {1, 2}
+        ):
+            if degree < 3 and not any(_ABD.search(f) and not _INDIRECT.search(f)
+                                      and not _UNFINISHED.search(re.sub(r"\b(?:candidate|student)\b", "", f, flags=re.I))
+                                      for f in facts):
+                return "Required PhD or all-but-dissertation status is undocumented.", line
+            minimum = None
         if minimum and degree < minimum:
             label = ("", "bachelor's degree", "master's degree", "doctorate")[minimum]
             return f"Required {label} or higher is undocumented.", line
@@ -148,6 +162,36 @@ _OWNERSHIP = {
 }
 
 
+def metric_definition_only(line):
+    return bool(re.search(r"\bdefin(?:e|ed|ing)\b.{0,55}\b(?:metrics|KPIs)\b", line, re.I)
+                and not re.search(r"\b(?:owner(?:ship)?|own(?:ed|ing)?)\b", line, re.I))
+
+
+def gap_category(gap, line):
+    """A missing tool or unresolved equivalent is still a gap, never a free pass."""
+    if gap == "credential":
+        if re.search(r"\b(?:certifi\w*|credential|licen[cs]\w*|clearance)\b", line, re.I):
+            return gap
+        degree = degree_levels(line) or re.search(r"\bdegree\b", line, re.I)
+        if degree and re.search(r"\bor (?:an? )?equivalent\b", line, re.I):
+            return "scope"
+        if not degree and re.search(r"\b(?:platforms?|tools?|software|frameworks?|APIs?)\b", line, re.I):
+            return "tool"
+    return gap
+
+
+def needs_criteria_review(assessment):
+    """Revisit an old result only when a flagged check matches a corrected rule."""
+    if assessment.get("criteria_version", 1) >= CRITERIA_VERSION:
+        return False
+    for check in assessment.get("checks", []):
+        line, gap = check.get("requirement", ""), check.get("gap")
+        if gap and (administrative_criterion(line) or gap_category(gap, line) != gap
+                    or (gap == "ownership" and metric_definition_only(line))):
+            return True
+    return False
+
+
 def missing_ownership(lines, citations):
     """Check distinct operating duties independently of a combined SQL/Python match."""
     return {
@@ -160,6 +204,9 @@ def missing_ownership(lines, citations):
         )
         for line in lines
         if re.search(pattern, line, re.I)
+        # Defining a metric still goes through evidence and scope review. It
+        # doesn't automatically require prior end-to-end ownership of a system.
+        if label != "metrics ownership" or not metric_definition_only(line)
     }
 
 

@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
+    show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
+    show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
     ranker = commands.add_parser("ranker-status", help="Check shortlist CLI sign-ins without running inference")
     ranker.add_argument("--config", type=Path, default=Path("config.yaml"))
     sources = commands.add_parser("sources", help="List enabled job sources and the configured company boards")
@@ -176,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
         if not db_path.is_file():
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
             return 1
+        if args.command == "show-job":
+            return _show_jobs(db_path, args.ids)
         if args.command == "audit-misses":
             from jobagent.pipeline.misses import audit_misses
             print(audit_misses(db_path, args.config, args.date, args.profile or args.data_dir / "master_resume.yaml",
@@ -234,6 +238,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"jobagent could not {args.command} {db_path}. {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _show_jobs(db_path, job_ids):
+    # Source descriptions are untrusted. Keep paragraphs but not terminal escape codes.
+    missing = False
+    with connect_db(db_path, read_only=True) as db:
+        for job_id in dict.fromkeys(job_ids):
+            row = db.execute("SELECT company, title, location, url, raw_text FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                print(f"No saved job #{job_id}.", file=sys.stderr)
+                missing = True
+                continue
+            company, title, location, url, body = row
+            text = f"#{job_id} · {company} · {title}\n{location or 'Location unspecified'}\n{url}\n\n{body}\n"
+            print("".join(c if c == "\n" or c.isprintable() else " " for c in text))
+    return int(missing)
 
 
 def _positive_int(value: str) -> int:

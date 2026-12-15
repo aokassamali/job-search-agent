@@ -162,6 +162,16 @@ The comparison view omits links, résumé text, fact IDs, model replies and priv
 
 The report samples up to eight jobs per score in the two bands directly below your fit cutoff. Change the limit with `--per-fit`. It uses the current market-specific work thresholds and the latest available score per job from the current scoring revision inside the scheduled run window. Rescores can overwrite older data. The report diagnoses fit, so it does not recheck age, application history or live availability. Use it for calibration only.
 
+To see the full text the agent has on file, use the internal job IDs from a digest or an audit. For example, the following command prints two stored descriptions and their source links. Press `q` to leave the viewer.
+
+```sh
+uv run --locked jobagent show-job 1 2 | less
+```
+
+This command works offline and does not check whether applications are open. A stored description can be shorter than the employer's original. Review the complete qualification sections before labeling a role.
+
+Version 0.0.23 lets affected, unshown jobs return to the regular queue when an old gap flagged an application step, a source credit, an equivalent degree or platform option, or a metric definition duty treated as ownership. The agent still checks eligibility, respects feedback and stops when the shortlist is full. It replaces an affected score for the same model only after completing a new review. There is no need to rescore the database manually.
+
 ### Rank the finalists with a subscription CLI
 
 With two or three new finalists, the default reviewer is Codex. It orders just those jobs and can flag thin qualification evidence in the same call. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent also sends counts of criteria, scope confirmations, distinct primary facts, repeated use of one fact and overlap with local retrieval suggestions. It keeps free-form posting text, résumé text, résumé IDs, explanations and credentials out of the Codex prompt. A flag adds a note in the ranking report and on the relevant Discord card. It cannot change a score, disqualify a candidate or add a new one. Zero or one new finalist needs no review.

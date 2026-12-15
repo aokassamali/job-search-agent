@@ -281,3 +281,20 @@ Added `audit-misses` to sample work-aligned jobs one and two points below the fi
 All 573 tests passed with locked dependencies. The source distribution and wheel built successfully. Synthetic tests cover the two market thresholds, UTC date boundaries, later scores, blind sampling, omitted private fields, term boundaries and unchanged database bytes. The scoring revision, daily thresholds, source budgets and delivery are unchanged.
 
 Next, compare independent qualification judgments with the saved checks, including single partial duties and multiple mandatory gaps. Validate any weighting on separate labeled examples before changing selection.
+
+## Qualification extraction after the first near-miss review
+
+Version 0.0.23 separates source credits, interview steps and employer screening from skills. It recognizes minimum and preferred headings in parentheses, distinguishes a doctoral or all-but-dissertation requirement from a generic graduate degree, and keeps equivalent experience and platform options in the evidence review. Defining a metric goes through evidence review without assuming system ownership. Explicit accountability still matters.
+
+The command `show-job` reads complete stored descriptions by ID without calling any service. A criteria version on new assessments allows selective retries of affected legacy gaps. Shown, skipped and applied jobs remain protected. There is no database migration, global score reset, new model or change to the selection thresholds.
+
+Controlled comparisons used synthetic postings and résumé facts. The test reviewer marked process and source text as gaps and accepted the substantive evidence. Work stayed at 8 in each case.
+
+| Test case | Previous fit | Updated fit |
+| --- | --- | --- |
+| Source attribution, employer screening or interview as the only gap | 6 | 8 |
+| Metric definition with applicable evidence | 7 | 8 |
+| Explicit metrics ownership without evidence | 7 | 7 |
+| Doctoral requirement under a parenthesized minimum heading, bachelor's profile | 6 | 3 |
+
+All 589 tests passed with locked dependencies. The comparison checks the decision rules only. It cannot predict the private model's new scores. Check the next eligible replays in WSL and obtain independent fit labels before changing the scoring formula.

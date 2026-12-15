@@ -32,11 +32,13 @@ _BOILERPLATE = re.compile(
     re.IGNORECASE,
 )
 _PREFERRED_HEADING = re.compile(
-    r"(?im)^[ \t]*(?:preferred(?: qualifications| experience| skills)?|nice[ -]to[ -]haves?|bonus(?: points| qualifications| skills)?|"
+    r"(?im)^[ \t]*(?:preferred(?: qualifications| experience| skills)?|desired (?:characteristics|skills|qualifications)|"
+    r"[^()\n]{1,100}\(preferred qualifications\)|nice[ -]to[ -]haves?|bonus(?: points| qualifications| skills)?|"
     r"strong candidates may also have experience with)\s*:?\s*$",
 )
 _REQUIRED_HEADING = re.compile(
-    r"(?im)^[ \t]*(?:(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|(?:required )?experience(?: required)?|must[ -]haves?|"
+    r"(?im)^[ \t]*(?:[^()\n]{1,100}\((?:minimum|required|basic) qualifications\)|"
+    r"(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|(?:required )?experience(?: required)?|must[ -]haves?|"
     r"required skills|skills (?:and|&) qualifications|essential skills|what you(?:['’]ll| will) (?:bring|need)|"
     r"what you bring|what we(?:['’]re looking| look) for(?: in you)?|you may be a good fit if(?: you)?|"
     r"we(?:['’]re| are) excited about you because(?: you(?: have| are)?)?)\s*[:.…]*\s*$",
@@ -49,6 +51,46 @@ _OPTIONAL_CRITERION = re.compile(
     r"^(?:preferred|optional|bonus)\b|\b(?:preferred|desirable|is a (?:plus|bonus))\s*[.!]?$",
     re.IGNORECASE,
 )
+# A source credit, the application process and checks performed by the employer
+# are not accomplishments a candidate needs to document. Retain actual clearance
+# and licensing requirements, and work that involves conducting interviews.
+_PROCESS = re.compile(
+    r"^(?:(?:originally |first )?(?:posted|published) (?:on|via|by) \S+(?:\s*\(.*\))?$|"
+    r"(?:successful )?completion of (?:an? |the )?(?:job )?interviews?\b|"
+    r"(?:candidates?|applicants?|you) (?:must|will need to) (?:successfully )?(?:complete|pass) (?:an? |the )?interview\b|"
+    r"(?:please )?ensure you have (?:all )?(?:the )?(?:necessary|required) documents\b|"
+    r"(?:prior to|before) submitting your application\b|you can review the additional job description section\b|"
+    r"all personal data will be handled\b|(?:our |the )?(?:application|interview) process\s*:)|"
+    r"\b(?:shortlisted|selected|successful) (?:candidates?|applicants?) (?:will|may|would) (?:therefore )?"
+    r"be subject to (?:an? |heightened |additional ){0,2}(?:security|background) checks?\b", re.I,
+)
+_NEGATED = re.compile(r"\b(?:is|are) (?:not|never) required\b|\bno .{1,45} experience (?:is )?required\b", re.I)
+_PROMOTIONAL = re.compile(
+    r"^(?:.{1,70} is a (?:global |leading ){1,2}(?:provider|leader|company|firm|.{1,45} partner)\b|"
+    r"(?:building|shaping|creating) the future of .{1,75} requires (?:ambition|passion|courage)\b)", re.I,
+)
+
+
+def administrative_criterion(line: str) -> bool:
+    return bool(_PROCESS.search(_clean(line)))
+
+
+def _criterion_parts(line):
+    # Split mixed paragraphs only where needed. Keep a degree and its alternative
+    # together and keep the retained wording verbatim for evidence verification.
+    pieces = re.split(r"(?<=[.!?;])\s+(?!shortlisted (?:candidates|applicants)\b)|\s+[-•]\s+", line, flags=re.I)
+    if not _NEGATED.search(line) and not any(administrative_criterion(s) or _PROMOTIONAL.match(s) for s in pieces):
+        yield line
+        return
+    for part in pieces:
+        if administrative_criterion(part) or _PROMOTIONAL.match(part):
+            continue
+        clauses = re.split(r",\s+(?:but |and )?|\s+but\s+", part) if _NEGATED.search(part) else [part]
+        for clause in clauses:
+            if not _NEGATED.search(clause):
+                yield clause
+
+
 _DEGREES = (
     r"bachelor(?:['’]?s)?|b\.?(?:a|sc?)",
     r"master(?:['’]?s|(?=\s+(?:degree|of|in)\b))|(?:advanced|(?:post)?graduate) degree|"
@@ -187,6 +229,8 @@ def experience_requirements(role: str, *, above: float | None = None, degree: in
         # An alternative without a quantified requirement cannot establish a hard floor.
         for clause in _TENURE_CLAUSES.split(text):
             clause = clause.strip()
+            # "3 years in analytics, preferably in retail" still has a firm three-year minimum.
+            clause = re.split(r",\s+preferably (?:in|with|at|for)\b", clause, flags=re.I)[0]
             if _OPTIONAL_EXPERIENCE.search(clause) or not (in_requirements or _TENURE_CONTEXT.search(clause)):
                 continue
             floor = _tenure_floor(clause, degree)
@@ -226,12 +270,16 @@ def qualification_inputs(role: str) -> tuple[list[str], str]:
             mode = "duties"
         elif mode != "skip":
             # Preserve the mandatory side of lines like "BS required, MS preferred".
-            parts = re.split(r"[,;]\s+(?=[^,;]*\b(?:preferred|required|optional)\b)", line, flags=re.I)
+            parts = (part for segment in _criterion_parts(line)
+                     for part in re.split(r"[,;]\s+(?=[^,;]*\b(?:preferred|required|optional)\b)", segment, flags=re.I))
             for part in parts:
                 value = _criterion(part)
                 if not value or _OPTIONAL_CRITERION.search(value):
                     continue
                 explicit = re.search(r"\b(?:must (?:have|hold|possess)|required|requires?|mandatory)\b", value, re.I)
+                if not explicit and mode == "duties" and not _ACTION.match(value):
+                    explicit = (re.search(r"\b(?:years?|yrs?)\b", value, re.I) and experience_requirement(value)) or (
+                        _DEGREE.match(value) and re.search(r"\b(?:degree|ph\.?d|master['’]?s)\b", value, re.I))
                 (required if mode == "required" or explicit else duties).append(value)
     return required, "\n".join(duties)
 
@@ -243,13 +291,14 @@ _ACTION = re.compile(r"^(?:proactively |independently )?(?:implement|ensure|crea
 
 
 def _clean(line):
-    return line.strip(" \t\r\n-*#•▪●◦–—")
+    return line.strip(" \t\r\n-*#•·▪●◦–—")
 
 
 def _criterion(raw):
     line = _clean(raw)
     if (not line or line.endswith(":") or _REQUIRED_HEADING.fullmatch(line) or _PREFERRED_HEADING.fullmatch(line)
             or _ROLE_HEADING.fullmatch(line) or _END_HEADING.match(line) or _BOILERPLATE.search(line)
+            or administrative_criterion(line) or _NEGATED.search(line) or _PROMOTIONAL.match(line)
             or re.match(r"(?:the |our )?ideal candidate (?:will |combines|is )", line, re.I)):
         return ""
     if _DEGREE.search(line) or _CREDENTIAL.search(line):

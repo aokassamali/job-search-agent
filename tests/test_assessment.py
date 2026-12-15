@@ -8,13 +8,94 @@ import json
 import httpx
 import pytest
 
-from jobagent.db import SCHEMA_VERSION, connect_db, database_counts, initialize_db, save_jobs
+from jobagent.cli import main
+from jobagent.db import (
+    SCHEMA_VERSION, SCORE_REVISION, connect_db, database_counts, initialize_db, read_stored_jobs,
+    save_job_score, save_jobs,
+)
 from jobagent.pipeline import audit
+from jobagent.pipeline.descriptions import experience_minimum
 from jobagent.pipeline.matching import EvidenceIndex, Requirements, fact_excerpt
 from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.qualifications import CRITERIA_VERSION, gap_category, needs_criteria_review
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModel, OutputLimit, THINKING_TOKENS
 from test_triage import _answer, _mock_local_model
+
+
+@pytest.mark.parametrize("noise", [
+    "Originally posted on ExampleJobs",
+    "Successful completion of interview required to meet job qualification",
+    "Candidates should be aware that this team serves critical infrastructure; shortlisted candidates "
+    "would therefore be subject to heightened security checks. All personal data will be handled privately.",
+    "Ensure you have all necessary documents available when starting the application process.",
+    "Prior to submitting your application, check your profile.",
+    "Heavy modeling experience is not required: we value continuous learning.",
+])
+def test_non_qualifications_never_reach_selected_or_remaining_checks(noise):
+    work = "Conduct interviews with customers and analyze their feedback."
+    skill = "Maintain active security clearance."
+    plan = Requirements.extract(f"Responsibilities\n{work}\nRequirements\n{noise}\n{skill}")
+    assert plan.required == [skill] and plan.duties == work
+    assert set(plan.choices.values()) | set(plan.remaining) == {work, skill}
+
+
+def test_mixed_paragraph_preserves_real_requirements_and_alternatives():
+    line = "Minimum of 3 years of experience in reporting, preferably in retail."
+    body = ("Qualifications\nCandidates must complete an interview. Active CPA required.\n"
+            "An MBA is not required, but knowledge of Python is required.\n"
+            f"{line}\nDesired characteristics\n8 years of experience in retail.")
+    assert experience_minimum(body) == 3
+    assert Requirements.extract(body).required == ["Active CPA required.", "knowledge of Python is required.", line]
+    assert gap_category("credential", "Experience with cloud or equivalent platforms.") == "tool"
+    assert gap_category("credential", "Degree or equivalent experience.") == "scope"
+    assert gap_category("credential", "Required certification in cloud platforms.") == "credential"
+
+
+def test_only_affected_unshown_rows_reenter_normal_queue_once(database, sample_data, postings, monkeypatch):
+    post = Job(**postings[0])
+    credit = "Originally posted on ExampleJobs"
+    assert save_jobs(database, [
+        replace(post, title=f"Product Analyst {i}", url=f"https://example.test/{i}", dedupe_key=f"job-{i}",
+                raw_text=post.raw_text + "\n" + credit)
+        for i in range(1, 7)
+    ]) == 6
+    for i in range(1, 7):
+        check = {"requirement": credit, "gap": "other", "support": "missing", "type": "duty"}
+        if i == 2:
+            check.update(requirement="Maintain a distributed data pipeline.", gap="scope")
+        assessment = {"checks": [check]}
+        if i == 6:
+            assessment["criteria_version"] = CRITERIA_VERSION
+        assert save_job_score(database, i, "fixture-local", {
+            "fit": 6, "track": "da", "work_alignment": 7, "years_required": None, "work_mode": "remote",
+            "reason": "Old assessment", "evidence": [], "flags": [], "assessment": assessment,
+        })
+    with connect_db(database) as conn:
+        conn.execute("INSERT INTO feedback (job_id, action) VALUES (3, 'skip'), (4, 'applied')")
+        conn.execute("INSERT INTO picks (job_id, pick_date, track, rank, score_revision) "
+                     "VALUES (5, '2026-01-03', 'da', 1, ?)", (SCORE_REVISION,))
+    assert [j.id for j in read_stored_jobs(database) if j.recheck] == [1]
+    calls = _mock_local_model(monkeypatch)
+    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
+    run = triage_database(*args, all_eligible=True)
+    assert run.scored == run.queued == 1
+    assert [r["stage"] for r in calls] == ["work", "qualifications", "evidence", "scope"]
+    assert triage_database(*args, all_eligible=True).queued == 0
+    with connect_db(database, read_only=True) as conn:
+        assert conn.execute("SELECT fit FROM job_scores ORDER BY job_id").fetchall() == [(8,)] + [(6,)] * 5
+    assert needs_criteria_review({"checks": [{"gap": "ownership", "requirement": "Define metrics."}]})
+    assert not needs_criteria_review({"checks": [{"gap": "ownership", "requirement": "Own metrics."}]})
+
+
+def test_show_job_only_reads_stored_posting(database, postings, capsys):
+    job = replace(Job(**postings[0]), raw_text="Opening line\n\x1b[1m" + "x" * 2000 + "\nLast line")
+    save_jobs(database, [job])
+    before = database.read_bytes()
+    assert main(["--data-dir", str(database.parent), "show-job", "1", "1", "99"]) == 1
+    result = capsys.readouterr()
+    assert result.out.count(job.url) == 1 and "Opening line" in result.out and "Last line" in result.out
+    assert "\x1b" not in result.out and "#99" in result.err and database.read_bytes() == before
 
 
 def test_retrieval_prefers_relevant_accomplishments_and_can_abstain():

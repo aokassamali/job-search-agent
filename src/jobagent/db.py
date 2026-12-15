@@ -9,6 +9,7 @@ import sqlite3
 from jobagent.pipeline.identity import posting_aliases, url_aliases
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.qualifications import needs_criteria_review
 
 
 SCHEMA_VERSION = 14
@@ -156,6 +157,7 @@ class StoredJob:
     posting: Job
     first_seen_at: str
     already_seen: bool
+    recheck: bool = False
 
 
 @contextmanager
@@ -419,10 +421,9 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
         rows = connection.execute(
             f"""
             SELECT jobs.*,
-                   (:skip_scored AND EXISTS(
-                       SELECT 1 FROM job_scores WHERE job_id = jobs.id AND score_revision = :revision
-                   ))
-                   OR EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
+                   (SELECT assessment FROM job_scores WHERE job_id = jobs.id AND score_revision = :revision
+                    AND :skip_scored ORDER BY julianday(scored_at) DESC, rowid DESC LIMIT 1) AS last_assessment,
+                   EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
                    OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
             FROM jobs
             ORDER BY jobs.id
@@ -433,8 +434,11 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
             fields = dict(row)
             job_id = fields.pop("id")
             first_seen_at = fields.pop("first_seen_at")
-            already_seen = bool(fields.pop("already_seen"))
-            yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen)
+            blocked = bool(fields.pop("already_seen"))
+            saved = fields.pop("last_assessment")
+            recheck = not blocked and saved is not None and needs_criteria_review(json.loads(saved))
+            already_seen = blocked or (saved is not None and not recheck)
+            yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen, recheck)
 
 
 def save_job_score(

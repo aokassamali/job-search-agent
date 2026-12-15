@@ -28,7 +28,8 @@ from jobagent.pipeline.filters import (
 )
 from jobagent.pipeline.matching import EvidenceIndex, Requirements, fact_excerpt, work_excerpt
 from jobagent.pipeline.qualifications import (
-    credential_gap, documented_degree, documented_years, method_gap, missing_ownership, relevance, specialist_gap,
+    CRITERIA_VERSION, credential_gap, documented_degree, documented_years, gap_category, method_gap,
+    missing_ownership, relevance, specialist_gap,
 )
 from jobagent.pipeline.selection import posting_recency, selection_pool, selection_rules, verify_finalists
 from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModel, LocalModelError, OutputLimit, local_base_url
@@ -257,7 +258,8 @@ def triage_database(
                         report_calls(calls, invalid)
                     if score is not None:
                         saved = save_job_score(
-                            db_path, job_id, model.model, score, refresh_unshown=rescore, pick_date=pick_date, expected_posting=stored_job.posting,
+                            db_path, job_id, model.model, score, refresh_unshown=rescore or stored_job.recheck,
+                            pick_date=pick_date, expected_posting=stored_job.posting,
                         )
                         scored += saved
                         if (stop_when_full and saved and score["track"] in needed_tracks
@@ -335,7 +337,7 @@ def _score_job(
 
     def phase(name, inputs, run):
         fingerprint = sha256(json.dumps([
-            SCORE_REVISION, model.model, posting.title, posting.raw_text, posting.location, inputs,
+            SCORE_REVISION, CRITERIA_VERSION, model.model, posting.title, posting.raw_text, posting.location, inputs,
         ], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         result = progress.read(job_id, name, fingerprint) if progress else None
         if result is not None:
@@ -371,7 +373,7 @@ def _score_job(
     return {
         **work, **fit,
         "reason": f"Work: {work['work_reason']} Fit: {fit['reason']}",
-        "assessment": {"work_reason": work["work_reason"], "fit_reason": fit["reason"],
+        "assessment": {"criteria_version": CRITERIA_VERSION, "work_reason": work["work_reason"], "fit_reason": fit["reason"],
                        "checks": checks},
     }, attempts
 
@@ -485,6 +487,9 @@ def _assess_fit(model, decision, plan, profile, available=True):
     prompt = (
         f"Assess all {count} numbered criteria once each against the full resume. "
         "Check every material part, ownership, required field and professional depth. Preferences are optional. "
+        "Interview steps, employer screening and source credits are not resume requirements. "
+        "Check all allowed alternatives before marking a gap. Credentials are degrees, licenses or certifications. "
+        "Software platforms are tools. Defining metrics need not mean operating a metrics system. "
         "Choose resume_id for the most relevant accomplishment and up to two distinct supporting_ids for other parts. "
         "If supported, set material_gap to null. Otherwise choose the single most important missing element: "
         "credential, tenure, method, tool, scope, ownership or other. Use a null resume_id and [] if no evidence. "
@@ -533,6 +538,7 @@ def _assess_fit(model, decision, plan, profile, available=True):
     for check in review.checks:
         cited = [k for k in [check.resume_id, *check.supporting_ids] if k]
         requirement = choices[check.requirement]
+        check.material_gap = gap_category(check.material_gap, requirement)
         if cited and not check.material_gap:
             primary, *extra = [(profile.facts[key], profile.origins.get(key, "")) for key in cited]
             gap = _scope_gap(requirement, *primary, extra)

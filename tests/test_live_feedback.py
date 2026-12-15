@@ -838,6 +838,35 @@ def test_irrelevant_bullets_cannot_establish_direct_method_match(score_posting):
     assert attempts[1]["displayed_evidence"] == {"requirement": 1, "resume_id": "method"}
 
 
+@pytest.mark.parametrize(("degree", "expected"), [
+    ("Bachelor of Science", 3), ("Master of Science", 3), ("PhD in mathematics", 8),
+    ("ABD in mathematics", 8), ("PhD candidate (ABD)", 8), ("PhD candidate", 3),
+])
+def test_parenthesized_qualifications_distinguish_doctoral_route_from_preferred_years(score_posting, degree, expected):
+    body = (
+        "Responsibilities\nDesign pricing experiments.\nWhat you need (Minimum Qualifications):\n"
+        "Advanced degree (PhD or ABD) in a quantitative field\n"
+        "Successful completion of interview required to meet job qualifications\n"
+        "Extra strengths (Preferred Qualifications):\n6+ years of experience in analytics"
+    )
+    result, _ = score_posting(body, degree=degree)
+    assert result["fit"] == expected and result["years_required"] is None
+    assert "interview" not in str(result["assessment"]["checks"])
+    if expected == 3:
+        assert "PhD or all-but-dissertation" in result["reason"]
+
+
+def test_definition_duty_gets_substantive_review_but_accountability_still_matters(score_posting):
+    body = ("Responsibilities\nDefine metrics, analyze results and design experiments.\n"
+            "Requirements\n4+ years of experience in consulting or analytics.")
+    score, attempts = score_posting(body, method="Created product KPIs and designed pricing experiments.")
+    assert [a["stage"] for a in attempts] == ["work", "qualifications", "evidence", "scope"]
+    assert score["fit"] == 8
+    assert all(c["support"] == "meets" for c in score["assessment"]["checks"])
+    ownership, _ = score_posting(body.replace("Define metrics", "Own metrics"))
+    assert ownership["fit"] < 8 and "metrics ownership" in ownership["reason"]
+
+
 def test_profile_total_is_independent_of_filters_and_legacy_bound(tmp_path):
     from jobagent.pipeline.triage import load_profile
 
