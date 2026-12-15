@@ -89,6 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--job-id", type=_positive_int, help="Limit the audit to one internal job ID")
     replay.add_argument("--compare-reasoning", action="store_true",
                         help="Compare local reasoning off/on sequentially without checking links or saving")
+    misses = commands.add_parser("audit-misses", help="Inspect work-aligned jobs just below the fit cutoff offline")
+    misses.add_argument("--date", type=date.fromisoformat, required=True)
+    misses.add_argument("--config", type=Path, default=Path("config.yaml"))
+    misses.add_argument("--profile", type=Path)
+    misses.add_argument("--per-fit", type=_positive_int, default=8, help="Sample size per fit score (default 8)")
+    misses.add_argument("--blind", action="store_true", help="Show local review links and criteria without scores")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -170,6 +176,11 @@ def main(argv: list[str] | None = None) -> int:
         if not db_path.is_file():
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
             return 1
+        if args.command == "audit-misses":
+            from jobagent.pipeline.misses import audit_misses
+            print(audit_misses(db_path, args.config, args.date, args.profile or args.data_dir / "master_resume.yaml",
+                               per_fit=args.per_fit, blind=args.blind))
+            return 0
         if args.command == "audit-picks":
             from jobagent.pipeline.audit import audit_picks, audit_summary
             report = audit_picks(db_path, args.config, args.date, args.profile or args.data_dir / "master_resume.yaml",

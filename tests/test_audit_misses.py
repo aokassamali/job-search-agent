@@ -1,0 +1,106 @@
+from datetime import date
+import json
+import re
+
+import pytest
+
+from jobagent.cli import main
+from jobagent.db import SCORE_REVISION, connect_db
+from jobagent.pipeline.misses import _mentions, audit_misses
+
+
+DAY = date(2026, 12, 14)
+REQUIREMENT = "Proficiency in SQL and Python is required."
+DUTY = "Design and analyze randomized experiments."
+POSTING = (f"Requirements\n{REQUIREMENT}\nPreferred Qualifications\nKnowledge of Tableau.\n"
+           f"Responsibilities\n{DUTY}")
+
+
+@pytest.fixture
+def add(database):
+    with connect_db(database) as db:
+        db.execute("""INSERT INTO runs (kind, run_date, status, started_at, finished_at)
+                      VALUES ('triage', '2026-12-14', 'succeeded', '2026-12-14T23:30:00Z', '2026-12-15T01:00:00Z')""")
+
+    def score(i, *, fit=6, work=6, track="ds", location="Seattle, WA", model="fixture",
+              at="2026-12-15T00:30:00Z", revision=SCORE_REVISION, checks=None):
+        if checks is None:
+            checks = [
+                {"type": "duty", "requirement": DUTY, "support": "partial", "gap": "method", "ids": ["private-id"]},
+                {"type": "required", "requirement": REQUIREMENT, "support": "unverified"},
+            ]
+        with connect_db(database) as db:
+            db.execute("""INSERT OR IGNORE INTO jobs (id, source, company, title, location, raw_text, url, dedupe_key)
+                          VALUES (?, 'fixture', 'Example', ?, ?, ?, ?, ?)""",
+                       (i, f"Analyst {i}", location, POSTING, f"https://example.org/{i}?sensitive", str(i)))
+            db.execute("""INSERT INTO job_scores (job_id, model, track, fit, work_alignment, score_revision,
+                                                  reason, evidence, assessment, scored_at)
+                          VALUES (?, ?, ?, ?, ?, ?, 'private reason', '["private evidence"]', ?, ?)""",
+                       (i, model, track, fit, work, revision, json.dumps({"fit_reason": "private", "checks": checks}), at))
+    return score
+
+
+def test_audit_is_offline_read_only_and_excludes_private_fields(database, sample_data, add, capsys):
+    add(1)
+    add(2, fit=7, checks=[{"type": "required", "requirement": "private invented excerpt",
+                          "support": "missing", "gap": "credential"}])
+    args = ["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(),
+            "--config", str(sample_data.parent / "config.yaml"), "--profile", str(sample_data / "master_resume.yaml")]
+    before = database.read_bytes()
+    assert main(args) == 0
+    report = capsys.readouterr().out
+    assert database.read_bytes() == before
+    assert "Fit 6 · 1 total · 1 sampled · 1 with one flagged check (1 partial duty)" in report
+    assert "1/2 checks unverified" in report and f"method · duty · partial · {DUTY}" in report
+    assert "Required terms · 1/2 in résumé · unmatched sql" in report
+    assert "Duties terms · 1/1 in résumé · unmatched none" in report
+    assert "credential · required · missing · [excerpt unavailable]" in report
+    for hidden in ("private", "sensitive", "Tableau", "example-ml", "Example Research Studio", "evaluation harness"):
+        assert hidden not in report
+
+
+def test_sample_uses_market_cutoffs_time_window_and_latest_score_in_window(database, sample_data, add):
+    add(1, fit=7)
+    add(1, model="tomorrow", at="2026-12-15T02:00:00Z", fit=9)
+    add(2, location="Dallas, TX", work=7)
+    add(3, location="Dallas, TX", work=8)
+    add(4, at="2026-12-14T01:00:00Z")
+    add(5, fit=5)
+    add(6, fit=8)
+    add(7, revision=SCORE_REVISION - 1)
+    add(8, track="other")
+    add(9, work=5)
+    add(10)
+    add(10, model="later", fit=8, at="2026-12-15T00:45:00Z")
+    report = audit_misses(database, sample_data.parent / "config.yaml", DAY, sample_data / "master_resume.yaml")
+    assert set(re.findall(r"#(\d+) ·", report)) == {"1", "3"}
+    assert "fit 7" in report
+
+
+def test_blind_review_hides_scores_needs_no_profile_and_keeps_same_sample(database, sample_data, add):
+    for i in range(1, 50):
+        add(i, fit=7 if i <= 4 else 6)
+    args = database, sample_data.parent / "config.yaml", DAY
+    report = audit_misses(*args, sample_data / "master_resume.yaml")
+    blind = audit_misses(*args, None, blind=True)
+    ids = re.findall(r"#(\d+) ·", blind)
+    assert ids == re.findall(r"#(\d+) ·", report)
+    assert len(set(ids)) == 12 and set("1234") <= set(ids)
+    assert blind == audit_misses(*args, None, blind=True)
+    assert "https://example.org/" in blind and REQUIREMENT in blind
+    assert not any(s in blind.lower() for s in ("fit", "work", "gap", "partial", "unverified", "private"))
+    assert "Fit 6 · 45 total · 8 sampled" in report and "45 with unverified checks" in report
+
+
+def test_no_window_or_empty_band(database, sample_data, add):
+    args = database, sample_data.parent / "config.yaml"
+    with pytest.raises(ValueError, match="No completed scoring window"):
+        audit_misses(*args, date(2026, 12, 1), None)
+    assert "0 jobs for review" in audit_misses(*args, DAY, None)
+
+
+def test_lexical_signal_counts_distinct_mentions_only():
+    assert _mentions("NoSQL, JavaScript, R&D, SASs, PySpark") == set()
+    assert _mentions("Power BI and PowerBI, SQL or R, randomized trials and A/B tests") == {
+        "powerbi", "sql", "r", "experiment",
+    }

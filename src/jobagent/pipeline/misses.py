@@ -1,0 +1,138 @@
+"""Inspect near misses from a scheduled scoring window without rerunning any stage."""
+
+from collections import Counter
+from hashlib import sha256
+import json
+import re
+import sqlite3
+from textwrap import shorten
+
+from jobagent.db import SCORE_REVISION, check_schema, connect_db
+from jobagent.pipeline.filters import load_filter_policy
+from jobagent.pipeline.matching import Requirements, terms
+from jobagent.pipeline.qualifications import documented_years
+from jobagent.pipeline.selection import _work_floor, selection_rules
+from jobagent.pipeline.triage import load_profile
+
+
+# Filter *before* choosing a model's latest result. A later night can have another model's score.
+_SCORES = """
+    WITH scored AS (
+        SELECT job_id, track, fit, work_alignment, assessment,
+               row_number() OVER (PARTITION BY job_id ORDER BY julianday(scored_at) DESC, rowid DESC) AS n
+        FROM job_scores
+        WHERE score_revision = ? AND work_alignment IS NOT NULL AND julianday(scored_at) BETWEEN ? AND ?
+    )
+    SELECT j.id, j.title, j.company, j.location, j.raw_text, j.salary_bands, j.url,
+           s.fit, s.work_alignment, s.assessment
+    FROM scored s JOIN jobs j ON j.id = s.job_id
+    WHERE s.n = 1 AND s.track <> 'other' AND s.fit IN (?, ?)
+"""
+# Count distinct mentions, never individual requirements. A posting can give alternatives.
+_TOOLS = re.compile(
+    r"\b(?:SQL|Python|Tableau|Power[ -]?BI|Looker|Excel|SAS|Spark|Snowflake|dbt|Airflow|"
+    r"PyTorch|TensorFlow|BigQuery|Databricks|AWS|Azure|GCP|Scala|Java)\b", re.I,
+)
+_METHODS = {"experiment", "causal", "optimization", "forecast", "pipeline", "evaluate", "statistics", "econometrics"}
+
+
+def _mentions(text):
+    names = {re.sub(r"[ -]", "", name.lower()) for name in _TOOLS.findall(text)}
+    if re.search(r"(?<![&\w])R\b(?!\s*&)", text):
+        names.add("r")
+    return names | (_METHODS & terms(text).keys())
+
+
+def _sample(db_path, config, day, per_fit):
+    policy, rules = load_filter_policy(config), selection_rules(config)
+    bands = {score: [] for score in (rules.fit - 1, rules.fit - 2) if score > 0}
+    with connect_db(db_path, read_only=True) as db:
+        check_schema(db)
+        db.row_factory = sqlite3.Row
+        start, end = db.execute("""
+            SELECT min(julianday(started_at)), max(julianday(finished_at)) FROM runs
+            WHERE run_date = ? AND kind IN ('local', 'fallback', 'triage', 'post')
+        """, (day.isoformat(),)).fetchone()
+        if start is None or end is None:
+            raise ValueError(f"No completed scoring window for {day}.")
+        for row in db.execute(_SCORES, (SCORE_REVISION, start, end, rules.fit - 1, rules.fit - 2)):
+            if row["work_alignment"] >= _work_floor(row, policy, rules):
+                bands[row["fit"]].append(row)
+
+    def order(row):
+        return sha256(f"{day}:{row['id']}".encode()).digest()
+
+    sample = [row for rows in bands.values() for row in sorted(rows, key=order)[:per_fit]]
+    # Mix groups independently of the draw, so position gives no hint about the score.
+    return bands, sorted(sample, key=lambda row: sha256(b"review" + order(row)).digest())
+
+
+def _checks(row):
+    return json.loads(row["assessment"]).get("checks", [])
+
+
+def _gaps(checks):
+    return [c for c in checks if c.get("gap")]
+
+
+def _summary(fit, rows, limit):
+    counts = Counter()
+    for row in rows:
+        checks = _checks(row)
+        gaps = _gaps(checks)
+        if any(c["support"] == "unverified" for c in checks):
+            counts["unverified"] += 1
+        if len(gaps) == 1:
+            counts["single"] += 1
+            if gaps[0]["type"] == "duty" and gaps[0]["support"] == "partial":
+                counts["partial_duty"] += 1
+        elif gaps:
+            counts["multiple"] += 1
+    return (f"Fit {fit} · {len(rows)} total · {min(limit, len(rows))} sampled · "
+            f"{counts['single']} with one flagged check ({counts['partial_duty']} partial duty) · "
+            f"{counts['multiple']} with multiple · {len(rows)-counts['single']-counts['multiple']} without flags · "
+            f"{counts['unverified']} with unverified checks")
+
+
+def _text(text, limit=200):
+    return shorten("".join(c if c.isprintable() else " " for c in text), width=limit, placeholder="…")
+
+
+def audit_misses(db_path, config, day, profile_path, *, per_fit=8, blind=False):
+    bands, sample = _sample(db_path, config, day, per_fit)
+    result = [f"{day} · {len(sample)} jobs for review"]
+    if not blind:
+        result.extend(_summary(fit, rows, per_fit) for fit, rows in bands.items())
+        if sample:
+            profile = load_profile(profile_path)
+            years = profile.professional_experience_years
+            dated = documented_years([(v, profile.origins[k]) for k, v in profile.facts.items()])
+            result.append(f"Current profile · {dated:.2f} years from dates" if years is None
+                          else f"Current profile · {years:g} years from profile field")
+            resume = set().union(*(_mentions(v) for v in profile.facts.values()))
+            result.append("Term overlap counts mentions only. Flagged checks are the agent's assessments.")
+    for row in sample:
+        plan = Requirements.extract(row["raw_text"])
+        result.append(f"\n#{row['id']} · {_text(row['company'], 80)} · {_text(row['title'], 120)}")
+        if blind:
+            result.append(_text(row["url"], 2048))
+            result.extend("  " + _text(line, 300) for line in plan.choices.values())
+            continue
+        checks = _checks(row)
+        pending = sum(c["support"] == "unverified" for c in checks)
+        result.append(f"  Work {row['work_alignment']} · fit {row['fit']} · {pending}/{len(checks)} checks unverified")
+        for section, lines in (("Required", plan.required), ("Duties", plan.duties.splitlines())):
+            names = set().union(*(_mentions(line) for line in lines))
+            if names:
+                result.append(f"  {section} terms · {len(names & resume)}/{len(names)} in résumé · "
+                              f"unmatched {', '.join(sorted(names - resume)) or 'none'}")
+        posting = " ".join(row["raw_text"].split())
+        gaps = _gaps(checks)
+        for check in gaps:
+            line = " ".join(check["requirement"].split())
+            quote = _text(line) if line and line in posting else "[excerpt unavailable]"
+            result.append(f"  {check['gap']} · {check['type']} · {check['support']} · {quote}")
+        if not gaps:
+            result.append("  No individual gap recorded. Check for an uncovered requirement.")
+            result.extend("  " + _text(line) for line in plan.required[:2])
+    return "\n".join(result)

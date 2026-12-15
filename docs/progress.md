@@ -273,3 +273,11 @@ In the platform replay, reasoning initially changed fit from 6 to 4. After restr
 The new tests cover checkpoint reuse and invalidation, independent prompts, exact source text for citations, partial replay, recovery from output limits, advisory flags and migration from schema 13. All 568 tests passed in the development checkout and a clean export with locked dependencies. Package builds and Ruff's F checks passed. The synthetic database hash matched before and after replay.
 
 The next check is a read-only replay against the owner's private profile in WSL. The earlier personal replay failed without a visible error in the filtered output. Its cause is unresolved. Hold off on learning a ranking function until there are independently labeled examples of both good and poor matches. Preserve pay and personal preference feedback separately from qualification labels.
+
+## Offline review of near misses
+
+Added `audit-misses` to sample work-aligned jobs one and two points below the fit cutoff, including nights without a shortlist. Review links and criteria locally with scores hidden, then inspect the same jobs with saved gap types, verification status and a separate count of résumé term matches. The comparison excludes private explanations and résumé quotes. It uses the current profile and cannot reconstruct overwritten scores.
+
+All 573 tests passed with locked dependencies. The source distribution and wheel built successfully. Synthetic tests cover the two market thresholds, UTC date boundaries, later scores, blind sampling, omitted private fields, term boundaries and unchanged database bytes. The scoring revision, daily thresholds, source budgets and delivery are unchanged.
+
+Next, compare independent qualification judgments with the saved checks, including single partial duties and multiple mandatory gaps. Validate any weighting on separate labeled examples before changing selection.

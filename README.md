@@ -147,6 +147,21 @@ The summary shows both scores, total inference time, per-call token counts when 
 
 When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
+### Inspect jobs just below the fit cutoff
+
+Use the date on the daily digest, including a day with no picks. First review the jobs locally without seeing scores. Then compare your judgment with the saved checks for the same sample.
+
+```sh
+uv run --locked jobagent audit-misses --date 2026-12-14 --blind
+uv run --locked jobagent audit-misses --date 2026-12-14
+```
+
+Both commands read SQLite without changing it. They make no network or model calls. The blind view shows application links and posting excerpts. Keep those links local. Judge fit and your application decision separately. A job you skip for pay can still be a good fit.
+
+The comparison view omits links, résumé text, fact IDs, model replies and private explanations. It includes job titles, companies, public requirement excerpts, profile years used by the current rules and counts of terms found in the current résumé. Check it before sharing. The term counts cover a small vocabulary of tools and methods, separated by required qualifications and duties. Alternatives can contribute several terms. A mention tells you nothing about professional depth. An unverified check has no final scope verdict.
+
+The report samples up to eight jobs per score in the two bands directly below your fit cutoff. Change the limit with `--per-fit`. It uses the current market-specific work thresholds and the latest available score per job from the current scoring revision inside the scheduled run window. Rescores can overwrite older data. The report diagnoses fit, so it does not recheck age, application history or live availability. Use it for calibration only.
+
 ### Rank the finalists with a subscription CLI
 
 With two or three new finalists, the default reviewer is Codex. It orders just those jobs and can flag thin qualification evidence in the same call. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent also sends counts of criteria, scope confirmations, distinct primary facts, repeated use of one fact and overlap with local retrieval suggestions. It keeps free-form posting text, résumé text, résumé IDs, explanations and credentials out of the Codex prompt. A flag adds a note in the ranking report and on the relevant Discord card. It cannot change a score, disqualify a candidate or add a new one. Zero or one new finalist needs no review.
