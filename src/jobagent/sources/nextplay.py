@@ -62,6 +62,7 @@ def feeds_for(db: Path, config: Path) -> list[Feed]:
 @dataclass
 class Report:
     pages: int = 0
+    pages_added: int = 0
     ids: int = 0
     new_ids: int = 0
     fetched: int = 0
@@ -193,20 +194,50 @@ def _page(payload, offset):
     return cards, following
 
 
+def _detail_rows(payload, ids):
+    """Match batch replies by ID, even if the server omits or reorders jobs."""
+    for _ in range(4):
+        if not isinstance(payload, dict):
+            break
+        if any(key in payload and isinstance(payload[key], dict) for key in ids):
+            return {key: payload[key] for key in ids if key in payload}
+        obj = _object(payload)
+        nested = _value(obj, "jobs", "results", "items", "data", "result", "jobdetails", "details", "jobsbyid")
+        if not isinstance(nested, (dict, list)):
+            break
+        payload = nested
+    rows = payload if isinstance(payload, list) else [payload]
+    if len(ids) == len(rows) == 1:
+        # A single-job response can omit the ID. _detail still rejects a conflicting one.
+        return {ids[0]: rows[0]}
+    matches = {}
+    for row in rows:
+        try:
+            key = _card(row)["id"]
+        except BoardFetchError:
+            continue
+        if key in ids:
+            matches[key] = row if key not in matches else None
+    return matches
+
+
+def _detail_shape(payload):
+    """Describe a changed response without printing job text, identifiers or tool responses."""
+    if isinstance(payload, list):
+        return "list of " + _detail_shape(payload[0]) if payload else "empty list"
+    if isinstance(payload, dict):
+        names = sorted(k for k in payload if re.fullmatch(r"[a-zA-Z_]{1,36}", k))
+        return "fields [" + ", ".join(names)[:180] + "]"
+    return "text" if isinstance(payload, str) else "missing record"
+
+
 def _detail(payload, card):
     if isinstance(payload, str):
         fields = {k: v for k, v in _LABELS.findall(payload)}
         if match := re.search(r"(?im)^\s*[#* ]*(?:job )?(?:full )?description[* :]*\s*", payload):
             fields["description"] = payload[match.end() :]
         payload = fields
-    for _ in range(3):
-        if isinstance(payload, list) and len(payload) == 1:
-            payload = payload[0]
-        obj = _object(payload)
-        nested = _value(obj, "data", "result", "jobs")
-        if not isinstance(nested, (dict, list)):
-            break
-        payload = nested
+    obj = _object(payload)
     if isinstance(obj.get("job"), dict):
         obj.update(_object(obj["job"]))
     detail = _card(obj)
@@ -225,8 +256,11 @@ def _detail(payload, card):
             "jobdescription",
             "description",
             "descriptionmarkdown",
+            "jobdescriptionmarkdown",
             "descriptionhtml",
+            "jobdescriptionhtml",
             "descriptiontext",
+            "jobdescriptiontext",
         )
     )
     if re.search(r"<(?:p|div|ul|li|br|h[1-6])\b|&lt;p", description, re.IGNORECASE):
@@ -394,32 +428,46 @@ def _collect(db, feed, client, report, now):
             client.connect()
         cards, following = _page(client.search(phrase, offset), offset)
         _save_page(db, day, phrase, offset, cards, following, now)
+        report.pages_added += 1
         searches += 1
-    for first_seen, card in _pending(db, feed, day)[: mcp.MAX_DETAILS - details]:
+    pending = _pending(db, feed, day)[: mcp.MAX_DETAILS - details]
+    while pending:
         if not client.tools:
             client.connect()
+        size = client.detail_batch_size
+        batch, pending = pending[:size], pending[size:]
+        ids = [card["id"] for _, card in batch]
         try:
-            payload = client.detail(card["id"])
+            payload = client.detail(*ids)
+            rows = _detail_rows(payload, ids)
+        except mcp.MissingListing:
+            if len(ids) != 1:
+                raise BoardFetchError("Next Play could not resolve a batch. The IDs remain queued.") from None
+            rows = {ids[0]: {"isClosed": True}}
+        for first_seen, card in batch:
+            report.fetched += 1
             try:
-                job = _detail(payload, card)
+                job = _detail(rows.get(card["id"]), card)
                 if job.expires_at is not None and job.expires_at <= now.timestamp():
                     raise mcp.MissingListing("Next Play application deadline passed.")
             except mcp.MissingListing:
-                raise
+                with connect_db(db) as c:
+                    c.execute(
+                        "UPDATE nextplay_listings SET closed=1,preview=NULL WHERE external_id=?", (card["id"],)
+                    )
+                report.unavailable += 1
             except (ValueError, TypeError, BoardFetchError):
-                report.fetched += 1
                 report.malformed += 1
+                if report.malformed == 1:
+                    shape = _detail_shape(rows.get(card["id"]) or payload)
                 with connect_db(db) as c:
                     c.execute("UPDATE nextplay_listings SET tried=? WHERE external_id=?", (day, card["id"]))
-                continue
-            _store_detail(db, card, first_seen, job, report, feed, now)
-        except mcp.MissingListing:
-            with connect_db(db) as c:
-                c.execute("UPDATE nextplay_listings SET closed=1,preview=NULL WHERE external_id=?", (card["id"],))
-            report.unavailable += 1
-        report.fetched += 1
+            else:
+                _store_detail(db, card, first_seen, job, report, feed, now)
+        if report.malformed == report.fetched and report.fetched >= 2:
+            break  # Preserve the rest of today's allowance if the response format has changed.
     if report.malformed and report.fetched == report.malformed:
-        report.error = "Next Play returned no usable full descriptions. Check the job detail format."
+        report.error = f"Next Play returned no usable full descriptions. Detail response {shape}."
 
 
 @serialized_stage

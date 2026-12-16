@@ -63,8 +63,14 @@ class Client:
         self.number = 0
         self.refreshed = False
 
-    def _reserve(self, name):
+    def _reserve(self, params):
         # A timed-out, repeated or empty page can still spend the entire allowance.
+        name = params.get("name")
+        details = 0
+        if name == _DETAIL:
+            # An array of IDs costs one HTTP request but one detail per requested job.
+            (value,) = params["arguments"].values()
+            details = len(value) if isinstance(value, list) else 1
         with connect_db(self.db) as c:
             c.execute("BEGIN IMMEDIATE")
             if (c.execute("SELECT MAX(retry_after) FROM nextplay_usage").fetchone()[0] or 0) > time.time():
@@ -77,7 +83,7 @@ class Client:
                 {
                     "day": self.day,
                     "s": int(name == _SEARCH),
-                    "d": int(name == _DETAIL),
+                    "d": details,
                     "total": MAX_REQUESTS,
                     "searches": MAX_SEARCHES,
                     "details": MAX_DETAILS,
@@ -96,7 +102,7 @@ class Client:
             self.token = access_token(self.db, self.http)
         while True:
             time.sleep(max(0, self.next_at - time.monotonic()))
-            self._reserve(params.get("name"))
+            self._reserve(params)
             self.next_at = time.monotonic() + self.interval
             response = self.http.post(
                 RESOURCE,
@@ -150,7 +156,7 @@ class Client:
             {
                 "protocolVersion": _VERSIONS[0],
                 "capabilities": {},
-                "clientInfo": {"name": "jobagent", "version": "0.0.31"},
+                "clientInfo": {"name": "jobagent", "version": "0.0.32"},
             },
         )
         self._rpc("notifications/initialized", {})
@@ -173,10 +179,16 @@ class Client:
         answer = self._rpc("tools/call", {"name": name, "arguments": _arguments(self.tools[name], args)})
         if isinstance(answer.get("structuredContent"), (dict, list)) and answer["structuredContent"]:
             return answer["structuredContent"]
-        body = "\n".join(c["text"] for c in answer.get("content", []) if c.get("type") == "text").strip()
+        blocks = [c["text"] for c in answer.get("content", []) if c.get("type") == "text"]
+        body = "\n".join(blocks).strip()
         try:
             return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", body))
         except ValueError:
+            if name == _DETAIL and len(blocks) > 1:
+                try:
+                    return [json.loads(block) for block in blocks]
+                except ValueError:
+                    pass
             return body
 
     def search(self, phrase, offset):
@@ -213,10 +225,27 @@ class Client:
                 break
         return self._call(_SEARCH, args)
 
-    def detail(self, key):
+    def _detail_input(self):
         props = self.tools[_DETAIL]["properties"]
-        name = _field(props, "jobid", "id", "jobids", "jobuuid", "jobidentifier", "slug", "joburl", "url")
-        value = f"https://nextplay.so/jobs/{key}" if name and name.lower().endswith("url") else key
-        if props.get(name, {}).get("type") == "array":
-            value = [value]
+        name = _field(props, "ids", "jobids", "jobid", "id", "jobuuid", "jobidentifier", "slug", "joburl", "url")
+        field = props.get(name, {})
+        plural = name and name.replace("_", "").lower() in {"ids", "jobids"}
+        array = field.get("type") == "array" or (plural and field.get("type") != "string")
+        # Only group requests when the server advertises its array limit.
+        limit = field.get("maxItems")
+        size = min(MAX_DETAILS, limit) if array and type(limit) is int and limit > 0 else 1
+        return name, array, size
+
+    @property
+    def detail_batch_size(self):
+        return self._detail_input()[2]
+
+    def detail(self, key, *others):
+        name, array, size = self._detail_input()
+        if len(others) + 1 > size:
+            raise BoardFetchError("Next Play detail request exceeds the advertised batch size.")
+        values = [key, *others]
+        if name and name.lower().endswith("url"):
+            values = [f"https://nextplay.so/jobs/{item}" for item in values]
+        value = values if array else values[0]
         return self._call(_DETAIL, {name: value})

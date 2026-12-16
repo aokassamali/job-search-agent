@@ -434,8 +434,10 @@ def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) 
             name = result.board.name
             print(f"Next Play today · {result.searches} pages · {result.distinct_ids} distinct IDs · "
                   f"{result.first_seen_that_day} first seen today · {result.requests_today} MCP requests")
-            print(f"This fetch · {result.inserted} new jobs · {result.new_eligible} passed local filters · "
-                  f"{result.pending} waiting for details")
+            screened = (f"{result.new_eligible} passed local filters" if result.inserted
+                        else "no new jobs to screen")
+            print(f"This fetch · {result.pages_added} new search pages · {result.inserted} new jobs · "
+                  f"{screened} · {result.pending} waiting for details")
             if result.budget_deferred:
                 print("Further Next Play requests deferred by the allowance or a cooldown.")
         else:

@@ -450,3 +450,11 @@ All 733 offline tests passed, including the upgrade from v16, a local browser ca
 Public checks verified the OAuth metadata and the unauthenticated MCP challenge. A public Next Play listing redirected to an Ashby job that renders its application controls in JavaScript. The original HTML check returned unverified. The updated check followed the redirect and confirmed the exact published employer, title and posting ID from the destination. Test cases cover an expired deadline, a hidden posting and conflicting IDs.
 
 Live authenticated search, response compatibility, and the number of new eligible roles still need a local employee grant. Follow [Connect Next Play](../README.md#connect-next-play), then check the first fetch and later coverage for repeat IDs, scored jobs and deliveries. The offline test did not use an account, send any résumé content or contact Discord.
+
+## Resume Next Play details from saved searches
+
+Version 0.0.32 handles the live detail tool's `ids` input. An array with an explicit maximum allows multiple jobs per request. Otherwise the agent sends one ID at a time. It reserves one detail per requested ID, including failures, and keeps the 12-detail and 24-request daily limits. Replies are matched by job ID across reordered results. Missing and duplicate entries stay unverified. The manual report separates daily totals from the pages added by this fetch.
+
+The previous build reproduced the reported failure on a synthetic SQLite inventory with four completed pages, 80 distinct IDs, 75 waiting, seven requests and zero detail calls. On the same database, the fix imported 12 fixture descriptions with zero new searches. A simulated five-ID maximum produced batches of five, five and two. The next rerun used no requests. All 741 offline tests passed, including missing IDs, timeouts, per-ID accounting and alternate response formats.
+
+The actual detail response and eligible count still need an authenticated fetch from the installed WSL clone. Reuse the saved grant and database. No account, real postings, inference or Discord messages were needed to replay this failure.

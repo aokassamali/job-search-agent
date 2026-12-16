@@ -34,6 +34,7 @@ class FetchResult:
     budget_deferred: bool = False
     first_seen_that_day: int = 0
     new_eligible: int = 0
+    pages_added: int = 0
 
     @property
     def duplicates(self) -> int:
@@ -94,7 +95,8 @@ def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed | himalaya
         results.append(FetchResult(feed, report.fetched, report.inserted, report.malformed, report.error,
                                    report.unavailable, searches=report.pages, distinct_ids=report.ids,
                                    pending=report.pending, requests_today=report.requests, budget_deferred=report.deferred,
-                                   first_seen_that_day=report.new_ids, new_eligible=report.eligible))
+                                   first_seen_that_day=report.new_ids, new_eligible=report.eligible,
+                                   pages_added=report.pages_added))
     return results
 
 

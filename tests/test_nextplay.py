@@ -166,8 +166,10 @@ class Remote:
         self.pages = []
         self.details = []
         self.requests = []
+        self.batches = []
         self.search = lambda args: {"jobs": [card("1")], "hasMore": False}
         self.detail = lambda key: {"job": detail(key)}
+        self.batch = lambda ids: {"results": [detail(i) for i in reversed(ids)]}
         self.token = "private-token"
         self.schemas = {
             "search_jobs": {"query": {}, "offset": {}, "limit": {}},
@@ -194,12 +196,21 @@ class Remote:
             result = {
                 "tools": [{"name": n, "inputSchema": {"properties": props}} for n, props in self.schemas.items()]
             }
+            if "ids" in self.schemas["get_job_details"]:
+                result["tools"][1]["inputSchema"]["required"] = ["ids"]
         else:
             assert method == "tools/call"
             name, args = params["name"], params["arguments"]
             if name == "search_jobs":
                 self.pages.append(args)
                 payload = self.search(args)
+            elif "ids" in args:
+                assert name == "get_job_details" and set(args) == {"ids"}
+                ids = args["ids"]
+                assert isinstance(ids, list) and ids
+                self.batches.append(ids)
+                self.details.extend(ids)
+                payload = self.batch(ids)
             else:
                 assert name == "get_job_details"
                 key = args.get("jobId", args.get("job_id"))
@@ -335,6 +346,109 @@ def test_tool_schema_and_text_json_variants(database, feed):
     assert remote.details == ["12"]
 
 
+def test_ids_resume_four_completed_pages_without_new_searches(database, feed):
+    remote = Remote()
+
+    def page(_):
+        start = (len(remote.pages) - 1) * 20
+        return {"jobs": [card(f"job-{i:02}", isClosed=i < 5) for i in range(start, start + 20)], "hasMore": True}
+
+    remote.search = page
+    # Recreate the pre-fix checkpoint. Input validation failed before a single detail was sent.
+    remote.schemas["get_job_details"] = {"unrecognized": {}}
+    before = run(database, feed, remote)
+    assert before.error and (before.pages, before.ids, before.pending) == (4, 80, 75)
+    assert mcp.usage(database, DAY) == (7, 4, 0)
+
+    resumed = Remote()
+    resumed.schemas["get_job_details"] = {"ids": {"type": "array", "items": {"type": "string"}, "maxItems": 5}}
+    after = run(database, feed, resumed)
+    assert not after.error and not resumed.pages and [len(b) for b in resumed.batches] == [5, 5, 2]
+    assert (after.pages, after.pages_added) == (4, 0)
+    assert (after.fetched, after.inserted, after.eligible, after.pending) == (12, 12, 12, 63)
+    assert mcp.usage(database, DAY) == (13, 4, 12)
+    with connect_db(database, read_only=True) as c:
+        rows = c.execute(
+            "SELECT external_id, company, url FROM nextplay_listings l JOIN jobs j ON j.id=l.job_id"
+        ).fetchall()
+    assert len(rows) == 12
+    assert all(company == f"Company {key}" and f"/company-{key}/" in url for key, company, url in rows)
+    replay = Remote()
+    assert run(database, feed, replay).inserted == 0 and not replay.requests
+
+
+@pytest.mark.parametrize("field", [{}, {"type": "array"}, {"type": "array", "maxItems": 1}])
+def test_ids_without_an_advertised_batch_limit_uses_one_element_arrays(database, feed, field):
+    remote = Remote()
+    remote.schemas["get_job_details"] = {"ids": field}
+    remote.search = lambda _: {"jobs": [card("a"), card("b")]}
+    remote.batch = lambda ids: json.dumps({"data": {"jobs": [detail(ids[0])]}})
+    report = run(database, feed, remote)
+    assert report.inserted == 2 and remote.batches == [["a"], ["b"]]
+    assert mcp.usage(database, DAY) == (9, 4, 2)
+
+
+def test_ids_missing_duplicate_extra_and_ambiguous_records_cannot_cross_jobs(database, feed):
+    remote = Remote()
+    remote.schemas["get_job_details"] = {"ids": {"type": "array", "maxItems": 4}}
+    remote.search = lambda _: {"jobs": [card(i) for i in range(4)]}
+    remote.batch = lambda _: {
+        "jobs": [detail(2), detail(1), detail(1), detail("other"), {"description": "No ID"}]
+    }
+    report = run(database, feed, remote)
+    assert (report.inserted, report.malformed, report.unavailable) == (1, 3, 0)
+    assert mcp.usage(database, DAY) == (8, 4, 4)
+    assert not run(database, feed, remote).fetched
+    remote.batch = lambda keys: {"data": {k: detail(k) for k in keys}}
+    assert run(database, feed, remote, NOW + timedelta(days=1)).inserted == 3
+    assert remote.batches[-1] == ["0", "1", "3"]
+
+
+def test_ids_timeout_charges_each_requested_id_and_preserves_page_progress(database, feed):
+    remote = Remote()
+    remote.schemas["get_job_details"] = {"ids": {"type": "array", "maxItems": 9}}
+    remote.search = lambda _: {"jobs": [card(i) for i in range(20)]}
+
+    def timeout(_):
+        raise httpx.ReadTimeout("sensitive provider text")
+
+    remote.batch = timeout
+    failed = run(database, feed, remote)
+    assert failed.pending == 20 and failed.error and "sensitive" not in failed.error
+    assert mcp.usage(database, DAY) == (8, 4, 9)
+    remote.batch = lambda keys: [detail(i) for i in keys]
+    assert run(database, feed, remote).inserted == 3
+    assert mcp.usage(database, DAY) == (12, 4, 12)
+    assert remote.batches[1] == remote.batches[0][:3]
+
+
+def test_changed_detail_format_reports_only_fields_and_conserves_budget(database, feed):
+    remote = Remote()
+    remote.schemas["get_job_details"] = {"ids": {"type": "array"}}
+    remote.search = lambda _: {"jobs": [card(i) for i in range(20)]}
+    remote.batch = lambda ids: {"results": [{"id": ids[0], "unknown": "sensitive text"}]}
+    result = run(database, feed, remote)
+    assert result.error and "fields [id, unknown]" in result.error and "sensitive" not in result.error
+    assert mcp.usage(database, DAY) == (9, 4, 2)
+    assert result.malformed == 2 and result.pending == 18
+
+
+def test_ids_multiple_json_text_blocks_are_matched_by_id(database, feed):
+    remote = Remote()
+    remote.schemas["get_job_details"] = {"ids": {"type": "array", "maxItems": 2}}
+    remote.search = lambda _: {"jobs": [card("a"), card("b")]}
+
+    def blocks(ids):
+        content = [{"type": "text", "text": json.dumps(detail(i))} for i in reversed(ids)]
+        return httpx.Response(
+            200, json={"id": remote.requests[-1]["id"], "jsonrpc": "2.0", "result": {"content": content}}
+        )
+
+    remote.batch = blocks
+    result = run(database, feed, remote)
+    assert not result.error and result.inserted == 2 and remote.batches == [["a", "b"]]
+
+
 def test_login_missing_means_no_requests_and_existing_database_unchanged(database, capsys):
     assert not np.feeds_for(database, BASE)
     assert main(["--data-dir", str(database.parent), "fetch", "--source", "nextplay"]) == 1
@@ -465,9 +579,15 @@ def test_manual_source_fetch_reuses_saved_ids_offline(database, feed, monkeypatc
     monkeypatch.setattr(mcp.time, "sleep", lambda x: None)
     args = ["--data-dir", str(database.parent), "fetch", "--source", "nextplay", "--config", str(BASE)]
     assert main(args) == 0
-    assert "1 passed local filters" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "1 passed local filters" in output and "This fetch · 4 new search pages" in output
     assert main(args) == 0
-    assert "0 new jobs" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert (
+        "0 new jobs" in output
+        and "This fetch · 0 new search pages" in output
+        and "no new jobs to screen" in output
+    )
     assert len(remote.pages) == 4 and remote.details == ["example"]
 
 
