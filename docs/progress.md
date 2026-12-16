@@ -420,3 +420,23 @@ The same synthetic profile and scripted model responses ran on both revisions. W
 All 683 offline tests passed. Coverage includes schema migration, work floors, pay, experience, recency, a link becoming ineligible during verification, skipping closed and unverifiable destinations, empty-day limits, interrupted delivery, subsequent days, owner feedback and one-time refresh of an existing digest. Tests used temporary databases, scripted model responses and simulated Discord and availability checks. The private WSL inventory, live model and Discord channel were not accessed.
 
 For a local check, update and restart the service, run `jobagent triage --recheck-misses`, and review the preview. After a completed empty digest, `jobagent post --once` with the local environment loaded updates that day without opening a second bot listener. Later scheduled runs handle this automatically.
+
+## Faster local inference and broader nightly retrieval
+
+Version 0.0.30 adds a device check and discovers a matching Linux CUDA runtime bundle for the managed llama.cpp process. The model, context per worker, résumé checks and selection thresholds stay the same. The local inventory and subsequent fallback pages share one lazily started server. Idle workers refill while reserving room for newer outstanding jobs. A temporary content cache expires at the end of each preparation pass. Feedback, dates and closure checks remain live.
+
+A reported WSL llama-bench comparison used the same Qwen 4B Q6_K weights, two repetitions, and 0 versus 99 GPU layers. The CUDA plugin initially could not locate three runtime libraries. Pointing the child process at the matching bundle exposed the device.
+
+| Measurement | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Prompt processing, 512 tokens | 683.11 tokens/s | 2,769.29 tokens/s | 4.05× |
+| Generation, 64 tokens | 5.76 tokens/s | 87.46 tokens/s | 15.18× |
+| Ten local queue scans with no model work | 17.77 s | 3.26 s | 5.45× |
+
+The queue benchmark used a temporary database of 3,500 synthetic jobs with 320 existing scores and no remaining eligible work. Both versions started cold. The new version scoped the ten calls to one filter session. These measurements cover different tasks. Overall nightly duration depends on volume, GPU offload under server load, source latency and link checks.
+
+The two fallback providers now request up to 100 rows per nightly page, with a rotating first page for recent analyst and data science openings. Normal search positions remain independent. The first-page sample can be incomplete and can overlap regular searches. The status report attributes eligible imports to each sample. The request caps, Headcount reservation rules and 90,000-record monthly ceiling remain in force. HiringCafe uses title, location and experience hints to break date ties for its ten detail requests. A preview never qualifies or excludes a job on its own.
+
+All 702 offline tests passed. A mock search with ten out-of-area jobs followed by three eligible jobs filled the shortlist with one count and one page. Additional tests covered server cleanup, worker scheduling, device discovery, policy changes, cursor continuity, repeat IDs and budget enforcement. Applying the upgrade twice to synthetic v15 databases preserved the saved score, queued ID and usage ledgers. No live source requests, paid usage or Discord deliveries were needed for these checks.
+
+For the next live run, use the installed checkout's `jobagent model-status` before restarting the service. Check the journal for layer offload and `jobagent status` for scoring seconds, calls, rows and new eligible jobs. Review actual shortlist yield over comparable nights before changing search priorities again.

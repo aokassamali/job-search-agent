@@ -1,6 +1,6 @@
 from collections import Counter
 from collections.abc import Callable, Collection
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -249,11 +249,11 @@ def triage_database(
     settings = _load_settings(config_path, policy.maximum_required_years)
     attempted = 0
 
-    def next_batch():
+    def next_batch(in_flight=0):
         batch = []
-        for stamp, candidate in queue[attempted:attempted + settings.parallel_slots]:
+        for stamp, candidate in queue[attempted:attempted + settings.parallel_slots - in_flight]:
             # Cached winners of equal or greater recency and every in-flight job can fill a slot.
-            if len(batch) + sum(date >= stamp for date in known) >= seats:
+            if in_flight + len(batch) + sum(date >= stamp for date in known) >= seats:
                 break
             batch.append((stamp, candidate))
         return batch
@@ -281,12 +281,17 @@ def triage_database(
     ):
         model = LocalModel.connect(client, settings.base_url, settings.model)
         with ThreadPoolExecutor(max_workers=settings.parallel_slots) as pool, trace_path.open("a", encoding="utf-8") as trace:
-            while batch:
-                work = {pool.submit(_score_job, model, candidate, profile, rubrics, progress): (stamp, candidate.job)
-                        for stamp, candidate in batch}
+            work = {}
+            while batch or work:
+                for stamp, candidate in batch:
+                    future = pool.submit(_score_job, model, candidate, profile, rubrics, progress)
+                    work[future] = stamp, candidate.job
                 attempted += len(batch)
-                for future in as_completed(work):
-                    stamp, stored_job = work[future]
+                # Refill a free slot immediately, reserving one possible winner
+                # for each newer job still running. Never speculate past the cap.
+                finished, _ = wait(work, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    stamp, stored_job = work.pop(future)
                     job_id = stored_job.id
                     score, attempts = future.result()
                     calls += sum(not a.get("cached") for a in attempts)
@@ -321,8 +326,8 @@ def triage_database(
                             report_recheck(job_id, stored_job.previous_fit, score)
                         if stop_when_full and saved and work_pass and score["fit"] >= rules.fit:
                             known = sorted([*known, stamp], reverse=True)[:seats]
-                batch = next_batch()
-                if stop_when_full and not batch:
+                batch = next_batch(len(work))
+                if stop_when_full and not batch and not work:
                     refresh_verified_pool()
                     batch = next_batch()
     return TriageRun(attempted, scored, tuple(sorted(failed)), calls, invalid,

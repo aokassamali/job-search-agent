@@ -1,5 +1,6 @@
 from collections import deque
 from collections.abc import Callable
+from functools import lru_cache
 import re
 from unicodedata import combining, normalize
 
@@ -51,6 +52,7 @@ def title_alternatives(query: str) -> list[tuple[str, ...]]:
     return matches
 
 
+@lru_cache(maxsize=64)
 def compile_query(query: str) -> TitleMatcher:
     choices = [tuple(f" {words(term)} " for term in group) for group in title_alternatives(query)]
     return lambda title: any(all(term in title for term in group) for group in choices)

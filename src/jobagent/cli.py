@@ -49,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
     opening.add_argument("url", help="Exact public Himalayas listing URL")
     opening.add_argument("opened", type=date.fromisoformat, metavar="YYYY-MM-DD")
+    commands.add_parser("model-status", help="List llama.cpp devices using the WSL launcher without loading the model")
     ranker = commands.add_parser("ranker-status", help="Check shortlist CLI sign-ins without running inference")
     ranker.add_argument("--config", type=Path, default=Path("config.yaml"))
     sources = commands.add_parser("sources", help="List enabled job sources and the configured company boards")
@@ -137,6 +138,9 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "model-status":
+            from jobagent.providers.server import model_status
+            return int(not model_status(Path.cwd()))
         if args.command == "ranker-status":
             settings = ReviewSettings.load(args.config)
             print("Ranking order: " + " → ".join((*settings.providers, "local")))
@@ -291,7 +295,11 @@ def main(argv: list[str] | None = None) -> int:
                     if kind == "health":
                         print(f"  {json.loads(details)['summary']}")
                     else:
-                        print(f"  {kind:<8} {status}" + (f" · {error}" if error else ""))
+                        info = json.loads(details)
+                        timing = ""
+                        if "scoring_ms" in info:
+                            timing = f" · {info['scoring_ms']/1000:.1f}s scoring · {info.get('calls', 0)} model calls"
+                        print(f"  {kind:<8} {status}{timing}" + (f" · {error}" if error else ""))
     except (OSError, sqlite3.Error, DatabaseSchemaError, LocalModelError, ValueError) as error:
         print(f"jobagent could not {args.command} {db_path}. {error}", file=sys.stderr)
         return 1

@@ -106,7 +106,7 @@ def ingest_hiringcafe(db_path: Path, feed: HiringCafeFeed, client: HiringCafeCli
                 errors.append(f"{search.name} ({error})")
 
     inserted = failed = unavailable = fetched = 0
-    pending = client.pending_details(feed.searches[0].age)
+    pending = client.pending_details(feed.searches[0].age, feed.policy)
     for external_id in pending:
         if client.blocked:
             break

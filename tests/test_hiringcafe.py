@@ -512,3 +512,33 @@ def test_upgrade_recovers_first_seen_from_older_searches(database):
     initialize_db(database)
     with connect_db(database, read_only=True) as conn:
         assert dict(conn.execute("SELECT * FROM hiringcafe_seen")) == {"x":"2026-12-08","y":"2026-12-09"}
+
+
+def test_priority_uses_same_day_card_metadata_without_dropping_ids_or_changing_recency(database, sample_data):
+    def card(key, title, location="Chicago, IL", years="2+", posted="2026-12-09"):
+        return (f"### [{title}](https://hiringcafe.com/job/{key})\n**Employer**\n- **Job ID:** {key}\n"
+                f"- **Location:** {location}\n- **Experience:** {years}\n- **Posted:** {posted}\n\nSnippet.")
+    body = "## HiringCafe job results (showing 6 of 100 matches)\n\n" + "\n\n".join([
+        card("a", "Data Analyst", "Toronto, Canada"), card("b", "Data Scientist", years="9+ years"),
+        card("c", "Senior Data Analyst"), card("d", "Product Analyst", years="6+ preferred"),
+        card("e", "Applied AI Engineer"), card("f", "Senior Data Analyst", posted="2026-12-10"),
+    ])
+    server = Server(lambda name, args: content(body))
+    policy = load_filter_policy(sample_data.parent / "config.yaml")
+    with httpx.Client(transport=httpx.MockTransport(server.respond)) as http:
+        client = HiringCafeClient(http, database, DAY, interval=0)
+        assert len(client.search(replace(SEARCH, limit=6))) == 6
+        resumed = HiringCafeClient(http, database, DAY, interval=0)
+        assert resumed.pending_details(30, policy) == ["f", "d", "e", "c", "a", "b"]
+        assert len(server.calls) == 1
+
+
+def test_v15_queue_migration_keeps_ids_without_card_metadata(database):
+    with connect_db(database) as conn:
+        conn.execute("ALTER TABLE hiringcafe_queue DROP COLUMN preview")
+        conn.execute("INSERT INTO hiringcafe_queue VALUES('existing', NULL, ?)", (DAY.isoformat(),))
+        conn.execute("PRAGMA user_version=15")
+    initialize_db(database)
+    with connect_db(database, read_only=True) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+        assert conn.execute("SELECT external_id,preview FROM hiringcafe_queue").fetchall() == [("existing", None)]

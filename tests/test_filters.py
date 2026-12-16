@@ -1,11 +1,12 @@
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 
 import pytest
 
 from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, StoredJob, connect_db, save_jobs
+from jobagent.pipeline import filters
 from jobagent.pipeline.filters import application_effort, evaluate_job, filter_database, load_filter_policy
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.normalize import Job
@@ -23,6 +24,33 @@ def policy(sample_data):
 @pytest.fixture
 def stored_job(postings):
     return StoredJob(1, Job(**postings[0]), "2026-12-08T10:00:00Z", False)
+
+
+def test_filter_cache_is_run_scoped_and_never_reuses_actions_age_or_changed_postings(
+    stored_job, policy, sample_data, monkeypatch,
+):
+    calls = []
+    original = filters.normalized_duties
+    def track(text):
+        calls.append(text)
+        return original(text)
+    monkeypatch.setattr(filters, "normalized_duties", track)
+    job = replace(stored_job, posting=replace(stored_job.posting, title="Data Analyst",
+                  location="Chicago, IL", posted_at="2026-12-08", raw_text="Analyze experiments."))
+    with filters.filter_session():
+        assert evaluate_job(job, policy, cutoff=CUTOFF).eligible
+        same = load_filter_policy(sample_data.parent / "config.yaml")
+        assert evaluate_job(replace(job, id=2), same, cutoff=CUTOFF).job.id == 2
+        assert evaluate_job(replace(job, already_seen=True), policy, cutoff=CUTOFF).reason == "already_seen"
+        assert evaluate_job(job, policy, cutoff=CUTOFF + timedelta(days=60)).reason == "too_old"
+        assert len(calls) == 1
+        assert evaluate_job(job, policy, cutoff=CUTOFF, scored_years=6).reason == "required_experience_above_limit"
+        changed = replace(job, posting=replace(job.posting, location="Toronto, Canada"))
+        assert evaluate_job(changed, policy, cutoff=CUTOFF).reason == "outside_location"
+        assert evaluate_job(job, replace(policy, maximum_required_years=7), cutoff=CUTOFF, scored_years=6).eligible
+        assert len(calls) == 4
+    assert evaluate_job(job, policy, cutoff=CUTOFF).eligible
+    assert len(calls) == 5
 
 
 @pytest.mark.parametrize(

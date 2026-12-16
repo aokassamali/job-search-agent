@@ -10,7 +10,7 @@ from jobagent.db import connect_db, save_jobs
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.source_pilot import HEADCOUNT_CAP, SCHEMA, run_pilot, stamp, store_records
 from jobagent.pipeline.source_report import benchmark
-from jobagent.sources.pilot_feeds import freehire_record, headcount_record, search_pairs
+from jobagent.sources.pilot_feeds import freehire_record, headcount_record, priority_search, search_pairs
 
 
 NOW = datetime(2026, 12, 10, 20, tzinfo=UTC)
@@ -375,3 +375,97 @@ def test_scheduled_http_ceiling_survives_multiple_calls_and_replayed_rows(tmp_pa
             assert conn.execute("SELECT used FROM usage").fetchone() == (4,)
     following = run(db, BASE, respond, source, night="2026-12-11", request_limit=8)["run"][source]
     assert following["requests_tonight"] == 2 and len(paths) == 10
+
+
+def test_recent_groups_rotate_without_adding_unapproved_phrases():
+    cfg = json.loads(BASE.read_text())
+    day = NOW.date()
+    first = priority_search(cfg, day, "freehire")
+    other = priority_search(cfg, day, "headcount")
+    assert first.count("title:") == 5 and len(other) <= 200
+    assert first.replace("title:", "") != other
+    assert first.replace("title:", "") == priority_search(cfg, day + timedelta(days=1), "headcount")
+    cfg["discovery_fallback"]["priority_titles"] = [["data analyst", "unapproved example"]]
+    assert priority_search(cfg, day, "headcount") == '"data analyst"'
+    cfg["discovery_fallback"]["priority_titles"] = [["analyst"] * 6]
+    with pytest.raises(ValueError, match="priority group"):
+        priority_search(cfg, day, "headcount")
+
+
+@pytest.mark.parametrize("source", ["headcount", "freehire"])
+def test_recent_sample_is_bounded_resumable_and_independent_of_regular_pagination(tmp_path, source):
+    db = tmp_path / "pilot.db"
+    priority = priority_search(json.loads(BASE.read_text()), NOW.date(), source)
+    params = []
+    def respond(r):
+        query = r.url.params
+        params.append(query)
+        if query.get("q", query.get("title_advanced")) != priority:
+            return cnt(0) if source == "headcount" else httpx.Response(200, json={"data": {"total": 0}})
+        if r.url.path.endswith("/count"):
+            return cnt(200)
+        if r.url.path.endswith("/facets"):
+            return httpx.Response(200, json={"data": {"total": 200}})
+        assert query["limit"] == "100"
+        if source == "headcount":
+            assert "cursor" not in query
+            return headpage([hc(i) for i in range(100)], cursor="another", used=100)
+        assert query["offset"] == "0"
+        return httpx.Response(200, json={"meta": {"offset": 0, "total": 200}, "data": [fh(i) for i in range(100)]})
+
+    def page(now=NOW):
+        return run(db, BASE, respond, source, now=now, night=now.date().isoformat(),
+                   request_limit=4, page_size=100, max_records=100, priority=priority)["run"][source]
+
+    first = page()
+    assert first["requests_tonight"] == 2 and first["new_ids"] == 100
+    sample = first["batches"][0]
+    assert sample["status"] == "recent sample" and sample["truncated"]
+    assert sample["first_seen_from"] == stamp(NOW - timedelta(days=3))
+    assert params[0].get("q", params[0].get("title_advanced")) == priority
+    second = page()
+    assert second["requests_tonight"] == 3 and second["batches"][0]["query"] != priority
+    assert page()["deferred"] and len(params) == 3
+    with connect_db(db, read_only=True) as c:
+        assert c.execute("SELECT query FROM streams").fetchall() == [(second["batches"][0]["query"],)]
+    later = page(NOW + timedelta(days=2))
+    assert later["batches"][0]["first_seen_from"] == stamp(NOW - timedelta(hours=6))
+    assert later["new_ids"] == 0 and later["requests_tonight"] == 2
+
+
+def test_larger_recent_pages_still_reserve_before_fetching(tmp_path):
+    def respond(r):
+        assert r.url.path.endswith("/count")
+        return cnt(300, used=HEADCOUNT_CAP - 99)
+    data = run(tmp_path / "pilot.db", BASE, respond, night=NOW.date().isoformat(), page_size=100,
+               priority=priority_search(json.loads(BASE.read_text()), NOW.date(), "headcount"))["run"]["headcount"]
+    assert data["requests_tonight"] == 1 and data["deferred"] and data["new_ids"] == 0
+
+
+@pytest.mark.parametrize("source", ["freehire", "headcount"])
+def test_upgrading_a_live_ten_row_stream_preserves_position_and_request_budget(tmp_path, config, source):
+    path = tmp_path / "pilot.db"
+    first = stamp(NOW - timedelta(days=7))
+    until = stamp(NOW - timedelta(days=1))
+    cursor = "10" if source == "freehire" else "saved-page"
+    with connect_db(path) as c:
+        c.executescript(SCHEMA)
+        c.execute("DROP TABLE recent_samples")
+        c.execute("INSERT INTO streams VALUES(?,?,NULL,?,?,?,10,1)",
+                  (source, getattr(search_pairs(config)[0], source), first, until, cursor))
+        c.execute("INSERT INTO nightly_usage VALUES(?,?,6,0)", (NOW.date().isoformat(), source))
+    def respond(r):
+        p = r.url.params
+        if source == "headcount":
+            assert (p["first_seen_since"], p["first_seen_until"]) == (first, until)
+            if r.url.path.endswith("/count"):
+                return cnt(120)
+            assert p["cursor"] == cursor and p["limit"] == "10"
+            return headpage([hc()], used=1)
+        if r.url.path.endswith("/facets"):
+            return httpx.Response(200, json={"data": {"total": 11}})
+        assert p["offset"] == cursor and p["limit"] == "100"
+        return httpx.Response(200, json={"meta": {"offset": 10, "total": 11}, "data": [fh()]})
+    stats = run(path, config, respond, source, night=NOW.date().isoformat(), page_size=100)["run"][source]
+    assert stats["requests_tonight"] == 8 and stats["new_ids"] == 1
+    assert stats["batches"][0]["status"] == "window complete"

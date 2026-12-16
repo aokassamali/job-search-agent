@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS nightly_usage (
 CREATE TABLE IF NOT EXISTS nightly_batches (
     night TEXT, source TEXT, query TEXT, PRIMARY KEY(night,source,query)
 );
+CREATE TABLE IF NOT EXISTS recent_samples (
+    source TEXT, query TEXT, sampled_at TEXT NOT NULL, PRIMARY KEY(source,query)
+);
 CREATE TABLE IF NOT EXISTS sampled_sources (source TEXT PRIMARY KEY, last_observed TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS streams (
     source TEXT, query TEXT, through_at TEXT, window_start TEXT, window_end TEXT,
@@ -189,17 +192,29 @@ def store_records(db, source, records, now):
     return added
 
 
-def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_only):
+def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_only, *, recent=False):
     db = api.db
     through, start, end, cursor, size = state
     lower = datetime.fromisoformat(through) - OVERLAP if through else now - timedelta(days=days)
     start, end = start or stamp(lower), end or stamp(now)
     limit = size or min(budget, page_size)
+    if recent:
+        # This is a separate, bounded first-page sample. Never move the
+        # regular backfill window or reuse its offset for a new search.
+        last = db.execute("SELECT sampled_at FROM recent_samples WHERE source=? AND query=?", (source, query)).fetchone()
+        lower = now - timedelta(days=min(3, days))
+        if last:
+            lower = max(lower, datetime.fromisoformat(last[0]) - OVERLAP)
+        start, end, cursor, limit = stamp(lower), stamp(now), None, min(budget, page_size)
+    elif api.night and source == "freehire":
+        # An offset is a row number, independent of the former ten-row page.
+        limit = min(budget, page_size)
     plan = None
     if api.night and api.remaining(source) < 2:
         raise BudgetReached(f"{source} has insufficient nightly requests for a count and page.")
     if source == "headcount":
-        plan = db.execute("SELECT oldest,remaining_until,advance_to FROM head_backfill WHERE query=?", (query,)).fetchone()
+        if not recent:
+            plan = db.execute("SELECT oldest,remaining_until,advance_to FROM head_backfill WHERE query=?", (query,)).fetchone()
         if plan and not state[1]:
             start, end = plan[:2]
         filters = {"country": "US", "currentness": "current", "title_advanced": query,
@@ -220,7 +235,7 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
         # invalidate an opaque cursor overnight, but it cannot invalidate a timestamp.
         for _ in range(2):
             span = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
-            if count_only or cursor or count <= limit or span <= 1 or limit > budget or api.remaining(source) < 2:
+            if recent or count_only or cursor or count <= limit or span <= 1 or limit > budget or api.remaining(source) < 2:
                 break
             width = max(1, int(min(span / 2, span * limit / count * 0.85)))
             start = stamp(datetime.fromisoformat(end) - timedelta(seconds=width))
@@ -287,6 +302,14 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
         result["returned"] = len(rows)
         result["inserted"] = store_records(db, source, records, stamp(now))
         db.execute("INSERT OR REPLACE INTO sampled_sources VALUES (?,?)", (source, stamp(now)))
+        if api.night:
+            result["ids"] = [record.external_id for record in records]
+            db.execute("INSERT OR IGNORE INTO nightly_batches VALUES (?,?,?)", (api.night, source, query))
+        if recent:
+            db.execute("INSERT OR REPLACE INTO recent_samples VALUES (?,?,?)", (source, query, completed_to))
+            result.update(status="recent sample", first_seen_from=start, first_seen_to=end,
+                          truncated=bool(next_cursor or count > len(rows)))
+            return result
         turn = db.execute("SELECT COALESCE(MAX(turn),0)+1 FROM streams").fetchone()[0]
         more_history = bool(plan and not next_cursor and start > plan[0])
         if plan:
@@ -299,9 +322,6 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
         db.execute("INSERT OR REPLACE INTO streams VALUES (?,?,?,?,?,?,?,?)",
                    (source, query, through if next_cursor or more_history else completed_to, start if next_cursor else None,
                     end if next_cursor else None, next_cursor, limit if next_cursor else None, turn))
-        if api.night:
-            result["ids"] = [record.external_id for record in records]
-            db.execute("INSERT OR IGNORE INTO nightly_batches VALUES (?,?,?)", (api.night, source, query))
     result["status"] = "more pages" if next_cursor else "older windows remain" if more_history else "window complete"
     result["first_seen_from"], result["first_seen_to"] = start, end
     return result
@@ -309,7 +329,8 @@ def _fetch_batch(api, source, query, state, days, now, budget, page_size, count_
 
 @serialized_stage
 def run_pilot(db_path: Path, config: Path, baselines, sources, key, *, max_records=200, page_size=10,
-              count_only=False, client=None, clock=lambda: datetime.now(UTC), pace=True, night=None, request_limit=8):
+              count_only=False, client=None, clock=lambda: datetime.now(UTC), pace=True, night=None, request_limit=8,
+              priority=None):
     """A scheduled call visits one query and charges its durable per-night request counter."""
     if not 1 <= page_size <= 100 or max_records < 1:
         raise ValueError("Use a page size of 1–100 and a positive per-source run budget.")
@@ -333,7 +354,10 @@ def run_pilot(db_path: Path, config: Path, baselines, sources, key, *, max_recor
             remaining = max_records
             walked = {r[0] for r in db.execute("SELECT query FROM nightly_batches WHERE night=? AND source=?",
                                                (night, source))} if night else set()
-            for query in sorted(queries, key=lambda q: states.get(q, (0,)*6)[-1]):
+            ordered = sorted(queries, key=lambda q: states.get(q, (0,)*6)[-1])
+            if night and priority and not walked and priority not in queries and request_limit >= 4:
+                ordered.insert(0, priority)
+            for query in ordered:
                 if query in walked:
                     continue
                 if remaining <= 0 and not count_only:
@@ -341,7 +365,7 @@ def run_pilot(db_path: Path, config: Path, baselines, sources, key, *, max_recor
                 state = states.get(query, (None,)*6)[:-1]
                 try:
                     batch = _fetch_batch(api, source, query, state, policy.max_age_days, now,
-                                         remaining, page_size, count_only)
+                                         remaining, page_size, count_only, recent=query not in queries)
                 except BudgetReached as exc:
                     result[source].update(status="partial", error=str(exc), deferred=True)
                     break

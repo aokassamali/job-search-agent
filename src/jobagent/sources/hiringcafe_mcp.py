@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from itertools import groupby
 import json
 from pathlib import Path
 import re
@@ -12,10 +13,11 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from jobagent.db import connect_db
-from jobagent.pipeline.filters import load_filter_policy
+from jobagent.pipeline.filters import FilterPolicy, load_filter_policy
+from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.pay import encode_bands, text_bands
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
-from jobagent.pipeline.titles import title_alternatives
+from jobagent.pipeline.titles import contains_denied_term, title_alternatives, words
 from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT, office_locations, retry_after_timestamp
 
 
@@ -67,6 +69,7 @@ class Search:
 @dataclass(frozen=True)
 class HiringCafeFeed:
     searches: tuple[Search, ...]
+    policy: FilterPolicy | None = None
     name = "HiringCafe"
     key = "hiringcafe/discovery"
 
@@ -131,7 +134,7 @@ def _nightly_phrase(priority: list[str], alternatives: list[str], day: int) -> t
 
 def cafe_feeds(path: Path, day: date | None = None) -> list[HiringCafeFeed]:
     searches = searches_for(path, day)
-    return [HiringCafeFeed(tuple(searches))] if searches else []
+    return [HiringCafeFeed(tuple(searches), load_filter_policy(path))] if searches else []
 
 
 class _JobNotFound(BoardFetchError):
@@ -226,7 +229,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.29"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.30"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")
@@ -247,7 +250,8 @@ class HiringCafeClient:
             row = conn.execute("SELECT searches FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()
         if row and key in (cached := json.loads(row[0])):
             return cached[key]
-        hits = search_hits(self._call("search_jobs", args), search.limit)
+        previews = {}
+        hits = search_hits(self._call("search_jobs", args), search.limit, previews=previews)
         with connect_db(self.db) as conn:
             conn.execute("BEGIN IMMEDIATE")
             cached = json.loads(conn.execute("SELECT searches FROM hiringcafe_runs WHERE run_date=?", (self.day,)).fetchone()[0])
@@ -258,11 +262,13 @@ class HiringCafeClient:
                                 ON CONFLICT(external_id) DO UPDATE SET first_seen_on=MIN(first_seen_on,excluded.first_seen_on)""",
                              ((i, self.day) for i in ids))
             conn.executemany("""
-                INSERT INTO hiringcafe_queue(external_id, posted_on, first_seen_on)
-                SELECT :id, :posted, :day WHERE NOT EXISTS (SELECT 1 FROM hiringcafe_jobs WHERE external_id=:id)
+                INSERT INTO hiringcafe_queue(external_id, posted_on, first_seen_on, preview)
+                SELECT :id, :posted, :day, :preview WHERE NOT EXISTS (SELECT 1 FROM hiringcafe_jobs WHERE external_id=:id)
                   AND NOT EXISTS (SELECT 1 FROM hiringcafe_unavailable WHERE external_id=:id AND run_date=:day)
-                ON CONFLICT(external_id) DO UPDATE SET posted_on=COALESCE(excluded.posted_on,posted_on)
-            """, ({"id": i, "posted": posted, "day": self.day} for i, posted in hits.items()))
+                ON CONFLICT(external_id) DO UPDATE SET posted_on=COALESCE(excluded.posted_on,posted_on),
+                    preview=COALESCE(excluded.preview, preview)
+            """, ({"id": i, "posted": posted, "day": self.day,
+                   "preview": previews.get(i)} for i, posted in hits.items()))
             conn.execute("UPDATE hiringcafe_runs SET searches=? WHERE run_date=?", (json.dumps(cached), self.day))
         return ids
 
@@ -273,16 +279,24 @@ class HiringCafeClient:
                                             WHERE r.run_date BETWEEN ? AND ? GROUP BY e.key""", (cutoff, self.day)))
         return sorted(searches, key=lambda s: (s.maximum_required_years is None, previous.get(s.cache_key, "")))
 
-    def pending_details(self, age: int) -> list[str]:
+    def pending_details(self, age: int, policy: FilterPolicy | None = None) -> list[str]:
         cutoff = (date.fromisoformat(self.day) - timedelta(days=age)).isoformat()
         with connect_db(self.db) as conn:
             conn.execute("DELETE FROM hiringcafe_queue WHERE COALESCE(posted_on,first_seen_on) < ?", (cutoff,))
             used = conn.execute("SELECT details FROM hiringcafe_runs WHERE run_date=?", (self.request_day,)).fetchone()
             remaining = max(0, MAX_DETAILS_PER_DAY - (used[0] if used else 0))
-            ids = conn.execute("""SELECT external_id FROM hiringcafe_queue
-                                  ORDER BY COALESCE(posted_on,first_seen_on) DESC, first_seen_on, external_id
-                                  LIMIT ?""", (remaining,)).fetchall()
-        return [i for (i,) in ids]
+            if not remaining:
+                return []
+            # Only read through the last tied date needed to spend today's allowance.
+            rows = conn.execute("""SELECT external_id, COALESCE(posted_on,first_seen_on) AS freshness, preview
+                                   FROM hiringcafe_queue ORDER BY freshness DESC, first_seen_on, external_id""")
+            selected = []
+            for _, tied in groupby(rows, key=lambda r: r[1]):
+                ordered = sorted(tied, key=lambda r: _detail_priority(r[2], policy))
+                selected.extend(r[0] for r in ordered[:remaining - len(selected)])
+                if len(selected) == remaining:
+                    break
+        return selected
 
     def details(self, external_id: str) -> tuple[str, RawPosting] | None:
         key = self.day, external_id
@@ -307,7 +321,31 @@ def _text(result: dict) -> str:
                      and block.get("type") == "text" and isinstance(block.get("text"), str)).strip()
 
 
-def search_hits(result: dict, limit: int) -> dict[str, str | None]:
+def _detail_priority(preview, policy):
+    """Break date ties only. A card cannot reject a job or replace a full description."""
+    if not preview or not policy:
+        return 2
+    title, location, mode, years = json.loads(preview)
+    title = f" {words(title)} "
+    matching = [t for t in policy.tracks if t.matches(title)]
+    if matching and all(contains_denied_term(title, t.denied_terms) for t in matching):
+        return 4
+    floor = re.match(r"^(?:at least )?(\d+)\s*(?:\+|[-–]|years?\b)", years, re.I)
+    if (floor and policy.maximum_required_years is not None
+            and int(floor[1]) > policy.maximum_required_years and "preferred" not in years.lower()):
+        return 4
+    if location:
+        where = f"Remote, {location}" if mode.lower() == "remote" else location
+        if classify_location(where, "", policy.radius_miles, policy.markets) == "outside":
+            return 4
+    if not matching:
+        return 2
+    if re.search(r"\b(?:sr|senior|lead|manager|head|principal|director|staff)\b", title):
+        return 3
+    return 0 if any(t.name in {"da", "ds"} for t in matching) else 1
+
+
+def search_hits(result: dict, limit: int, *, previews=None) -> dict[str, str | None]:
     text = _text(result)
     if text.startswith("No jobs matched that search on HiringCafe."):
         return {}
@@ -316,6 +354,12 @@ def search_hits(result: dict, limit: int) -> dict[str, str | None]:
     for section in re.split(r"(?m)^### ", text)[1:]:
         fields = dict(_FIELD.findall(section.split("\n\n", 1)[0]))
         if _ID.fullmatch(fields.get("Job ID", "")):
+            heading = re.match(r"\[([^\n]{1,240})\]\(", section)
+            if previews is not None and heading:
+                previews[fields["Job ID"]] = json.dumps([
+                    heading[1], fields.get("Location", "")[:300], fields.get("Workplace", "")[:32],
+                    (fields.get("Experience") or fields.get("Years of experience", ""))[:120],
+                ])
             try:
                 posted = date.fromisoformat(fields.get("Posted", "").strip()).isoformat()
             except ValueError:
@@ -334,6 +378,10 @@ def search_hits(result: dict, limit: int) -> dict[str, str | None]:
         if count >= 0 and expected == count and len(entries) == count and all(isinstance(c, dict) and isinstance(c.get("id"), str)
                                                         and _ID.fullmatch(c["id"]) for c in entries):
             dates = dict(hits)
+            if previews is not None:
+                for card in entries:
+                    if isinstance(card.get("title"), str) and card["title"]:
+                        previews.setdefault(card["id"], json.dumps([card["title"][:240], "", "", ""]))
             return {c["id"]: dates.get(c["id"]) for c in entries}
     raise BoardFetchError("Unrecognized or incomplete HiringCafe search results")
 

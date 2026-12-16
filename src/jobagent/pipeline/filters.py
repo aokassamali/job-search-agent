@@ -1,6 +1,9 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
+from functools import lru_cache
 from math import isfinite
 from pathlib import Path
 from typing import Literal
@@ -155,6 +158,21 @@ def filter_database(
     ]
 
 
+_checks = ContextVar("jobagent_content_checks", default=None)
+
+
+@contextmanager
+def filter_session():
+    """Share pure posting checks across pages in one run. Never cache eligibility or actions."""
+    cache = lru_cache(maxsize=8192)(_check_content)
+    token = _checks.set(cache)
+    try:
+        yield
+    finally:
+        _checks.reset(token)
+        cache.cache_clear()
+
+
 def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scored_years: float | None = None) -> EligibilityDecision:
     posting = job.posting
     ats, effort = application_effort(posting.url, posting.ats or posting.source)
@@ -166,6 +184,12 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
     if posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
         return EligibilityDecision(job, ats, effort, "too_old")
 
+    # A changed listing, policy or experience estimate must get a fresh decision.
+    check = _checks.get() or _check_content
+    return EligibilityDecision(job, ats, effort, *check(posting, policy, scored_years))
+
+
+def _check_content(posting, policy, scored_years):
     title = f" {words(posting.title)} "
     title_matches = {track.name for track in policy.tracks if track.matches(title)}
     if operations_research_title(posting.title):
@@ -176,10 +200,10 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
         if track.name in title_matches or matches_duties(duties, track.description_terms)
     ]
     if not matched:
-        return EligibilityDecision(job, ats, effort, "title_mismatch")
+        return ("title_mismatch",)
     tracks = tuple(track.name for track in matched if not contains_denied_term(title, track.denied_terms))
     if not tracks:
-        return EligibilityDecision(job, ats, effort, "title_denied")
+        return ("title_denied",)
     match_source = "title" if title_matches.intersection(tracks) else "description"
 
     location_status = classify_location(posting.location, posting.raw_text, policy.radius_miles, policy.markets)
@@ -195,7 +219,7 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
     pay_label = None
     if reason == "eligible" and policy.minimum_annual_base_usd:
         reason, pay_label = assess_salary(posting.salary_bands, posting.raw_text, policy.minimum_annual_base_usd, policy.markets, posting.location or "")
-    return EligibilityDecision(job, ats, effort, reason, tracks, location_status, match_source, pay_label)
+    return reason, tracks, location_status, match_source, pay_label
 
 
 def posting_timestamp(posted_at: str | None, first_seen_at: str) -> datetime | None:

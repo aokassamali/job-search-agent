@@ -2,17 +2,18 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 import json
 from pathlib import Path
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.pipeline.discovery import fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
-from jobagent.pipeline.filters import load_filter_policy, schedule_timezone
+from jobagent.pipeline.filters import filter_session, load_filter_policy, schedule_timezone
 from jobagent.pipeline.selection import select_daily, selection_pool, selection_rules, verify_finalists
 from jobagent.pipeline.ranking import ranking_note
 from jobagent.pipeline.triage import triage_database
@@ -147,6 +148,29 @@ class Night:
     def __init__(self, db: Path, day: date, clock: Callable[[], datetime]):
         self.db, self.day, self.clock = db, day, clock
         self.stages = read_stages(db, day)
+        self.server = model_server
+
+    @asynccontextmanager
+    async def reuse_server(self):
+        """Start on the first real score. Release the GPU before the slower board fetch."""
+        processes = ExitStack()
+        original = self.server
+        current = None
+
+        def acquire(settings):
+            nonlocal current
+            if settings != current:
+                processes.close()
+                processes.enter_context(original(settings))
+                current = settings
+            return nullcontext()
+
+        self.server = acquire
+        try:
+            yield
+        finally:
+            self.server = original
+            await asyncio.to_thread(processes.close)
 
     def save(self, name: str, result: Result) -> Stage:
         old = self.stages.get(name)
@@ -263,11 +287,13 @@ class Pipeline:
             counts.update(calls=previous.get("calls", 0) + calls, invalid=previous.get("invalid", 0) + invalid)
             night.save(stage, Result("running", counts))
 
+        started = monotonic()
         run = await asyncio.to_thread(
-            triage_database, self.db, self.config, self.profile, now=as_of, server=model_server,
+            triage_database, self.db, self.config, self.profile, now=as_of, server=night.server,
             report_calls=record_calls, report_score=record_score,
             skip_ids=deferred_scores(night.stages), report_deferred=record_deferred,
         )
+        counts["scoring_ms"] = previous.get("scoring_ms", 0) + round((monotonic() - started) * 1000)
         total_scores = self.score_count()
         counts.update(scored=total_scores - baseline, score_total=total_scores, pending=len(run.failed), shortlist_full=run.shortlist_full,
                       calls=previous.get("calls", 0) + run.calls, invalid=previous.get("invalid", 0) + run.invalid)
@@ -299,16 +325,20 @@ class Pipeline:
                 entry["finished"] = page["status"] in {"ok", "key needed"} or bool(page.get("deferred"))
                 entry["error"] = page.get("error") or ("HEADCOUNT_LABS_API_KEY missing" if page["status"] == "key needed" else None)
                 continue
-            entry.update(error=None, finished=False)
+            entry.update(error=None, finished=entry["requests"] + 2 > self.request_limit)
             ids = batches[0].get("ids", [])
             added = await asyncio.to_thread(import_cached, self.db, self.config, as_of, source, ids)
             entry["imported"] += added
+            if batches[0].get("status") == "recent sample":
+                entry.update(recent_rows=batches[0]["returned"], recent_imported=added,
+                             recent_truncated=batches[0]["truncated"])
             counts["imported"] += added
             night.save("fallback", Result("running", counts))
             if ids:
                 score = await self.triage(night, counts, 0, counts["imported"], as_of, "fallback")
                 counts = score.counts
-            active.append(source)
+            if not entry["finished"]:
+                active.append(source)
         if score.status != "succeeded":
             return score
         failures = [f"{name}: {entry['error']}" for name, entry in providers.items()
@@ -318,26 +348,31 @@ class Pipeline:
         return Result(counts=counts)
 
     async def prepare(self, night, as_of):
+        with filter_session():
+            return await self._prepare(night, as_of)
+
+    async def _prepare(self, night, as_of):
         supplemental = None
         if self.local_first and night.stages.get("select") and night.clock() >= datetime.combine(night.day, self.schedule.post, self.schedule.zone):
             await asyncio.to_thread(import_cached, self.db, self.config, as_of)
         await asyncio.to_thread(verify_finalists, self.db, self.policy, self.rules, as_of)
         if self.local_first:
-            prior_local = night.stages.get("local")
-            lost_local = bool(prior_local and prior_local.counts.get("shortlist_full") and self.vacancies(as_of)[0])
-            local = await night.step("local", lambda prev: self.cached_triage(night, prev, as_of, "local"), refresh=lost_local)
-            if self.vacancies(as_of)[0] == 0:
-                return local, True
-            if local.status != "succeeded":
-                return local, False
-            prior = night.stages.get("fallback")
-            lost_matches = bool(prior and prior.counts.get("shortlist_full"))
-            supplemental = await night.step("fallback", lambda prev: self.fill_shortlist(night, prev, as_of),
-                                            refresh=lost_matches)
-            if self.vacancies(as_of)[0] == 0:
-                return supplemental, True
-            if supplemental.status == "failed" or supplemental.counts.get("pending"):
-                return supplemental, False
+            async with night.reuse_server():
+                prior_local = night.stages.get("local")
+                lost_local = bool(prior_local and prior_local.counts.get("shortlist_full") and self.vacancies(as_of)[0])
+                local = await night.step("local", lambda prev: self.cached_triage(night, prev, as_of, "local"), refresh=lost_local)
+                if self.vacancies(as_of)[0] == 0:
+                    return local, True
+                if local.status != "succeeded":
+                    return local, False
+                prior = night.stages.get("fallback")
+                lost_matches = bool(prior and prior.counts.get("shortlist_full"))
+                supplemental = await night.step("fallback", lambda prev: self.fill_shortlist(night, prev, as_of),
+                                                refresh=lost_matches)
+                if self.vacancies(as_of)[0] == 0:
+                    return supplemental, True
+                if supplemental.status == "failed" or supplemental.counts.get("pending"):
+                    return supplemental, False
 
         fetch = await night.step("fetch", lambda counts: self.fetch(counts, night.day))
         sources = fetch.counts.get("ok", 0)
@@ -457,6 +492,11 @@ def health_line(night: Night, schedule: Schedule) -> str:
     if fallback := stages.get("fallback"):
         for provider, detail in fallback.counts.get("providers", {}).items():
             line = f"{provider} {detail.get('requests', 0)} requests, {detail['imported']} new eligible jobs added"
+            if "rows" in detail:
+                line += f" from {detail['rows']} rows"
+            if "recent_rows" in detail:
+                line += f" (recent search contributed {detail['recent_imported']} from {detail['recent_rows']}"
+                line += ", more available)" if detail["recent_truncated"] else ")"
             summary.append(line + (f" ({detail['error']})" if detail.get("error") else ""))
     boards = [s for key, s in sources.items() if not key.startswith(("hiringcafe/", "himalayas/"))]
     if boards:

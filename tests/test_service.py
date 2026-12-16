@@ -25,7 +25,7 @@ from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.triage import TriageSettings
 from jobagent.providers.local import LocalModel, LocalModelError
-from jobagent.providers.server import model_server
+from jobagent.providers.server import _server_env, model_server
 from jobagent.scheduler import Pipeline
 from jobagent.service import _run
 
@@ -103,6 +103,79 @@ def install_model_paths(tmp_path, sample_data, monkeypatch):
         return repo
 
     return install
+
+
+def cuda_fixture(tmp_path):
+    folder = tmp_path / "llama-b123"
+    folder.mkdir()
+    (folder / "libggml-cuda.so").touch()
+    binary = folder / "llama-server"
+    binary.write_text("#!/bin/sh\necho 'Available devices:'\necho '  (none)'\n")
+    binary.chmod(0o700)
+    runtime = tmp_path / "cudart-llama-b123-bin-ubuntu-cuda-12.8-x64"
+    runtime.mkdir()
+    for name in ("cudart", "cublas", "cublasLt"):
+        (runtime / f"lib{name}.so.12").touch()
+    return binary, runtime
+
+
+def test_device_check_and_live_child_find_same_bundle_without_changing_parent(
+    tmp_path, fixture_llama, install_model_paths, monkeypatch, capfd,
+):
+    model, fixture, settings = fixture_llama
+    binary, runtime = cuda_fixture(tmp_path)
+    binary.write_text(f'''#!{sys.executable}
+import os, sys
+assert os.environ["LD_LIBRARY_PATH"] == {str(runtime) + ":/existing"!r}
+if "--list-devices" in sys.argv:
+    print("Available devices:\\n  CUDA0: Test GPU", file=sys.stderr)
+else:
+    assert sys.argv[sys.argv.index("-ngl") + 1] == "99"
+    os.execv({str(fixture)!r}, sys.argv)
+''')
+    monkeypatch.delenv("JOBAGENT_CUDA_RUNTIME_DIR", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/existing")
+    repo = install_model_paths(model, binary)
+    monkeypatch.chdir(repo)
+    assert main(["model-status"]) == 0
+    assert "CUDA0: Test GPU" in capfd.readouterr().out
+    assert model.read_text() == "" and not (repo / "data").exists()
+    monkeypatch.setenv("JOBAGENT_LLAMA_SERVER", str(binary))
+    monkeypatch.setenv("JOBAGENT_MODEL_PATH", str(model))
+    with model_server(settings):
+        assert int(model.read_text()) > 0
+        assert os.environ["LD_LIBRARY_PATH"] == "/existing"
+
+
+def test_device_check_cpu_and_runtime_override(tmp_path, monkeypatch, capsys):
+    binary, runtime = cuda_fixture(tmp_path)
+    monkeypatch.setenv("JOBAGENT_LLAMA_SERVER", str(binary))
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.setenv("JOBAGENT_CUDA_RUNTIME_DIR", "off")
+    assert "LD_LIBRARY_PATH" not in _server_env(str(binary))
+    assert main(["model-status"]) == 1
+    assert "No accelerator" in capsys.readouterr().out
+    monkeypatch.setenv("JOBAGENT_CUDA_RUNTIME_DIR", "relative")
+    with pytest.raises(ValueError, match="absolute"):
+        _server_env(str(binary))
+    monkeypatch.setenv("JOBAGENT_CUDA_RUNTIME_DIR", str(runtime))
+    assert _server_env(str(binary))["LD_LIBRARY_PATH"] == str(runtime)
+
+
+@pytest.mark.parametrize("problem", ["wrong-build", "incomplete", "ambiguous", "shared"])
+def test_never_guess_runtime_for_incompatible_or_unsafe_bundles(tmp_path, monkeypatch, problem):
+    binary, runtime = cuda_fixture(tmp_path)
+    monkeypatch.delenv("JOBAGENT_CUDA_RUNTIME_DIR", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/existing")
+    if problem == "wrong-build":
+        runtime.rename(tmp_path / runtime.name.replace("b123", "b999"))
+    if problem == "incomplete":
+        (runtime / "libcublasLt.so.12").unlink()
+    if problem == "ambiguous":
+        shutil.copytree(runtime, tmp_path / runtime.name.replace("12.8", "12.6"))
+    if problem == "shared":
+        runtime.chmod(0o777)
+    assert _server_env(str(binary))["LD_LIBRARY_PATH"] == "/existing"
 
 
 def test_manual_audit_replays_with_installed_wsl_paths_and_releases_model(

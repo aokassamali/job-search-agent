@@ -1,8 +1,9 @@
 import asyncio
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 import json
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -123,6 +124,75 @@ def wire_sources(monkeypatch, events, free, head, *, used=0, free_error=None):
 
 def tick(pipe, when=NOW, deliver=None):
     return asyncio.run(pipe.tick(deliver or AsyncMock(return_value=0), clock=lambda: when))
+
+
+def test_one_server_for_local_and_multiple_pages_released_before_board_fetch(agent, monkeypatch):
+    pipe, events = agent
+    @contextmanager
+    def server(_):
+        events.append("start")
+        try:
+            yield
+        finally:
+            events.append("stop")
+    monkeypatch.setattr("jobagent.scheduler.model_server", server)
+    add_local(pipe, "weak-fit", scored=False)
+    wire_sources(monkeypatch, events, [free_row("weak-work")], [head_row("match")])
+    assert tick(pipe)
+    assert events == ["start", "score weak-fit", "freehire facets", "freehire search", "score weak-work",
+                      "headcount count", "headcount jobs", "score match", "stop", "primary"]
+    stages = read_stages(pipe.db, DAY)
+    assert stages["fallback"].counts["calls"] == 2
+    assert stages["fallback"].counts["scoring_ms"] >= 0 and stages["local"].counts["scoring_ms"] >= 0
+
+
+def test_refill_one_open_worker_without_overscoring_newest_three(agent, monkeypatch):
+    pipe, events = agent
+    for name in ("slow", "weak-fit", "third", "fourth", "excess"):
+        add_local(pipe, name, scored=False)
+    third = Event()
+    assess = triage._score_job
+    def score(model, item, *args, **kwargs):
+        if item.job.posting.company == "slow":
+            assert third.wait(3), "idle worker blocked behind slow job"
+        if item.job.posting.company == "third":
+            third.set()
+        return assess(model, item, *args, **kwargs)
+    monkeypatch.setattr(triage, "_score_job", score)
+    monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *a: pytest.fail("unnecessary request"))
+    assert tick(pipe)
+    assert sorted(events) == ["score fourth", "score slow", "score third", "score weak-fit"]
+    assert read_stages(pipe.db, DAY)["select"].counts["picks"] == 3
+
+
+def test_nightly_page_reaches_suitable_roles_after_first_ten_rows(agent, monkeypatch):
+    pipe, events = agent
+    rows = [free_row(f"outside-{n}", location="Toronto, Canada") for n in range(10)]
+    rows.extend(free_row(f"match-{n}") for n in range(3))
+    wire_sources(monkeypatch, events, rows, [])
+    assert tick(pipe)
+    assert events[:2] == ["freehire facets", "freehire search"]
+    assert sorted(events[2:]) == ["score match-0", "score match-1", "score match-2"]
+    stages = read_stages(pipe.db, DAY)
+    assert stages["select"].counts["picks"] == 3
+    assert stages["fallback"].counts["providers"]["freehire"]["rows"] == 13
+    assert "13 rows" in stages["health"].counts["summary"]
+
+
+def test_default_recent_search_reports_eligible_yield_and_stops_early(agent, monkeypatch, sample_data):
+    pipe, events = agent
+    config = json.loads(pipe.config.read_text())
+    config["tracks"] = json.loads((sample_data.parent / "config.yaml").read_text())["tracks"]
+    pipe.config.write_text(json.dumps(config))
+    pipe = Pipeline(pipe.db, pipe.config, [Board("Example", "lever", "example")], sample_data / "master_resume.yaml")
+    rows = [free_row("outside", location="Toronto, Canada")] + [free_row(f"pass-{n}") for n in range(3)]
+    wire_sources(monkeypatch, events, rows, [])
+    assert tick(pipe)
+    stages = read_stages(pipe.db, DAY)
+    entry = stages["fallback"].counts["providers"]["freehire"]
+    assert (entry["requests"], entry["recent_rows"], entry["recent_imported"]) == (2, 4, 3)
+    assert "recent search contributed 3 from 4" in stages["health"].counts["summary"]
+    assert stages["select"].counts["picks"] == 3 and all("headcount" not in e for e in events)
 
 
 def test_three_local_including_pilot_cache_skip_all_discovery_and_post_once(agent, monkeypatch):

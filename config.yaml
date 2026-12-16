@@ -24,7 +24,15 @@
     "enabled": true,
     "results_per_search": 25
   },
-  "discovery_fallback": {"enabled": true, "requests_per_source_per_night": 8},
+  "discovery_fallback": {
+    "enabled": true,
+    "requests_per_source_per_night": 8,
+    "page_size": 100,
+    "priority_titles": [
+      ["product analyst", "product analytics", "growth analyst", "pricing analyst", "decision scientist"],
+      ["data analyst", "data scientist", "risk analyst", "forecasting analyst", "operations research analyst"]
+    ]
+  },
   "employer_boards": {"per_night": 8},
   "himalayas": {
     "enabled": true,

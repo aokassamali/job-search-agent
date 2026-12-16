@@ -29,6 +29,26 @@ def _fits_headcount(parts):
     return len(expr) <= 200 and len(re.findall(r'\w+|[^\w\s]', expr)) <= 64
 
 
+def priority_search(config: dict, day, source: str) -> str | None:
+    """Complementary recent searches use only single-phrase alternatives already in the policy."""
+    groups = config.get("discovery_fallback", {}).get("priority_titles", [])
+    if not isinstance(groups, list):
+        raise ValueError("discovery_fallback.priority_titles must be a list of title groups.")
+    if not groups:
+        return None
+    allowed = {words(term[0]) for track in config["tracks"].values()
+               for term in title_alternatives(track["title_query"]) if len(term) == 1}
+    for group in groups:
+        if (not isinstance(group, list) or not 1 <= len(group) <= 5
+                or any(not isinstance(t, str) or not words(t) for t in group)
+                or not _fits_headcount([f'"{words(t)}"' for t in group])):
+            raise ValueError("Each priority group needs 1–5 phrases within the Headcount Boolean limits.")
+    group = groups[(day.toordinal() + (source == "headcount")) % len(groups)]
+    prefix = "title:" if source == "freehire" else ""
+    terms = dict.fromkeys(words(t) for t in group if words(t) in allowed)
+    return " OR ".join(f'{prefix}"{t}"' for t in terms) or None
+
+
 def search_pairs(config: Path) -> list[SearchPair]:
     tracks = json.loads(config.read_text())["tracks"]
     groups = []

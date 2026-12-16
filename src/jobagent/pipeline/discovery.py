@@ -10,7 +10,7 @@ from jobagent.pipeline.filters import evaluate_job, load_filter_policy, posting_
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.source_pilot import run_pilot
 from jobagent.pipeline.source_report import is_test_listing
-from jobagent.sources.pilot_feeds import stamp
+from jobagent.sources.pilot_feeds import priority_search, stamp
 
 
 def fallback_settings(config: Path) -> tuple[bool, int]:
@@ -73,7 +73,12 @@ def import_cached(db_path: Path, config: Path, as_of, source=None, ids=None) -> 
 
 def fetch_one_page(db_path: Path, config: Path, source: str, day, request_limit: int):
     # A manual comparison and a scheduled page share the same lock, cursors, IDs and quota ledger.
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    size = settings.get("discovery_fallback", {}).get("page_size", 100)
+    if type(size) is not int or not 1 <= size <= 100:
+        raise ValueError("discovery_fallback.page_size must be an integer from 1 to 100.")
     result = run_pilot(db_path.with_name("source-pilot.db"), config, [], [source],
                        os.getenv("HEADCOUNT_LABS_API_KEY"), night=day.isoformat(),
-                       request_limit=request_limit, max_records=100, page_size=10)
+                       request_limit=request_limit, max_records=100, page_size=size,
+                       priority=priority_search(settings, day, source))
     return result["run"][source]

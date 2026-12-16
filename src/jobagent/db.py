@@ -12,7 +12,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -122,7 +122,7 @@ _DISCOVERY_SCHEMA = (
         PRIMARY KEY (run_date, external_id)
     ) STRICT""",
     """CREATE TABLE IF NOT EXISTS hiringcafe_queue (
-        external_id TEXT PRIMARY KEY, posted_on TEXT, first_seen_on TEXT NOT NULL
+        external_id TEXT PRIMARY KEY, posted_on TEXT, first_seen_on TEXT NOT NULL, preview TEXT
     ) STRICT""",
     """CREATE TABLE IF NOT EXISTS hiringcafe_seen (
         external_id TEXT PRIMARY KEY, first_seen_on TEXT NOT NULL
@@ -220,7 +220,10 @@ def initialize_db(path: Path) -> None:
             rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3),
             discord_message_id TEXT NOT NULL UNIQUE, UNIQUE(pick_date, rank)
         ) STRICT""")
-        if version in (11, 12, 13, 14):
+        queue_columns = {col[1] for col in connection.execute("PRAGMA table_info(hiringcafe_queue)")}
+        if queue_columns and "preview" not in queue_columns:
+            connection.execute("ALTER TABLE hiringcafe_queue ADD COLUMN preview TEXT")
+        if version in (11, 12, 13, 14, 15):
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         if version == 0:

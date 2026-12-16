@@ -30,6 +30,20 @@ find "$HOME" /opt /usr/local -name llama-server -xtype f -executable -print 2>/d
 
 An installation without a managed model uses the local server provided at `providers.triage.base_url`. The chat and status messages stay in your configured Discord server.
 
+### Check the model runtime
+
+From the installed checkout, run the following command before restarting the service.
+
+```sh
+uv run --offline --no-sync --env-file .env jobagent model-status
+```
+
+This runs `llama-server --list-devices` using the installed executable and the same library lookup as a managed launch. It exits with code 1 if no accelerator is visible. CPU-only installations can still run. For NVIDIA, look for `CUDA0`. A visible device confirms discovery. Check the service journal for actual layer offload on a scoring run.
+
+When the Linux executable and CUDA plugin are in `llama-bNNN/`, the agent looks beside that folder for one complete `cudart-llama-bNNN-bin-ubuntu-cuda-X.Y-x64/` with matching build number and runtime, cuBLAS and cuBLASLt libraries. Only the child process gets the extra library path. If the layout differs or there are multiple bundles, set `JOBAGENT_CUDA_RUNTIME_DIR` to the absolute path of the trusted library directory in your local `.env`. Setting it to `off` disables automatic discovery. Restart the user service after updates. A server you started separately keeps its own environment until you stop it.
+
+After a scheduled run, `jobagent status` shows elapsed seconds in completed scoring calls and model request counts per stage. Scoring time includes filtering, startup when needed and finalist checks inside triage. It excludes source fetches, the wait until delivery and Discord. Concurrent model requests overlap in this measurement. Compare similar numbers of calls across nights.
+
 The installer enables a systemd service for your Linux user and registers a Windows task named `Job Search Agent (<distribution>)` for your Windows sign-in. The task holds a foreground WSL client open after terminal windows close. The service checks for due work as soon as it starts. Sleep and power-off pause execution. On a reboot the Windows task runs at sign-in. The installation uses the existing user accounts. [Microsoft WSL systemd guide](https://learn.microsoft.com/en-us/windows/wsl/systemd) · [WSL instance lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/)
 
 If the installer reports that the user service manager is unavailable, check `systemctl --user status` in Ubuntu. For a distribution with systemd disabled, add `systemd=true` under `[boot]` in `/etc/wsl.conf`. Save any work in other WSL sessions, run `wsl --shutdown` in Windows PowerShell, reopen Ubuntu, and rerun the installer. [Microsoft setup instructions](https://learn.microsoft.com/en-us/windows/wsl/systemd)
@@ -40,7 +54,7 @@ If the installer reports that the user service manager is unavailable, check `sy
 - When several nights were missed, the scheduler fetches the latest due night once. It also delivers any older **already saved picks** under their original dates. Before the next nightly time, the previous night's digest is still due.
 - Failed boards, unfinished aggregator requests within their daily allowances, and unavailable model servers retry at 15-minute intervals until a digest is sent or a new nightly cycle is due. HiringCafe remembers completed searches, downloaded jobs, its request budget, and any provider cooldown. A partial run can send qualifying picks from completed work. An empty list waits for the scheduled fetch and triage to finish within their budgets. An unavailable Discord channel retries from the saved selection.
 - Each local scoring request has a 300-second read timeout. A validation failure gets one correction attempt with the specific error. If that fails, the request times out, or the full input exceeds the context window, the scheduler records the job ID and failure type in SQLite and continues discovery. The posting stays unscored and becomes eligible for another attempt on the next scheduled night. This applies across source pages and service restarts. The health line shows the deferred count and up to three examples. An empty Discord digest reports how many postings were deferred.
-- With a managed GGUF the agent starts llama.cpp only when eligible jobs need scoring. Each configured parallel slot gets 8,192 context tokens. The service stops its own model process when the batch ends or fails. If another server already occupies the configured endpoint, the agent uses that server and its owner controls its lifetime.
+- With a managed GGUF the agent starts llama.cpp only when eligible jobs need scoring. Each configured parallel slot gets 8,192 context tokens. It fills an available worker as soon as possible while reserving shortlist space for newer jobs still in progress. Local inventory and fallback pages share a model process until the shortlist fills, a failure ends the stage or the agent moves on to the other feeds. The service releases its own process before those feeds and starts it again only if more scoring is needed. If another server already occupies the configured endpoint, the agent uses that server and its owner controls its lifetime.
 
 ## Check health
 
