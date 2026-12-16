@@ -92,6 +92,10 @@ def _get(client, url):
         or parts.hostname.endswith(".oraclecloud.com")
         and parts.path.startswith("/hcmRestApi/")
         or parts.hostname == "himalayas.app" and parts.path.startswith("/jobs/api/companies/")
+        or parts.hostname in {"nextplay.so", "www.nextplay.so"}
+        and re.fullmatch(r"/jobs/[\w-]+(?:/apply)?/?", parts.path)
+        or parts.hostname == "jobs.ashbyhq.com"
+        and re.fullmatch(r"/[\w.-]+/[\da-fA-F-]{36}(?:/application)?/?", parts.path)
     )
     if (
         trusted
@@ -100,7 +104,8 @@ def _get(client, url):
         and getproxies().get("https")
         and not proxy_bypass(parts.hostname)
     ):
-        with httpx.Client(timeout=12 if parts.hostname == "himalayas.app" else 6, follow_redirects=False) as proxied:
+        timeout = 12 if parts.hostname in {"himalayas.app", "jobs.ashbyhq.com", "nextplay.so", "www.nextplay.so"} else 6
+        with httpx.Client(timeout=timeout, follow_redirects=False) as proxied:
             return _download(proxied, request, headers, {}, parts.hostname)
     addrs = [
         ipaddress.ip_address(item[4][0])
@@ -242,6 +247,36 @@ def _general_destination(url):
     )
 
 
+def _ashby_posting(body, url, title_key, node, now):
+    """Ashby renders the application controls in JS. Check the public posting without executing it."""
+    unknown = Availability("unverified", "Ashby posting unconfirmed", url)
+    path = re.fullmatch(r"/([\w.-]+)/([\da-fA-F-]{36})(?:/application)?/?", urlsplit(url).path)
+    identifier = node.get("identifier")
+    marker = re.search(r"<script\b[^>]*>\s*window\.__appData\s*=\s*", body, re.I)
+    if (not path or not isinstance(identifier, dict) or identifier.get("value") != path[2]
+            or not marker):
+        return unknown
+    data, _ = json.JSONDecoder().raw_decode(body, marker.end())
+    if not isinstance(data, dict) or data.get("maintenanceMode"):
+        return unknown
+    organization = data.get("organization")
+    if not isinstance(organization, dict) or organization.get("hostedJobsPageSlug") != path[1]:
+        return unknown
+    job = data.get("posting")
+    if (not isinstance(job, dict) or job.get("id") != path[2]
+            or words(str(job.get("title", ""))) != title_key):
+        return unknown
+    end = deadline(job.get("applicationDeadline"))
+    if job.get("applicationDeadline") and end is None:
+        return unknown
+    until = min((t for t in (end, deadline(node.get("validThrough"))) if t is not None), default=None)
+    if until is not None and until <= now:
+        return Availability("closed", "Ashby application deadline passed", url)
+    if job.get("isListed") is not True or job.get("isConfidential") or job.get("isClosed"):
+        return unknown
+    return Availability("active", "Ashby lists the matching requisition", url, valid_until=until)
+
+
 def _page_status(body, url, title, now, page=None):
     if page is None:
         page = _Page()
@@ -299,6 +334,9 @@ def _page_status(body, url, title, now, page=None):
     nodes = [node for obj in page.structured for node in _job_nodes(obj)]
     if len(nodes) > 1:
         return Availability("unverified", "multiple postings on the destination", url)
+    if (matches and parts.hostname == "jobs.ashbyhq.com" and parts.scheme == "https"
+            and "window.__appData" in body):
+        return _ashby_posting(body, url, title_key, matches[0], now)
     heading_match = any(
         words(part) == title_key
         for line in page.headings
@@ -437,6 +475,8 @@ def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
                     "freehire.me",
                     "hiring.cafe",
                     "hiringcafe.com",
+                    "nextplay.so",
+                    "www.nextplay.so",
                 }:
                     links = list(dict.fromkeys(urljoin(current, link) for link in page.links))
                     if len(links) != 1:

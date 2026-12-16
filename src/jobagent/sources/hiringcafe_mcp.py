@@ -13,11 +13,10 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from jobagent.db import connect_db
-from jobagent.pipeline.filters import FilterPolicy, load_filter_policy
-from jobagent.pipeline.locations import classify_location
+from jobagent.pipeline.filters import FilterPolicy, detail_priority, load_filter_policy
 from jobagent.pipeline.pay import encode_bands, text_bands
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
-from jobagent.pipeline.titles import contains_denied_term, title_alternatives, words
+from jobagent.pipeline.titles import title_alternatives
 from jobagent.sources.common import BoardFetchError, RawPosting, USER_AGENT, office_locations, retry_after_timestamp
 
 
@@ -229,7 +228,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.30"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.31"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")
@@ -326,23 +325,7 @@ def _detail_priority(preview, policy):
     if not preview or not policy:
         return 2
     title, location, mode, years = json.loads(preview)
-    title = f" {words(title)} "
-    matching = [t for t in policy.tracks if t.matches(title)]
-    if matching and all(contains_denied_term(title, t.denied_terms) for t in matching):
-        return 4
-    floor = re.match(r"^(?:at least )?(\d+)\s*(?:\+|[-–]|years?\b)", years, re.I)
-    if (floor and policy.maximum_required_years is not None
-            and int(floor[1]) > policy.maximum_required_years and "preferred" not in years.lower()):
-        return 4
-    if location:
-        where = f"Remote, {location}" if mode.lower() == "remote" else location
-        if classify_location(where, "", policy.radius_miles, policy.markets) == "outside":
-            return 4
-    if not matching:
-        return 2
-    if re.search(r"\b(?:sr|senior|lead|manager|head|principal|director|staff)\b", title):
-        return 3
-    return 0 if any(t.name in {"da", "ds"} for t in matching) else 1
+    return detail_priority(title, location, mode, years, policy)
 
 
 def search_hits(result: dict, limit: int, *, previews=None) -> dict[str, str | None]:

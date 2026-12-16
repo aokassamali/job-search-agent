@@ -19,6 +19,23 @@ def show_coverage(db_path: Path, config: Path, phrase: str | None = None) -> Non
         hc_known = conn.execute("SELECT COUNT(*) FROM hiringcafe_seen").fetchone()[0]
         hc_waiting = conn.execute("SELECT COUNT(*) FROM hiringcafe_queue").fetchone()[0]
         print(f"HiringCafe · {hc_known} distinct IDs recorded · {hc_waiting} waiting for full descriptions")
+        latest = conn.execute("""SELECT phrase, MAX(day) FROM nextplay_pages
+            WHERE ? IS NULL OR phrase=? COLLATE NOCASE GROUP BY phrase ORDER BY phrase""",
+                              (phrase, phrase)).fetchall()
+        if latest:
+            print("Next Play · most recent search for each phrase")
+        for term, day in latest:
+            pages = conn.execute("""SELECT start, ids FROM nextplay_pages
+                WHERE phrase=? AND day=? ORDER BY start""", (term, day)).fetchall()
+            ids = {key for _, page in pages for key in json.loads(page)}
+            listings = conn.execute("""SELECT job_id,substr(first_seen,1,10) FROM nextplay_listings
+                WHERE external_id IN (SELECT value FROM json_each(?))""", (json.dumps(sorted(ids)),)).fetchall()
+            fresh = sum(seen == day for _, seen in listings)
+            known = {i for i, _ in listings if i is not None}
+            offsets = ", ".join(str(p[0]) for p in pages)
+            print(f"  {term} · {day} · offsets {offsets} · {fresh} new IDs, {len(ids)-fresh} repeats · "
+                  f"{len(known)} linked jobs · {len(known & waiting)} awaiting scoring · "
+                  f"{len(known & scored)} scored · {len(known & delivered)} delivered")
         # Pick the most recent day on which this particular phrase was checked.
         query_filter = "(? IS NULL OR CASE WHEN json_valid(q.key) THEN json_extract(q.key,'$.search') END=?)"
         last = conn.execute(f"""SELECT MAX(r.run_date) FROM hiringcafe_runs r, json_each(r.searches) q

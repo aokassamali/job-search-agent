@@ -557,9 +557,9 @@ def test_newest_first_scores_beyond_failed_verifications(database, postings, sam
     assert [p.job_id for p in select_daily(database, config, set(), now=NOW).picks] == [2, 4, 5]
 
 
-def test_external_apply_link_from_aggregator_is_followed_even_when_listing_looks_active():
+@pytest.mark.parametrize("listing", ["https://hiringcafe.com/job/analyst", "https://nextplay.so/jobs/analyst"])
+def test_external_apply_link_from_aggregator_is_followed_even_when_listing_looks_active(listing):
     # HTML-only aggregators still need employer evidence. Himalayas provides a status API.
-    listing = "https://hiringcafe.com/job/analyst"
     application = "https://careers.example/job/closed"
     get, calls = serve(
         {
@@ -878,3 +878,34 @@ def test_profile_total_is_independent_of_filters_and_legacy_bound(tmp_path):
         profile.update(update)
         path.write_text(json.dumps(profile))
         assert load_profile(path).professional_experience_years == expected
+
+
+@pytest.mark.parametrize(("changes", "status"), [
+    ({}, "active"),
+    ({"id": "another-job"}, "unverified"),
+    ({"title": "Another Title"}, "unverified"),
+    ({"isListed": False}, "unverified"),
+    ({"applicationDeadline": "2026-12-05"}, "closed"),
+    ({"applicationDeadline": "unknown"}, "unverified"),
+])
+def test_nextplay_redirect_checks_ashby_published_job_and_deadline(changes, status):
+    key = "00000000-1234-5678-abcd-000000000000"
+    source = "https://nextplay.so/jobs/role"
+    target = f"https://jobs.ashbyhq.com/Example/{key}"
+    job = {"id": key, "title": TITLE, "isListed": True, "applicationDeadline": "2026-12-20", **changes}
+    app = json.dumps({"posting": job, "organization": {"hostedJobsPageSlug": "Example"}})
+    node = json.dumps({"@type": "JobPosting", "title": TITLE, "identifier": {"value": key}})
+    body = (f'<script type="application/ld+json">{node}</script>'
+            f'<script nonce="test">window.__appData = {app}</script>')
+    get, calls = serve({
+        source: (200, {}, f"<h1>{TITLE}</h1><a href='/jobs/role/apply'>Apply</a>"),
+        source + "/apply": (307, {"location": target}, ""),
+        target: (200, {}, body),
+    })
+    result = PROBE(source, TITLE, NOW.timestamp(), fetch=get)
+    assert result.status == status and result.destination == target
+    assert calls == [source, source + "/apply", target]
+    if status == "active":
+        assert result.valid_until == av.deadline(job["applicationDeadline"])
+    assert av._page_status(body, URL, TITLE, NOW.timestamp()).status == "unverified"
+    assert av._page_status(body.replace(key, "new", 1), target, TITLE, NOW.timestamp()).status == "unverified"

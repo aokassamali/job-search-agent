@@ -4,7 +4,7 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It scores eligible jobs newest first until three meet both thresholds. If there are openings left in the shortlist, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If slots remain, it checks eight of the 16 employer boards, HiringCafe and Himalayas. [Default employer boards](sample_data/public_boards.yaml)
+The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It scores eligible jobs newest first until three meet both thresholds. If there are openings left in the shortlist, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
@@ -29,6 +29,21 @@ systemctl --user is-active jobagent.service
 ```
 
 The service uses your existing profile and Discord settings. It checks the inventory at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
+
+## Connect Next Play
+
+This source is optional. After updating the WSL service, run the following commands from the same Ubuntu clone. Keep the terminal open, follow the printed sign-in link in the browser on this PC within five minutes and approve only `nextplay:read`. Next Play requires an existing employee profile. Company or dual accounts are ineligible. [Next Play setup](https://nextplay.so/integrations/mcp)
+
+```sh
+uv run --offline --no-sync jobagent nextplay login &&
+uv run --offline --no-sync jobagent fetch --source nextplay
+```
+
+The first command saves a private OAuth grant to `data/nextplay.oauth.json` (mode 600, ignored by Git). You need no new environment variables. Keep the link, callback and token file private. The second command runs a live search, adds full postings to the local inventory and counts how many new jobs pass local filters. It shares today's budget with the scheduler. It starts no model and sends no Discord messages. Local eligibility is the first step. The nightly run still needs to score each eligible job and verify the application destination before recommending it.
+
+Use `uv run --offline --no-sync jobagent nextplay status` to check the local grant. To see progress by search phrase, use `uv run --offline --no-sync jobagent coverage`. A search failure or account restriction appears in the health report and the other feeds can still deliver. Explicit eligibility denials suspend network retries until you resolve access and sign in again. For an unfamiliar tool format, share just the error line and counts.
+
+To pause, set `nextplay.enabled` to `false` in `config.yaml` and restart the service. To disconnect, run `uv run --offline --no-sync jobagent nextplay logout` and revoke the connection in [Connected apps](https://nextplay.so/settings/connections). Previously imported jobs stay in the local database.
 
 ## Compare FreeHire and Headcount Labs
 
@@ -280,6 +295,7 @@ The agent keeps its inventory and review history in `data/agent.db`. Newest elig
 | Direct employer boards | Greenhouse hosts Airbnb, Affirm, Anthropic, Chime, Coinbase, DoorDash, Faire, Mercury, Oscar Health and StackAdapt. Ashby hosts Modal, Plaid, Ramp, Snowflake and Vanta. Lever hosts Wealthfront. | Fetch each selected employer’s public listings and follow Lever pages to the end. The default schedules eight employers per night and remembers its place after missed nights. |
 | Himalayas | Remote job board that gathers employer openings and also accepts direct posts. The agent searches its US-remote feed. | Refresh page one and resume older numbered pages for Data Analyst and one rotating phrase. Allow four discovery requests per local calendar day, including failed attempts. Finalist availability checks are separate. |
 | HiringCafe | Cross-employer search returning up to 25 results per query. | Rotate titles through US-remote, nationwide hybrid/onsite, and metro-centered searches. Allow up to eight searches and ten full descriptions within 20 total HTTP requests per local calendar day, including setup and retries. |
+| Next Play | Optional startup discovery through the official MCP. Requires a local read-only login. | Up to four 20-result searches and 12 full descriptions within 24 MCP requests per local day, shared across manual and scheduled fetches. |
 
 Run `uv run --locked jobagent sources` to see your employer list, nightly board count and enabled aggregators. The local database tracks the employers selected for each search night. A retry reuses that night’s group. The next run prioritizes employers least recently scheduled, including any newly added employers. Every full posting faces the same local title or duties, age, location, pay and required-experience checks before scoring. The query radius helps HiringCafe find jobs around a metro center.
 
@@ -290,6 +306,10 @@ Himalayas supplies the most recent update in `pubDate`. The original opening dat
 If a listing shows an earlier **Open since** day, use `uv run --locked jobagent record-opening URL YYYY-MM-DD` with its Himalayas URL and the day you verified. This replaces the stored feed timestamp with the earlier opening day for that exact listing in SQLite. It affects ordering and all age checks, even with a cached active status. Repeating the command is safe. It cannot move a job forward in time or change scores, feedback or delivery history. It requires no network or model calls. Other listings keep the feed date until a correction is available.
 
 **HiringCafe.** `tracks.*.discovery_phrases` sets priority titles. With the supplied configuration, two of three turns per track go to priority titles and one to other title aliases. Periodic searches omit the experience filter to catch employers with missing metadata. The public connector exposes a single batch and offers no next-page parameter. An ID returned by any query enters the same local queue. IDs awaiting descriptions carry over within the posting window. The agent requests descriptions newest first. For ties on one date, it uses available card titles, locations and experience to favor analyst and data scientist openings within the search policy. Missing metadata leaves an ID in the queue. Cards only guide the order of the ten daily detail requests. Full postings still go through the normal filters and scoring. Previously seen IDs retain their history after that queue expires. Private resume data stays local. [HiringCafe connector documentation](https://hiringcafe.com/documentation/hiringcafe-claude-connector)
+
+**Next Play.** The first two entries in `nextplay.phrases` refresh on each discovery day. The third search rotates through other phrases. The fourth continues one of the first two searches from a saved offset through 200 when available, or tries another phrase. This samples the feed and can miss jobs. The connector reserves requests before sending them and honors provider cooldowns. Next Play also applies a rolling allowance shared across your connected apps. Repeated or empty pages can use that allowance. [Connector limits](https://nextplay.so/agents.txt)
+
+The only supported tools are `search_jobs` and `get_job_details`. The agent sends search terms and job identifiers to Next Play. Your résumé and model scores stay out of those requests. The local queue deduplicates IDs, links known employer URLs and carries unprocessed hits forward while fresh. Search previews help order details. A full description is required for scoring.
 
 For a read-only report, run `uv run --locked jobagent coverage`. Add `--phrase "data analyst"` for that search. It reports page positions, new and repeated IDs, eligible jobs awaiting scoring, current scores and Discord deliveries. On the first run after updating, Himalayas history starts with its first successful fetch. Run `fetch --source himalayas` or `fetch --source hiringcafe` to fetch one of them manually.
 

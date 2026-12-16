@@ -8,7 +8,7 @@ import httpx
 from jobagent.db import connect_db, initialize_db, save_hiringcafe_job, save_jobs, serialized_stage
 from jobagent.pipeline.filters import application_effort
 from jobagent.pipeline.normalize import normalize_job, normalize_posting
-from jobagent.sources import ashby, greenhouse, himalayas, lever
+from jobagent.sources import ashby, greenhouse, himalayas, lever, nextplay
 from jobagent.sources.boards import Board
 from jobagent.sources.common import BoardFetchError, PublicBoardClient
 from jobagent.sources.hiringcafe_mcp import DetailBudgetReached, HiringCafeClient, HiringCafeFeed, RequestBudgetReached
@@ -19,7 +19,7 @@ _FETCHERS = {"greenhouse": greenhouse.fetch, "lever": lever.fetch, "ashby": ashb
 
 @dataclass(frozen=True)
 class FetchResult:
-    board: Board | HiringCafeFeed | himalayas.HimalayasFeed
+    board: Board | HiringCafeFeed | himalayas.HimalayasFeed | nextplay.Feed
     fetched: int = 0
     inserted: int = 0
     malformed: int = 0
@@ -33,6 +33,7 @@ class FetchResult:
     requests_today: int = 0
     budget_deferred: bool = False
     first_seen_that_day: int = 0
+    new_eligible: int = 0
 
     @property
     def duplicates(self) -> int:
@@ -68,7 +69,7 @@ def boards_for_night(db_path: Path, boards: list[Board], limit: int | None, day:
     return [board for board in boards if board.key in selected]
 
 
-def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed | himalayas.HimalayasFeed]) -> list[FetchResult]:
+def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed | himalayas.HimalayasFeed | nextplay.Feed]) -> list[FetchResult]:
     boards = [source for source in sources if isinstance(source, Board)]
     feeds = [source for source in sources if isinstance(source, HiringCafeFeed)]
     initialize_db(db_path)
@@ -83,6 +84,17 @@ def fetch_sources(db_path: Path, sources: list[Board | HiringCafeFeed | himalaya
             first = feed.searches[0]
             client = HiringCafeClient(http, db_path, first.day, first.timezone)
             results.append(ingest_hiringcafe(db_path, feed, client))
+    for feed in (s for s in sources if isinstance(s, nextplay.Feed)):
+        try:
+            report = nextplay.collect_nextplay(db_path, feed)
+        except Exception:
+            # Isolate the optional client, including lock and report failures. Exceptions can include tokens.
+            results.append(FetchResult(feed, error="Next Play could not complete optional discovery."))
+            continue
+        results.append(FetchResult(feed, report.fetched, report.inserted, report.malformed, report.error,
+                                   report.unavailable, searches=report.pages, distinct_ids=report.ids,
+                                   pending=report.pending, requests_today=report.requests, budget_deferred=report.deferred,
+                                   first_seen_that_day=report.new_ids, new_eligible=report.eligible))
     return results
 
 

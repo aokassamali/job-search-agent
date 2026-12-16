@@ -20,7 +20,7 @@ from jobagent.providers.server import model_server
 from jobagent.providers.shortlist import ReviewSettings, sign_in_status
 from jobagent.scheduler import Pipeline, Schedule, deferred_scores, discovery_summary, read_stages
 from jobagent.service import run_service
-from jobagent.sources import himalayas
+from jobagent.sources import himalayas, nextplay, nextplay_auth
 from jobagent.sources.boards import load_boards, nightly_board_limit
 from jobagent.sources.hiringcafe_mcp import MAX_REQUESTS_PER_DAY, HiringCafeFeed, cafe_feeds
 
@@ -50,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     opening.add_argument("url", help="Exact public Himalayas listing URL")
     opening.add_argument("opened", type=date.fromisoformat, metavar="YYYY-MM-DD")
     commands.add_parser("model-status", help="List llama.cpp devices using the WSL launcher without loading the model")
+    np = commands.add_parser("nextplay", help="Manage local Next Play read-only access")
+    np.add_argument("action", choices=("login", "status", "logout"))
     ranker = commands.add_parser("ranker-status", help="Check shortlist CLI sign-ins without running inference")
     ranker.add_argument("--config", type=Path, default=Path("config.yaml"))
     sources = commands.add_parser("sources", help="List enabled job sources and the configured company boards")
@@ -67,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     coverage.add_argument("--config", type=Path, default=Path("config.yaml"))
     coverage.add_argument("--phrase", help="Limit the search history to this exact phrase")
     fetch_parser = commands.add_parser("fetch", help="Fetch and store public job postings")
-    fetch_parser.add_argument("--source", choices=("all", "boards", "hiringcafe", "himalayas"),
+    fetch_parser.add_argument("--source", choices=("all", "boards", "hiringcafe", "himalayas", "nextplay"),
                               help="Default: all configured sources, or boards only when --boards is supplied")
     fetch_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="HiringCafe search configuration")
     fetch_parser.add_argument(
@@ -138,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "nextplay":
+            return nextplay_auth.manage(db_path, args.action)
         if args.command == "model-status":
             from jobagent.providers.server import model_status
             return int(not model_status(Path.cwd()))
@@ -180,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("HiringCafe · public MCP search and job details")
             if himalayas.feeds_for(args.config):
                 print("Himalayas · public, paginated US-remote keyword search")
+            if nextplay.feeds_for(db_path, args.config):
+                print("Next Play · read-only MCP configured locally · up to 4 search pages and 12 details daily")
             if enabled:
                 print(f"Local-first fallback · FreeHire (public), Headcount Labs (local key), up to {limit} requests each per night")
             return 0
@@ -397,6 +403,10 @@ def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) 
         feeds.extend(cafe_feeds(config))
     if source in ("all", "himalayas"):
         feeds.extend(himalayas.feeds_for(config))
+    if source in ("all", "nextplay"):
+        feeds.extend(nextplay.feeds_for(db_path, config))
+        if source == "nextplay" and not feeds:
+            raise ValueError(f"Enable nextplay.enabled. {nextplay_auth.LOGIN}")
     if not feeds:
         if source == "boards":
             print("All employer board slots for this search night have been allocated.")
@@ -420,6 +430,14 @@ def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) 
             print(f"Himalayas downloaded {result.searches} pages. Run jobagent coverage for saved page positions.")
             if result.budget_deferred:
                 print("Further Himalayas pages deferred to the next daily allowance.")
+        elif isinstance(result.board, nextplay.Feed):
+            name = result.board.name
+            print(f"Next Play today · {result.searches} pages · {result.distinct_ids} distinct IDs · "
+                  f"{result.first_seen_that_day} first seen today · {result.requests_today} MCP requests")
+            print(f"This fetch · {result.inserted} new jobs · {result.new_eligible} passed local filters · "
+                  f"{result.pending} waiting for details")
+            if result.budget_deferred:
+                print("Further Next Play requests deferred by the allowance or a cooldown.")
         else:
             name = f"{result.board.name} ({result.board.ats})"
         if result.error is not None:

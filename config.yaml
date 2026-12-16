@@ -20,6 +20,10 @@
     "secondary_minimum_work_alignment": 8,
     "markets": ["nyc", "central_nj", "south_jersey", "seattle", "boston", "chicago", "nova", "dc", "austin", "dallas", "houston", "raleigh", "atlanta", "los_angeles", "orange_county", "san_diego", "twin_cities", "denver", "boulder", "colorado_springs", "fort_collins", "sf_bay"]
   },
+  "nextplay": {
+    "enabled": true,
+    "phrases": ["data analyst", "data scientist", "product analyst", "product analytics", "growth analyst", "decision scientist", "business operations", "strategic finance", "machine learning engineer", "operations research analyst"]
+  },
   "hiringcafe": {
     "enabled": true,
     "results_per_search": 25

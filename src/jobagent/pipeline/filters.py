@@ -2,8 +2,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-import json
 from functools import lru_cache
+import json
+import re
 from math import isfinite
 from pathlib import Path
 from typing import Literal
@@ -73,6 +74,27 @@ class EligibilityDecision:
     @property
     def eligible(self) -> bool:
         return self.reason == "eligible"
+
+
+def detail_priority(title, location, mode, years, policy):
+    """Order the detail queue without rejecting jobs on incomplete search cards."""
+    title = f" {words(title)} "
+    matching = [t for t in policy.tracks if t.matches(title)]
+    if matching and all(contains_denied_term(title, t.denied_terms) for t in matching):
+        return 4
+    floor = re.match(r"^(?:at least )?(\d+)\s*(?:\+|[-–]|years?\b)", years, re.I)
+    if (floor and policy.maximum_required_years is not None
+            and int(floor[1]) > policy.maximum_required_years and "preferred" not in years.lower()):
+        return 4
+    if location:
+        where = f"Remote, {location}" if mode.lower() == "remote" else location
+        if classify_location(where, "", policy.radius_miles, policy.markets) == "outside":
+            return 4
+    if not matching:
+        return 2
+    if re.search(r"\b(?:sr|senior|lead|manager|head|principal|director|staff)\b", title):
+        return 3
+    return 0 if any(t.name in {"da", "ds"} for t in matching) else 1
 
 
 def load_filter_policy(path: Path) -> FilterPolicy:

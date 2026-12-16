@@ -18,7 +18,7 @@ from jobagent.pipeline.selection import select_daily, selection_pool, selection_
 from jobagent.pipeline.ranking import ranking_note
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
-from jobagent.sources import himalayas
+from jobagent.sources import himalayas, nextplay
 from jobagent.sources.boards import Board, nightly_board_limit
 from jobagent.sources.hiringcafe_mcp import MAX_REQUESTS_PER_DAY, HiringCafeFeed, cafe_feeds
 
@@ -212,7 +212,8 @@ class Pipeline:
         sources = {}
         pending = []
         boards = boards_for_night(self.db, self.boards, nightly_board_limit(self.config), day)
-        feeds = [*boards, *cafe_feeds(self.config, day), *himalayas.feeds_for(self.config, day)]
+        feeds = [*boards, *cafe_feeds(self.config, day), *himalayas.feeds_for(self.config, day),
+                 *nextplay.feeds_for(self.db, self.config)]
         for feed in feeds:
             saved = counts.get("sources", {}).get(feed.key)
             if saved and saved["ok"]:
@@ -240,8 +241,14 @@ class Pipeline:
                     """, (day.isoformat(), json.dumps(feed.phrases))).fetchone()
                 sources[feed.key].update(pages=pages, fetched=returned or 0, inserted=inserted or 0,
                                          budget_deferred=result.budget_deferred)
+            elif isinstance(feed, nextplay.Feed):
+                sources[feed.key].update(pages=result.searches, distinct_ids=result.distinct_ids,
+                                         pending=result.pending, requests_today=result.requests_today,
+                                         budget_deferred=result.budget_deferred, new_eligible=result.new_eligible)
         ok = sum(source["ok"] for source in sources.values())
-        status = "succeeded" if ok == len(feeds) else "partial" if ok else "failed"
+        # An optional login or schema issue must never hold up the morning digest.
+        required_failed = any(not v["ok"] for k, v in sources.items() if k != nextplay.Feed.key)
+        status = "succeeded" if not required_failed else "partial" if ok else "failed"
         errors = [f"{s['name']} ({s['error']})" for s in sources.values() if not s["ok"]]
         return Result(status, {"sources": sources, "ok": ok}, ", ".join(errors) or None)
 
@@ -498,7 +505,12 @@ def health_line(night: Night, schedule: Schedule) -> str:
                 line += f" (recent search contributed {detail['recent_imported']} from {detail['recent_rows']}"
                 line += ", more available)" if detail["recent_truncated"] else ")"
             summary.append(line + (f" ({detail['error']})" if detail.get("error") else ""))
-    boards = [s for key, s in sources.items() if not key.startswith(("hiringcafe/", "himalayas/"))]
+    if extra := sources.get(nextplay.Feed.key):
+        summary.append(f"Next Play {extra['pages']} pages, {extra['distinct_ids']} distinct IDs, "
+                       f"{extra['inserted']} added, {extra['new_eligible']} eligible, "
+                       f"{extra['pending']} waiting for details, {extra['requests_today']} requests"
+                       + (" · deferred" if extra["budget_deferred"] else ""))
+    boards = [s for key, s in sources.items() if not key.startswith(("hiringcafe/", "himalayas/", "nextplay/"))]
     if boards:
         summary.append(f"{sum(s['fetched'] for s in boards)} company-board listings, {sum(s.get('inserted', 0) for s in boards)} added")
     remote = sources.get(himalayas.HimalayasFeed.key)

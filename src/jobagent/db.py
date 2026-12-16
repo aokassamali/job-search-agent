@@ -12,7 +12,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -223,7 +223,19 @@ def initialize_db(path: Path) -> None:
         queue_columns = {col[1] for col in connection.execute("PRAGMA table_info(hiringcafe_queue)")}
         if queue_columns and "preview" not in queue_columns:
             connection.execute("ALTER TABLE hiringcafe_queue ADD COLUMN preview TEXT")
-        if version in (11, 12, 13, 14, 15):
+        connection.execute("""CREATE TABLE IF NOT EXISTS nextplay_usage (
+            day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, searches INTEGER NOT NULL DEFAULT 0,
+            details INTEGER NOT NULL DEFAULT 0, retry_after REAL NOT NULL DEFAULT 0
+        ) STRICT""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS nextplay_pages (
+            day TEXT NOT NULL, phrase TEXT NOT NULL, start INTEGER NOT NULL, next_offset INTEGER,
+            hits INTEGER NOT NULL, ids TEXT NOT NULL CHECK(json_valid(ids)), PRIMARY KEY(day,phrase,start)
+        ) STRICT""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS nextplay_listings (
+            external_id TEXT PRIMARY KEY, first_seen TEXT NOT NULL, posted TEXT, preview TEXT,
+            tried TEXT, job_id INTEGER REFERENCES jobs(id), closed INTEGER NOT NULL DEFAULT 0
+        ) STRICT""")
+        if version in (11, 12, 13, 14, 15, 16):
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         if version == 0:
@@ -355,7 +367,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
     if row is None and job.location:
         candidates = connection.execute("""
             SELECT id, location FROM jobs WHERE company=? COLLATE NOCASE AND title=? COLLATE NOCASE
-            AND source != ? AND (source IN ('hiringcafe','himalayas','freehire','headcount') OR ? IN ('hiringcafe','himalayas','freehire','headcount'))
+            AND source != ? AND (source IN ('hiringcafe','himalayas','freehire','headcount','nextplay') OR ? IN ('hiringcafe','himalayas','freehire','headcount','nextplay'))
             AND (? != 'himalayas' OR NOT EXISTS (SELECT 1 FROM himalayas_listings h WHERE h.job_id=jobs.id))
         """, (job.company, job.title, job.source, job.source, job.source)).fetchall()
         if candidates:
@@ -395,7 +407,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
         connection.execute("""
             UPDATE jobs SET posted_at=COALESCE(posted_at, ?), ats=COALESCE(ats, ?)
             WHERE id=? AND (posted_at IS NULL OR ats IS NULL)
-              AND (url=? OR (source!=? AND (source IN ('hiringcafe','himalayas','freehire','headcount') OR ? IN ('hiringcafe','himalayas','freehire','headcount'))))
+              AND (url=? OR (source!=? AND (source IN ('hiringcafe','himalayas','freehire','headcount','nextplay') OR ? IN ('hiringcafe','himalayas','freehire','headcount','nextplay'))))
         """, (job.posted_at, job.ats, row[0], job.url, job.source, job.source))
         if external_id and job.raw_text:
             connection.execute("UPDATE jobs SET raw_text=? WHERE id=? AND raw_text=''", (job.raw_text, row[0]))
