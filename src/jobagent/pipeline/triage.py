@@ -781,6 +781,7 @@ def _assess_fit(model, decision, plan, profile, available=True):
     prompt = (
         f"Assess all {count} numbered criteria once each against the full resume. "
         "Check every material part, ownership, required field and professional depth. Preferences are optional. "
+        "Only assess the candidate's duties. Receiving coaching or another team's work does not establish an ownership requirement. "
         "Interview steps, employer screening and source credits are not resume requirements. "
         "Check all allowed alternatives before marking a gap. Credentials are degrees, licenses or certifications. "
         "Software platforms are tools. Defining metrics need not mean operating a metrics system. "

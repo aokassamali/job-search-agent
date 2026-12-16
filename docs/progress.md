@@ -397,3 +397,26 @@ The same synthetic roles, facts and scripted responses ran against versions 0.0.
 | 10 | No relevant fact | 6 | 6 | 3 |
 
 All 667 offline tests passed. A temporary inventory showed that repeating a completed review made no new model calls. A cached active listing older than the age cutoff was excluded after the date correction, including after a feed refresh. Mixed reports and a recheck spanning midnight counted the intended jobs. Live Qwen judgments and the private inventory remain untested. No external job searches or Discord deliveries ran in these tests.
+
+## Empty-day delivery and ownership checks
+
+Version 0.0.29 keeps the main thresholds and newest-first search unchanged. When no main picks qualify, Discord can show a separate list of up to three verified 7/10 stretches. Each card names a gap drawn from the stored assessment. Unknown gaps and stale ownership findings are skipped. The same eligibility checks and cached availability verifier apply. Schema 15 stores stretch receipts separately from picks and feedback. A delivered stretch is seen on subsequent days.
+
+Criteria version 6 separates coaching and explicitly divided team responsibilities from prior ownership. Only affected earlier ownership checks bypass the old local screening step. New reviews still check exact graduation cohorts and explicit experience shipping and operating production models. No employer or job IDs participate in the scoring rules.
+
+The same synthetic profile and scripted model responses ran on both revisions. Work alignment stayed at 8. The comparison measures rule behavior with fixed evidence. Actual recommendations still depend on local postings, evidence and model judgments.
+
+| Additional posting text | Previous fit | New fit | Result |
+| --- | --- | --- | --- |
+| Learning through review | 7 | 8 | No prior review duty |
+| Another group owns reporting | 7 | 8 | Candidate's modeling duty retained |
+| Learning plus an undocumented graduation cohort | 7 | 3 | Required date missing |
+| Another group owns reporting plus required production experience | 7 | 7 | Model operation after launch missing |
+| Candidate owns metrics | 7 | 7 | Responsibility still missing |
+| Lead reviews and maintain pipelines | 6 | 6 | Both gaps preserved |
+| Five years required with four documented | 7 | 7 | Tenure gap preserved |
+| Supported duties only | 8 | 8 | Unchanged |
+
+All 683 offline tests passed. Coverage includes schema migration, work floors, pay, experience, recency, a link becoming ineligible during verification, skipping closed and unverifiable destinations, empty-day limits, interrupted delivery, subsequent days, owner feedback and one-time refresh of an existing digest. Tests used temporary databases, scripted model responses and simulated Discord and availability checks. The private WSL inventory, live model and Discord channel were not accessed.
+
+For a local check, update and restart the service, run `jobagent triage --recheck-misses`, and review the preview. After a completed empty digest, `jobagent post --once` with the local environment loaded updates that day without opening a second bot listener. Later scheduled runs handle this automatically.

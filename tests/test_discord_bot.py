@@ -460,3 +460,141 @@ def test_discord_login_serializes_buttons_and_deduplication_nonce(database, samp
             assert ids == {job_id: "1001"}
 
     asyncio.run(run())
+
+
+@pytest.fixture
+def add_stretch(database, postings):
+    def add(i, *, raw="Use SQL for product analysis.", line="Use SQL for product analysis.", gap="scope", fit=7):
+        job = replace(Job(**postings[0]), title=f"Data Analyst {i}", posted_at=f"2026-12-0{9-i}",
+                      raw_text="Responsibilities\n" + raw, url=f"https://example.org/j/{i}",
+                      dedupe_key=f"stretch-{i}", location="San Francisco, CA")
+        assert save_jobs(database, [job]) == 1
+        with connect_db(database) as db:
+            key, = db.execute("SELECT id FROM jobs WHERE dedupe_key=?", (job.dedupe_key,)).fetchone()
+        assert save_job_score(database, key, "test", {
+            "track": "da", "fit": fit, "work_alignment": 8, "years_required": None, "work_mode": "hybrid",
+            "flags": [], "reason": "Private reason", "evidence": ["Private evidence"],
+            "assessment": {"criteria_version": 5, "checks": [
+                {"type": "duty", "gap": gap, "requirement": line, "resume_id": "private-id"}]},
+        })
+        with connect_db(database) as db:
+            db.execute("UPDATE job_scores SET scored_at=? WHERE job_id=?", (NOW.isoformat(), key))
+        return key
+    return add
+
+
+def test_stretches_separate_verified_limited_and_actionable(database, sample_data, add_stretch, monkeypatch):
+    from datetime import timedelta
+    from jobagent.db import read_stored_jobs, stretch_receipts
+    from jobagent.pipeline import availability
+    from jobagent.pipeline.selection import delivery_picks
+
+    cfg = sample_data.parent / "config.yaml"
+    channel = FakeChannel()
+    ids = [add_stretch(i) for i in range(6)]
+    checked = []
+    def probe(url, title, now):
+        checked.append(title)
+        status = {"Data Analyst 0": "closed", "Data Analyst 1": "unverified"}.get(title, "active")
+        return availability.Availability(status, "fixture", url)
+    monkeypatch.setattr(availability, "probe", probe)
+    first, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert not linked and not first.picks
+    assert [p.job_id for p in first.stretches] == ids[2:5]
+    assert checked == [f"Data Analyst {i}" for i in range(5)]
+
+    async def run():
+        assert await deliver_daily(channel, database, SETTINGS, first, linked, BOT_ID) == 3
+        assert len(channel.posts) == 4
+        for rank, post in enumerate(channel.posts[:3], 1):
+            card, = post.embeds
+            assert f"Stretch #{rank}" in card.description and "Resume fit 7/10" in card.description
+            assert "**Gap**" in card.description and "scope" in card.description and "Use SQL" in card.description
+            assert "private" not in card.description.lower() and "Stretch" in card.footer.text
+        assert "3 verified stretches" in channel.posts[-1].embeds[0].description
+        assert list(sorted(stretch_receipts(database, first.date))) == ids[2:5]
+        assert _feedback(database) == []
+        msg = channel.posts[0]
+        await _click(msg.view, "Applied", FakeInteraction(900, msg, user_id=777))
+        assert _feedback(database) == []
+        await _click(msg.view, "Applied", FakeInteraction(901, msg))
+        assert _feedback(database)[0][0] == "applied"
+        retry, saved = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+        assert not retry.stretches and not retry.picks and not saved
+        assert await deliver_daily(channel, database, SETTINGS, retry, saved, BOT_ID) == 0
+        assert len(channel.posts) == 4
+        assert len(checked) == 5
+        assert [j.id for j in read_stored_jobs(database, include_scored=True) if j.already_seen] == ids[2:5]
+        with connect_db(database) as db:
+            assert db.execute("SELECT * FROM picks").fetchall() == []
+            assert db.execute("SELECT * FROM shortlist_reviews").fetchall() == []
+            assert db.execute("SELECT DISTINCT fit FROM job_scores").fetchall() == [(7,)]
+        tomorrow = NOW + timedelta(days=1)
+        next_day, _ = delivery_picks(database, cfg, now=tomorrow, live_at=tomorrow)
+        assert [p.job_id for p in next_day.stretches] == ids[5:]
+    asyncio.run(run())
+
+
+def test_stretches_ignore_missing_or_stale_gap_and_never_fill_main_vacancies(database, sample_data, add_stretch):
+    from jobagent.pipeline.selection import delivery_picks
+    cfg = sample_data.parent / "config.yaml"
+    add_stretch(0, line="Untrusted private statement")
+    old = "Our analysts own reporting and metrics. You build models."
+    add_stretch(1, raw=old, line=old, gap="ownership")
+    third = add_stretch(2)
+    first, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert [p.job_id for p in first.stretches] == [third]
+    main = add_stretch(3, fit=8)
+    second, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert [p.job_id for p in second.picks] == [main] and not second.stretches
+
+
+def test_stretch_receipts_survive_interruption_and_preserve_daily_limit(database, sample_data, add_stretch, monkeypatch):
+    from jobagent.pipeline.selection import delivery_picks
+    from jobagent.db import link_stretch_message, stretch_receipts
+    cfg, channel = sample_data.parent / "config.yaml", FakeChannel()
+    ids = [add_stretch(i) for i in range(4)]
+    def interrupted(path, day, rank, job_id, message_id):
+        if rank == 2:
+            raise OSError("interrupted")
+        link_stretch_message(path, day, rank, job_id, message_id)
+    async def run():
+        first, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+        with monkeypatch.context() as patch:
+            patch.setattr("jobagent.discord_bot.link_stretch_message", interrupted)
+            with pytest.raises(OSError, match="interrupted"):
+                await deliver_daily(channel, database, SETTINGS, first, linked, BOT_ID)
+        assert len(channel.posts) == 2 and len(stretch_receipts(database, first.date)) == 1
+        channel.nonces.clear()
+        retry, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+        assert [p.rank for p in retry.stretches] == [2, 3]
+        assert await deliver_daily(channel, database, SETTINGS, retry, linked, BOT_ID) == 1
+        assert len(channel.posts) == 4
+        assert sorted(stretch_receipts(database, first.date)) == ids[:3]
+    asyncio.run(run())
+
+
+def test_post_once_updates_empty_digest_and_exits_without_a_gateway(database, sample_data, add_stretch, monkeypatch):
+    from jobagent import discord_bot
+    from jobagent.cli import main
+    from jobagent.pipeline.selection import delivery_picks
+
+    cfg, channel = sample_data.parent / "config.yaml", FakeChannel()
+    def at_fixture_time(db, config):
+        return delivery_picks(db, config, now=NOW, live_at=NOW)
+    async def send(self, selection, linked):
+        return await deliver_daily(channel, self.db_path, self.settings, selection, linked, BOT_ID)
+
+    monkeypatch.setattr(discord_bot, "delivery_picks", at_fixture_time)
+    monkeypatch.setattr(discord_bot, "load_discord_settings", lambda _: SETTINGS)
+    monkeypatch.setattr(JobAgentBot, "login", AsyncMock())
+    monkeypatch.setattr(JobAgentBot, "send_selection", send)
+    monkeypatch.setattr(JobAgentBot, "run", lambda *_: pytest.fail("second listener"))
+    args = ["--data-dir", str(database.parent), "post", "--config", str(cfg), "--once"]
+    assert main(args) == 0
+    original, = channel.posts
+    add_stretch(0)
+    assert main(args) == main(args) == 0
+    assert len(channel.posts) == 2 and original.edits == 1
+    assert "1 verified stretch shown separately" in original.embeds[0].description
+    assert "Recent unshown jobs" not in original.embeds[0].description

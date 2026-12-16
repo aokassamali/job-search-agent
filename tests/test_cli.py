@@ -45,11 +45,12 @@ def test_planned_command_exits_without_creating_state(tmp_path, capsys):
 
 def test_post_uses_config_and_local_database(database, sample_data, monkeypatch):
     started = []
-    monkeypatch.setattr("jobagent.cli.run_discord", lambda db, config: started.append((db, config)))
+    monkeypatch.setattr("jobagent.cli.run_discord", lambda db, config, once: started.append((db, config, once)))
     config = sample_data.parent / "config.yaml"
 
     assert main(["--data-dir", str(database.parent), "post", "--config", str(config)]) == 0
-    assert started == [(database, config)]
+    assert main(["--data-dir", str(database.parent), "post", "--once", "--config", str(config)]) == 0
+    assert started == [(database, config, False), (database, config, True)]
 
 
 def test_post_with_missing_token_explains_local_setup(database, monkeypatch, capsys):

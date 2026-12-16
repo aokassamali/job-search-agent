@@ -116,7 +116,7 @@ SQLite checkpoints work and fit separately. A retry reuses a completed half only
 
 The next scheduled run automatically checks earlier unshown near misses that cleared the local work floor. It considers fit 6–7 with one or two disputed checks. For criteria versions 3 and 4 it can also reconsider a 5 when two of three checks were disputed. It skips those versions if the evidence was already reconsidered or the score was blended. A local screen checks the current résumé before launching Qwen. When a single ordinary duty lacks proof, the rest of the evidence can still earn a full review. That duty stays in the denominator.
 
-Existing rules for age, work, feedback, shown jobs, availability, credentials, tenure and ownership still apply. A completed version 5 review saves prior scores in `assessment.previous` and ends automatic rechecks for that job. If no new review qualifies, the previous score stays in place. The agent stops when verified jobs fill the open slots.
+Criteria version 6 also revisits older ownership gaps tied to learning benefits, explicitly excluded duties or work assigned to another team. Other version 5 scores stay cached. Every completed recheck saves prior scores in `assessment.previous`. Existing rules for age, work, feedback, shown jobs, availability, credentials and tenure still apply. The agent stops when verified jobs fill the open slots.
 
 To run only the affected rechecks now, use the following command from the WSL checkout.
 
@@ -124,7 +124,7 @@ To run only the affected rechecks now, use the following command from the WSL ch
 uv run --locked jobagent triage --recheck-misses
 ```
 
-This uses the installed WSL model launcher on demand, prints score changes, saves completed assessments and checks the public links of finalists. It previews available matches without booking a daily slot, posting to Discord, invoking a subscription reviewer or requesting job discovery pages. The next scheduled run can select the saved scores. Use `--limit N` to restrict the number reviewed. For an earlier run’s original counts, run the date-specific audit below first.
+This uses the installed WSL model launcher on demand, prints score changes, saves completed assessments and checks the public links of finalists. It previews the main matches or a separate set of verified stretches if the main list is empty. It leaves daily slots open and makes no Discord, subscription reviewer or job discovery calls. The next scheduled run can select the saved scores. Use `--limit N` to restrict the number reviewed. For an earlier run’s original counts, run the date-specific audit below first.
 
 ### Verify saved matches without running the model
 
@@ -179,6 +179,8 @@ The summary shows both scores, total inference time, per-call token counts when 
 When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
 
 ### Diagnose an empty shortlist
+
+To see the current unshown jobs one point below fit across recent runs, use `uv run --offline --no-sync jobagent audit-misses --recent`. This prints public posting links and recorded gaps without checking availability. To preview the active subset when there are no regular picks, use `uv run --offline --no-sync jobagent verify-matches --near-misses`. Neither command marks jobs shown.
 
 Use the date from Discord. This command reads existing SQLite records, needs no résumé or API keys and makes no calls to the model or the job sources.
 
@@ -250,6 +252,18 @@ uv run --locked --env-file .env jobagent post
 ```
 
 `post` sends today's saved picks and listens for feedback until stopped. Applied and Later save immediately. Skip opens a reason picker with a note prompt for Other.
+
+### Stretches on empty days
+
+With the 8/10 fit floor, a day with zero main picks can have up to three **Stretch** cards. Each has exactly 7/10 fit and a recorded gap. The work minimum still applies in each market. Stretches must pass the same location, age, salary, experience, prior-action and availability checks. Newest openings come first. The agent skips closed and unverified links and continues down the list. A valid active check can be reused for two hours. Link verification only confirms evidence that the posting is open. Review the qualification gap before applying.
+
+Stretch checks happen at delivery. They never stop discovery, fill a main slot, use a ranking call or change a score. The bot records each sent card in SQLite so it stays out of future runs. Feedback buttons work on both kinds of cards. Set `selection.show_stretches_when_empty` to `false` to disable automatic stretch cards.
+
+If the scheduled service already delivered today's digest, restarting leaves that delivery complete. To update the same digest once and exit while the service continues listening for feedback, run the following command after any rechecks.
+
+```sh
+uv run --locked --env-file .env jobagent post --once
+```
 
 ## Discovery and coverage
 

@@ -402,3 +402,55 @@ def test_summary_provides_coverage_without_sending_resume_or_listing_text():
     counts = item["comparison"]["off"]["evidence_counts"]
     assert counts["scope_confirmed"] == counts["most_uses_of_one_primary_fact"] == 2
     assert item["comparison"]["on"]["failed_stage"] == "server_start"
+
+
+def test_reviews_and_metrics_belong_to_the_right_actor():
+    from jobagent.pipeline.qualifications import missing_ownership
+    learning = "Continuously growing your skills through code review, pairing, and best-practice guidance"
+    division = "An analytics/BI/dashboard job. Our analysts own reporting and metrics. You build models."
+    plan = Requirements.extract(f"Responsibilities\n{learning}\n{division}\nQualifications\nExperience with SQL.")
+    assert plan.duties == "You build models."
+    assert "You build models." in [*plan.choices.values(), *plan.remaining]
+    assert plan.required == ["Experience with SQL."]
+    assert not missing_ownership([learning, division], [])
+    duties = ["Guide code reviews and maintain data pipelines.",
+              "Our analysts own reporting and metrics, while you own model quality metrics."]
+    gaps = missing_ownership(duties, [])
+    assert set(gaps) == {"code reviews", "maintained pipelines", "metrics ownership"}
+    assert gaps["metrics ownership"] == "you own model quality metrics."
+    assert "code reviews" in missing_ownership(["Conduct code reviews to help others grow their skills."], [])
+    assert "code reviews" in missing_ownership(["Grow your skills through mentoring and lead code reviews."], [])
+    assert "metrics ownership" in missing_ownership(["Partner with our analysts to own revenue metrics."], [])
+    assert not missing_ownership(["You will not own the metrics."], [])
+
+
+def test_v5_recheck_only_for_unseen_misattributed_scope(database, postings, sample_data, monkeypatch):
+    learning = "Grow your engineering skills through pairing and code reviews."
+    other = "Our analysts own metrics. You build models."
+    lines = [learning, other, "You will own the metrics.", "Guide code reviews.", learning, other, other]
+    base = Job(**postings[0])
+    save_jobs(database, [
+        replace(base, title=f"Product Analyst {i}", raw_text=base.raw_text + "\n" + line,
+                url=f"https://example.test/old-{i}", dedupe_key=f"old-{i}") for i, line in enumerate(lines)
+    ])
+    for i, line in enumerate(lines, 1):
+        data = {"criteria_version": 5 if i != 7 else CRITERIA_VERSION,
+                "checks": [{"requirement": line, "gap": "ownership", "type": "duty"}],
+                "components": {"limits": ["ownership"], "decision": "limited"}}
+        assert save_job_score(database, i, "fixture-local", {
+            "fit": 7, "track": "da", "work_alignment": 8, "years_required": None, "work_mode": "remote",
+            "reason": "Old assessment", "evidence": [], "flags": [], "assessment": data,
+        })
+    with connect_db(database) as conn:
+        conn.execute("INSERT INTO feedback(job_id, action) VALUES(5, 'skip')")
+        conn.execute("INSERT INTO stretch_picks VALUES(6, '2026-01-03', 1, '123')")
+    assert [(j.id, j.review_gaps) for j in read_stored_jobs(database) if j.recheck] == [(1, ()), (2, ())]
+    _mock_local_model(monkeypatch)
+    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
+    result = triage_database(*args, rechecks_only=True)
+    assert result.queued == result.scored == 2
+    assert triage_database(*args, rechecks_only=True).queued == 0
+    with connect_db(database) as conn:
+        changes = conn.execute("""SELECT job_id, json_extract(assessment,'$.previous.fit'), fit
+            FROM job_scores WHERE json_extract(assessment,'$.previous.fit') IS NOT NULL ORDER BY job_id""").fetchall()
+        assert changes == [(1, 7, 8), (2, 7, 8)]

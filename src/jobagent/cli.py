@@ -98,7 +98,9 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("--compare-reasoning", action="store_true",
                         help="Compare local reasoning off/on sequentially without checking links or saving")
     misses = commands.add_parser("audit-misses", help="Inspect work-aligned jobs just below the fit cutoff offline")
-    misses.add_argument("--date", type=date.fromisoformat, required=True)
+    window = misses.add_mutually_exclusive_group(required=True)
+    window.add_argument("--date", type=date.fromisoformat)
+    window.add_argument("--recent", action="store_true", help="Show current unshown jobs one point below fit, offline")
     misses.add_argument("--config", type=Path, default=Path("config.yaml"))
     misses.add_argument("--profile", type=Path)
     misses.add_argument("--per-fit", type=_positive_int, default=8, help="Sample size per fit score (default 8)")
@@ -108,11 +110,13 @@ def main(argv: list[str] | None = None) -> int:
     verify = commands.add_parser("verify-matches", help="Check availability for qualifying saved scores and preview open slots")
     verify.add_argument("--config", type=Path, default=Path("config.yaml"))
     verify.add_argument("--rechecked-on", type=date.fromisoformat, help="Local date for recheck statistics only (default today)")
+    verify.add_argument("--near-misses", action="store_true", help="If empty, check a separate list one point below fit")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
     select_parser.add_argument("--json", action="store_true", help="Print the daily slots as JSON")
     post_parser = commands.add_parser("post", help="Send saved picks to Discord and listen for feedback")
+    post_parser.add_argument("--once", action="store_true", help="Update today's cards and exit without a second feedback listener")
     post_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     for name, help_text in (("run", "Catch up work due now and exit"), ("serve", "Schedule runs and listen for Discord feedback")):
         scheduled = commands.add_parser(name, help=help_text)
@@ -194,7 +198,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "show-job":
             return _show_jobs(db_path, args.ids)
         if args.command == "audit-misses":
-            from jobagent.pipeline.misses import audit_misses, miss_summary, recheck_summary
+            from jobagent.pipeline.misses import audit_misses, miss_summary, recent_misses, recheck_summary
+            if args.recent:
+                if args.blind or args.summary:
+                    parser.error("--blind and --summary require --date")
+                print(recent_misses(db_path, args.config))
+                return 0
             if args.summary:
                 print(miss_summary(db_path, args.config, args.date))
                 stages = read_stages(db_path, args.date)
@@ -221,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "verify-matches":
-            _preview_matches(db_path, args.config, args.rechecked_on)
+            _preview_matches(db_path, args.config, args.rechecked_on, near_misses=args.near_misses)
             return 0
 
         if args.command == "coverage":
@@ -254,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                     print("Local skips · " + " · ".join(f"{k} {v}" for k, v in sorted(summary.skip_reasons.items())))
             print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
             if args.recheck_misses:
-                _preview_matches(db_path, args.config, changed=changed)
+                _preview_matches(db_path, args.config, changed=changed, near_misses=True)
             return int(bool(summary.failed))
 
         if args.command == "select":
@@ -264,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "post":
-            run_discord(db_path, args.config)
+            run_discord(db_path, args.config, once=args.once)
             return 0
 
         counts = database_counts(db_path)
@@ -290,12 +299,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _show_change(job_id, previous, score):
-    from jobagent.pipeline.misses import _fit_limits
+    from jobagent.pipeline.gaps import fit_limits
 
     parts = score["assessment"].get("components", {})
     skill = parts.get("classical")
     semantic = parts.get("semantic")
-    limits = sorted(_fit_limits(score["assessment"]))
+    limits = sorted(fit_limits(score["assessment"]))
     print(f"#{job_id} · fit {previous} → {score['fit']} · work {score['work_alignment']} · "
           f"skill coverage {skill if skill is not None else 'unavailable'} · "
           f"verified evidence {semantic if semantic is not None else 'not calculated'}"
@@ -303,9 +312,10 @@ def _show_change(job_id, previous, score):
           + (" · " + ", ".join(limits) if limits else ""), flush=True)
 
 
-def _preview_matches(db_path, config, day=None, *, changed=None):
+def _preview_matches(db_path, config, day=None, *, changed=None, near_misses=False):
+    from jobagent.pipeline.gaps import gap_description
     from jobagent.pipeline.misses import link_summary, recheck_summary
-    from jobagent.pipeline.selection import preview_verified, selection_rules, verify_finalists
+    from jobagent.pipeline.selection import preview_verified, selection_rules, verified_near_misses, verify_finalists
 
     # Long model runs can outlast a status check made at the start of triage.
     verify_finalists(db_path, load_filter_policy(config), selection_rules(config), datetime.now(UTC))
@@ -317,11 +327,20 @@ def _preview_matches(db_path, config, day=None, *, changed=None):
         print(f"#{row['id']} · excluded · {link_summary(row['availability_status'], row['link_reason'])}")
     label = "job" if len(rows) == 1 else "jobs"
     print(f"{len(rows)} verified {label} available for open slots. Preview only. No reservations or Discord messages.")
+    stretches = near_misses and not rows
+    if stretches:
+        skipped = []
+        rows = verified_near_misses(db_path, config, blocked_links=skipped)
+        for job_id, status in skipped:
+            print(f"#{job_id} · excluded · link {status}")
+        print(f"Separate review · {len(rows)} verified leads below the fit cutoff")
     for row in rows:
         text = (f"#{row['id']} · {row['company']} · {row['title']} · {row['location'] or 'Location unspecified'} · "
                 f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
         if changed is not None:
             text += " · rescored this command" if row["id"] in changed else " · previously scored"
+        if stretches:
+            text += " · " + gap_description(row)
         credit = "Source: Himalayas · " if row["source"] == "himalayas" else ""
         if credit:
             stamp = row["posted_at"] or "unknown"

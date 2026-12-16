@@ -248,3 +248,55 @@ def test_mixed_day_and_current_command_are_separate_even_across_midnight(databas
     assert "This command · 2 saved rechecks · criteria versions {4: 2}" in current
     assert "6 → 5 (1) · 6 → 6 (1)" in current and "Second reviews 0 · blended 0" in current
     assert recheck_summary(database, config, DAY, only_ids=[]) == "This command · 0 saved rechecks"
+
+
+def test_daily_decisions_separate_unscored_evidence_from_blends_for_work_passes(database, sample_data, add, capsys):
+    for i, rule in enumerate(("limited", "blended", "semantic", "private string", "limited", "blended"), 1):
+        add(i, fit=7, work=5 if i == 5 else 7, track="other" if i == 6 else "da")
+        with connect_db(database) as db:
+            db.execute("UPDATE job_scores SET assessment=? WHERE job_id=?", (json.dumps({
+                "criteria_version": 5, "components": {"decision": rule, "fact_search": i in {2, 5, 6}},
+            }), i))
+    assert main(["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(), "--summary",
+                 "--config", str(sample_data.parent / "config.yaml")]) == 0
+    text = capsys.readouterr().out
+    assert "4 work passes with hybrid scoring" in text
+    assert "blended 1 · evidence only 1 · limited 1" in text
+    assert "other 1 · targeted fact searches 1" in text and "private string" not in text
+
+
+def test_recent_review_uses_current_shortfall_not_one_day_and_makes_no_calls(database, sample_data, add, monkeypatch, capsys):
+    from datetime import UTC, datetime, timedelta
+    from jobagent.pipeline.misses import recent_misses
+    from jobagent.pipeline.selection import select_daily
+
+    now = datetime.now(UTC)
+    config = sample_data.parent / "config.yaml"
+    for i in range(1, 12):
+        add(i, fit=6 if i == 7 else 7, work=7,
+            location="Dallas, TX" if i == 3 else "Seattle, WA",
+            at=(now - timedelta(days=i if i != 4 else 18)).isoformat())
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET title='Data Analyst ' || id")
+        db.execute("UPDATE jobs SET posted_at=? WHERE id=2", ((now - timedelta(days=3)).isoformat(),))
+        db.execute("UPDATE jobs SET posted_at=? WHERE id=6", ((now - timedelta(days=60)).isoformat(),))
+        db.execute("INSERT INTO feedback(job_id,action) VALUES(5,'applied'),(9,'skip')")
+        db.execute("UPDATE jobs SET expires_at=? WHERE id=8", (int(now.timestamp())-1,))
+        db.execute("INSERT INTO job_availability SELECT id,url,'unverified','private',url,?,? FROM jobs WHERE id=10",
+                   (now.timestamp(), now.timestamp()+600))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=11", (json.dumps({
+            "checks": [{"requirement": "untrusted text", "gap": "tool", "type": "required"}],
+            "components": {"limits": ["required tool", "private text"]}}),))
+    monkeypatch.setattr("jobagent.pipeline.availability.probe", lambda *a: pytest.fail("network access"))
+    monkeypatch.setattr("jobagent.pipeline.misses.load_profile", lambda *a: pytest.fail("profile access"))
+    total = select_daily(database, config, set(), now=now).shortfall.one_below_fit
+    before = database.read_bytes()
+    report = recent_misses(database, config, now=now)
+    assert f"{total} at fit 7/10" in report and total == 3
+    assert set(re.findall(r"#(\d+) ·", report)) == {"1", "2", "11"}
+    assert report.index("#1 ·") < report.index("#2 ·")
+    assert DUTY in report and "required tool" in report
+    assert "untrusted text" not in report and "private" not in report
+    assert main(["--data-dir", str(database.parent), "audit-misses", "--recent", "--config", str(config)]) == 0
+    assert report in capsys.readouterr().out
+    assert database.read_bytes() == before

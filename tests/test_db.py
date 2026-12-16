@@ -216,3 +216,18 @@ def test_score_requires_a_fit_in_range_and_an_array_of_evidence(database, postin
                 """,
                 (job_id, fit, evidence),
             )
+
+
+def test_schema_14_upgrades_preserving_regular_receipts(database, postings):
+    with connect_db(database) as db:
+        job_id = _insert_job(db, postings[0])
+        db.execute("INSERT INTO picks VALUES(?, '2026-12-09', 'ds', 1, '9876', ?)", (job_id, SCORE_REVISION))
+        db.execute("DROP TABLE stretch_picks")
+        db.execute("PRAGMA user_version = 14")
+    initialize_db(database)
+    initialize_db(database)
+    with connect_db(database) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+        assert db.execute("SELECT job_id,discord_message_id FROM picks").fetchall() == [(job_id, "9876")]
+        assert db.execute("SELECT * FROM stretch_picks").fetchall() == []
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

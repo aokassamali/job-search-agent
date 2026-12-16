@@ -75,6 +75,37 @@ def administrative_criterion(line: str) -> bool:
     return bool(_PROCESS.search(_clean(line)))
 
 
+_LEARNING = re.compile(
+    r"^(?:(?:you(?:'ll|’ll| will)?|continuously|continually|keep) )*"
+    r"(?:(?:grow|develop|build|sharpen|expand)(?:ing)?|improv(?:e|ing)) (?:your )?(?:technical |engineering )?skills?"
+    r" (?:through|via|by|with) .{0,80}\b(?:code reviews?|pairing|mentoring|guidance)\b", re.I,
+)
+_OTHER_OWNER = re.compile(
+    r"^(?:our|the) (?:[\w-]+ ){0,3}(?:analysts|engineers|scientists|partners|team|department)"
+    r" (?:will )?(?:owns?|handles?|maintains?|is responsible for|are responsible for)\b", re.I,
+)
+_NOT_YOURS = re.compile(r"^you (?:will not|won['’]t|do not|don['’]t) (?:own|maintain|conduct)\b", re.I)
+_NEW_ACTOR = re.compile(
+    r"(?<=[.!?;])\s+|(?:,\s*|\s+)(?:(?:while|but|and|whereas)\s+)?(?=you(?:\b|['’]ll)|your role\b)"
+    r"|,?\s+(?:and|but)\s+(?=(?:lead|own|guide|conduct|maintain|run|review|define)\b)", re.I,
+)
+
+
+def candidate_parts(line: str) -> list[str]:
+    """Keep verbatim candidate duties apart from learning benefits and other people's tasks."""
+    if not re.search(r"\b(?:skills?|our|the|you)\b", line, re.I):
+        return [line]
+    parts = _NEW_ACTOR.split(line)
+    # "Our analysts own metrics" alone could describe the analyst being hired.
+    contrast = any(re.match(r"^(?:you|your role)\b", _clean(s), re.I) for s in parts)
+    excluded = [bool(_LEARNING.match(s) or _NOT_YOURS.match(s) or (contrast and _OTHER_OWNER.match(s)))
+                for s in map(_clean, parts)]
+    if not any(excluded):
+        return [line]
+    return [s for s, skip in zip(parts, excluded) if not skip and s.strip()
+            and not re.fullmatch(r"(?:an?|this is not an?) .{1,55} (?:job|role)\.?", s, re.I)]
+
+
 def _criterion_parts(line):
     # Split mixed paragraphs only where needed. Keep a degree and its alternative
     # together and keep the retained wording verbatim for evidence verification.
@@ -270,13 +301,14 @@ def qualification_inputs(role: str) -> tuple[list[str], str]:
             mode = "duties"
         elif mode != "skip":
             # Preserve the mandatory side of lines like "BS required, MS preferred".
-            parts = (part for segment in _criterion_parts(line)
+            parts = (part for duty in candidate_parts(line) for segment in _criterion_parts(duty)
                      for part in re.split(r"[,;]\s+(?=[^,;]*\b(?:preferred|required|optional)\b)", segment, flags=re.I))
             for part in parts:
                 value = _criterion(part)
                 if not value or _OPTIONAL_CRITERION.search(value):
                     continue
-                explicit = re.search(r"\b(?:must (?:have|hold|possess)|required|requires?|mandatory)\b", value, re.I)
+                explicit = re.search(r"\b(?:must (?:have|hold|possess)|required|requires?|mandatory|"
+                                     r"graduation date (?:of|in)|must graduate in|you need (?:real )?experience)\b", value, re.I)
                 if not explicit and mode == "duties" and not _ACTION.match(value):
                     explicit = (re.search(r"\b(?:years?|yrs?)\b", value, re.I) and experience_requirement(value)) or (
                         _DEGREE.match(value) and re.search(r"\b(?:degree|ph\.?d|master['’]?s)\b", value, re.I))

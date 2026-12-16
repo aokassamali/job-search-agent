@@ -10,7 +10,9 @@ import sqlite3
 
 import discord
 
-from jobagent.db import link_pick_message, save_discord_feedback, superseded_pick_deliveries
+from jobagent.db import (
+    link_pick_message, link_stretch_message, save_discord_feedback, stretch_receipts, superseded_pick_deliveries,
+)
 from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
 from jobagent.scheduler import deferred_scores, discovery_summary, read_stages, scoring_summary
 
@@ -56,12 +58,22 @@ def _discord_id(environ: Mapping[str, str], key: str) -> int:
     return int(value)
 
 
-def run_discord(db_path: Path, config_path: Path) -> None:
+def run_discord(db_path: Path, config_path: Path, *, once: bool = False) -> None:
     settings = load_discord_settings(os.environ)
     selection, delivered = delivery_picks(db_path, config_path)
-    bot = JobAgentBot(db_path, settings, selection, delivered)
+
+    async def send_once():
+        # The running service already handles persistent button interactions.
+        async with JobAgentBot(db_path, settings) as bot:
+            await bot.login(settings.token)
+            return await bot.send_selection(selection, delivered)
+
     try:
-        bot.run(settings.token)
+        if once:
+            sent = asyncio.run(send_once())
+            print(f"Discord sent {sent} new job cards for {selection.date}.")
+        else:
+            JobAgentBot(db_path, settings, selection, delivered).run(settings.token)
     except discord.LoginFailure as error:
         raise ValueError("Discord rejected the bot token. Check DISCORD_BOT_TOKEN in .env.") from error
     except discord.Forbidden as error:
@@ -94,7 +106,7 @@ class JobAgentBot(discord.Client):
         self.add_view(PickActions(self.db_path, self.settings))
         if self.selection is not None:
             sent = await self.send_selection(self.selection, self.delivered)
-            print(f"Discord sent {sent} new picks for {self.selection.date}. Keep this command running for feedback.", flush=True)
+            print(f"Discord sent {sent} new job cards for {self.selection.date}. Keep this command running for feedback.", flush=True)
 
     async def text_channel(self, channel_id: int) -> discord.TextChannel:
         channel = await self.fetch_channel(channel_id)
@@ -178,6 +190,13 @@ async def deliver_daily(
         f"Job Agent · {selection.date} · Job {pick.job_id}": pick
         for pick in selection.picks
     }
+    shown = await asyncio.to_thread(stretch_receipts, db_path, selection.date)
+    stretches = {
+        f"Job Agent · {selection.date} · Stretch {p.job_id}": p
+        for p in selection.stretches
+        if not current and not delivered and p.fit == 7 and p.job_id not in shown and len(shown) < p.rank <= 3
+    }
+    current.update(stretches)
     superseded = {
         f"Job Agent · {selection.date} · Job {job_id}": (job_id, url, message_id)
         for job_id, url, message_id in await asyncio.to_thread(superseded_pick_deliveries, db_path, selection.date)
@@ -195,7 +214,7 @@ async def deliver_daily(
     for marker, pick in current.items():
         linked = delivered.get(pick.job_id)
         message = await _pick_message(channel, recent.get(marker), linked, marker, pick.url, bot_id)
-        embed = _pick_embed(pick, marker)
+        embed = _pick_embed(pick, marker, stretch=marker in stretches)
         if message is None:
             if linked is not None:
                 continue
@@ -208,7 +227,10 @@ async def deliver_daily(
             sent += 1
         elif message.embeds[0].description != embed.description or message.embeds[0].title != embed.title:
             await message.edit(embed=embed, allowed_mentions=_NO_MENTIONS)
-        if linked is None:
+        if marker in stretches:
+            await asyncio.to_thread(link_stretch_message, db_path, selection.date, pick.rank, pick.job_id, str(message.id))
+            shown[pick.job_id] = str(message.id)
+        elif linked is None:
             await asyncio.to_thread(link_pick_message, db_path, pick.job_id, str(message.id))
 
     for marker, (job_id, url, linked) in superseded.items():
@@ -228,6 +250,9 @@ async def deliver_daily(
     else:
         stages = await asyncio.to_thread(read_stages, db_path, date.fromisoformat(selection.date))
         summary_text = _empty_summary(stages, selection.shortfall)
+        if shown:
+            label = "stretch" if len(shown) == 1 else "stretches"
+            summary_text = f"**{len(shown)} verified {label} shown separately · 7/10 fit**\n" + summary_text
     summary = discord.Embed(
         title=f"Daily shortlist · {selection.date}",
         description=summary_text,
@@ -261,11 +286,15 @@ def _nonce(channel_id: int, marker: str) -> str:
     return blake2s(f"{channel_id} {marker}".encode(), digest_size=12).hexdigest()
 
 
-def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
+def _pick_embed(pick: Pick, marker: str, *, stretch: bool = False) -> discord.Embed:
     mode = f" · {pick.work_mode.title()}" if pick.work_mode else ""
     work, separator, fit = pick.reason.partition(" Fit: ")
     reasons = [_display(work, 160), "Fit: " + _display(fit, 240)] if separator else [_display(pick.reason, 300)]
     quotes = [f"“{_display(quote, 250)}”" for quote in pick.evidence[:2]]
+    if stretch:
+        reasons = ["**Gap** · " + _display(pick.reason, 300)]
+        quotes = []
+    prefix = "Stretch " if stretch else ""
     scores = (
         f"Work alignment {pick.work_alignment}/10 · Resume fit {pick.fit}/10"
         if pick.work_alignment is not None else f"Saved fit {pick.fit}/10"
@@ -274,7 +303,7 @@ def _pick_embed(pick: Pick, marker: str) -> discord.Embed:
         title=f"{_display(pick.company, 80)} · {_display(pick.title, 170)}",
         url=pick.url,
         description="\n".join([
-            f"**#{pick.rank} · {_TRACK_NAMES[pick.track]}**",
+            f"**{prefix}#{pick.rank} · {_TRACK_NAMES[pick.track]}**",
             scores,
             *([pick.market_label] if pick.market_label else []),
             *([_display(pick.pay_label, 220)] if pick.pay_label else []),

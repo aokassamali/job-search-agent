@@ -4,13 +4,16 @@ import json
 from pathlib import Path
 import sqlite3
 
-from jobagent.db import PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, serialized_stage
+from jobagent.db import (
+    PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, serialized_stage,
+)
 from jobagent.pipeline import availability
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.filters import (
     Effort, FilterPolicy, application_effort, evaluate_job, load_filter_policy,
     posting_timestamp,
 )
+from jobagent.pipeline.gaps import gap_description
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.pay import assess_salary
@@ -122,6 +125,7 @@ class DailySelection:
     picks: tuple[Pick, ...]
     shortfall: ScoreShortfall | None = None
     ranking: str | None = None
+    stretches: tuple[Pick, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,6 +134,7 @@ class SelectionRules:
     alignment: int
     keep_days: int
     max_picks: int
+    show_stretches_when_empty: bool = True
 
 
 def selection_rules(config_path: Path) -> SelectionRules:
@@ -144,12 +149,16 @@ def selection_rules(config_path: Path) -> SelectionRules:
     min_alignment = multiplier * _integer_setting(settings, "minimum_work_alignment", 6 // multiplier, 1, scale)
     keep_days = _integer_setting(settings, "unshown_retention_days", 14, 1, 3650)
     max_picks = _integer_setting(settings, "max_daily_picks", 3, 1, 3)
-    return SelectionRules(min_fit, min_alignment, keep_days, max_picks)
+    stretches = settings.get("show_stretches_when_empty", True)
+    if type(stretches) is not bool:
+        raise ValueError("selection.show_stretches_when_empty must be true or false.")
+    return SelectionRules(min_fit, min_alignment, keep_days, max_picks, stretches)
 
 
 def selection_pool(
     connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime, *, pick_date: str | None = None,
     blocked_links: list[sqlite3.Row] | None = None,
+    near_misses: list[sqlite3.Row] | None = None,
 ) -> tuple[list[int], list[sqlite3.Row], ScoreShortfall | None, set[int]]:
     """Find open ranks, eligible scores, shortfalls and undelivered reservations to release."""
     connection.row_factory = sqlite3.Row
@@ -184,6 +193,7 @@ def selection_pool(
               AND (jobs.expires_at IS NULL OR jobs.expires_at > :now)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
               AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
+              AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = jobs.id)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=jobs.id AND discord_message_id IS NOT NULL)
             """,
             {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp(), "historical_end": historical_end},
@@ -208,6 +218,8 @@ def selection_pool(
             elif low_fit:
                 below_fit += 1
                 one_below_fit += row["fit"] == rules.fit - 1
+                if near_misses is not None and row["fit"] == rules.fit - 1:
+                    near_misses.append(row)
             else:
                 qualified.append(row)
         if len(qualified) < len(available):
@@ -361,6 +373,48 @@ def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
         return sorted(active, key=lambda r: _rank_key(r, set()))[:len(ranks)]
 
 
+def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
+    """Preview the same verified stretches without recording delivery or reserving slots."""
+    policy, rules = load_filter_policy(config_path), selection_rules(config_path)
+    rows, _, _ = _verified_stretches(db_path, policy, rules, now or datetime.now(UTC), blocked_links)
+    return rows
+
+
+@serialized_stage
+def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
+    """Only consider explainable 7s after regular selection, never during discovery or triage."""
+    if rules.fit != 8:
+        return [], 0, None
+    day = policy.pick_date(current)
+    checked = set()
+    with connect_db(db_path) as conn:
+        check_schema(conn)
+        while True:
+            # Re-read after each probe. The URL, a score, feedback or a main
+            # pick can change while waiting for the application destination.
+            near, active = [], []
+            ranks, qualified, shortfall, _ = selection_pool(conn, policy, rules, current, near_misses=near)
+            shown, = conn.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=?", (day,)).fetchone()
+            if qualified or len(ranks) != rules.max_picks or shown >= rules.max_picks:
+                return [], shown, shortfall
+            for row in sorted(near, key=lambda row: _rank_key(row, set())):
+                if not gap_description(row):
+                    continue
+                key = row["id"], row["url"]
+                if row["availability_status"] == "active" and row["retry_after"] > current.timestamp():
+                    active.append(row)
+                    if len(active) + shown == rules.max_picks:
+                        return active, shown, shortfall
+                elif key not in checked:
+                    checked.add(key)
+                    status = availability.cached_check(conn, row, current)
+                    if blocked_links is not None and status != "active":
+                        blocked_links.append((row["id"], status))
+                    break
+            else:
+                return active, shown, shortfall
+
+
 def read_daily_picks(
     db_path: Path,
     config_path: Path,
@@ -386,7 +440,25 @@ def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_compa
     live_at = live_at or datetime.now(UTC)
     selected = select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
     saved, receipts = read_daily_picks(db_path, config_path, now=now or live_at, live_at=live_at)
-    return replace(saved, shortfall=selected.shortfall), receipts
+    saved = replace(saved, shortfall=selected.shortfall)
+    if saved.picks or receipts:
+        return saved, receipts
+    policy, rules = load_filter_policy(config_path), selection_rules(config_path)
+    if not rules.show_stretches_when_empty or saved.date != policy.pick_date(live_at):
+        return saved, receipts
+    rows, shown, shortfall = _verified_stretches(db_path, policy, rules, live_at)
+    if not rows:
+        return replace(saved, shortfall=shortfall or saved.shortfall), receipts
+    stretches = tuple(
+        _as_pick({**row, "rank": rank, "review_flag": False, "reason": gap_description(row), "evidence": "[]"},
+                 policy, rules)
+        for rank, row in enumerate(rows, shown + 1)
+    )
+    # Report only the jobs still unshown once the cards reach Discord.
+    if shortfall:
+        shortfall = replace(shortfall, below_fit_only=shortfall.below_fit_only - len(stretches),
+                            one_below_fit=shortfall.one_below_fit - len(stretches))
+    return replace(saved, stretches=stretches, shortfall=shortfall), receipts
 
 
 def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:

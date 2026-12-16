@@ -4,11 +4,11 @@ from calendar import month_abbr
 from datetime import UTC, datetime
 import re
 
-from jobagent.pipeline.descriptions import administrative_criterion, degree_levels, degree_requirement
+from jobagent.pipeline.descriptions import administrative_criterion, candidate_parts, degree_levels, degree_requirement
 
 
 HYBRID_VERSION = 3
-CRITERIA_VERSION = 5
+CRITERIA_VERSION = 6
 
 
 _UNFINISHED = re.compile(
@@ -35,6 +35,26 @@ _LICENSES = {
 _INDIRECT = re.compile(
     r"\b(?:mentored|supervised|recruited|work(?:ing|ed)? with|collaborat\w* with|advised)\b", re.I
 )
+_MONTH_YEAR = re.compile(
+    r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(20\d{2})\b", re.I,
+)
+
+
+def _cohort_gap(line, facts):
+    # Exact cohorts only. Graduation by a deadline, intervals and preferences
+    # allow other dates and stay with the normal evidence assessment.
+    match = re.search(r"\b(?:graduation date (?:of|in)|must graduate in) (?:either )?(.+)", line, re.I)
+    if not match:
+        return False
+    dates = re.split(r"\s+or\s+", match[1].strip(" ."), flags=re.I)
+    if not all(_MONTH_YEAR.fullmatch(d) for d in dates):
+        return False
+    allowed = set(_MONTH_YEAR.findall(match[1].lower()))
+    return not any(
+        allowed.intersection(_MONTH_YEAR.findall(f.lower()))
+        and (degree_levels(f) or re.search(r"\b(?:degree|graduat\w*|education|university|college)\b", f, re.I))
+        and not _INDIRECT.search(f) for f in facts
+    )
 
 
 def documented_degree(facts) -> int:
@@ -53,6 +73,8 @@ def credential_gap(required, facts, degree):
     for line in required:
         if _ALTERNATIVE.search(line):
             continue
+        if _cohort_gap(line, facts):
+            return "Required graduation date is undocumented.", line
         minimum = degree_requirement(line)
         # An explicit doctoral route can narrow the generic term "advanced degree".
         if re.search(r"\b(?:ph\.?d\.?|doctorate)\s+or\s+(?:ABD|all[- ]but[- ]dissertation)\b", line, re.I) and not (
@@ -185,10 +207,22 @@ def gap_category(gap, line):
     return gap
 
 
+def misattributed_ownership(assessment):
+    """Only retry an old ownership finding if its actual supporting text changed."""
+    return assessment.get("criteria_version", 1) < 6 and any(
+        c.get("gap") == "ownership" and candidate_parts(line) != [line]
+        for c in assessment.get("checks", []) if (line := c.get("requirement"))
+    )
+
+
 def needs_criteria_review(assessment, fit=None):
     """Limit upgrades to affected earlier assessments and plausible near misses."""
     version = assessment.get("criteria_version", 1)
     if version >= CRITERIA_VERSION:
+        return False
+    if misattributed_ownership(assessment):
+        return True
+    if version >= 5:
         return False
     checks = assessment.get("checks", [])
     if version < 2:
@@ -211,22 +245,36 @@ def needs_criteria_review(assessment, fit=None):
             and not {"credential", "tenure", "ownership"}.intersection(flags))
 
 
+def _model_lifecycle(line):
+    """Require explicit model delivery and responsibility after launch in the same account."""
+    return (re.search(r"\bmodels?\b", line, re.I)
+            and re.search(r"\b(?:production|live traffic|deployed|in prod)\b", line, re.I)
+            and re.search(r"\b(?:deploy\w*|ship\w*|launch\w*)\b", line, re.I)
+            and re.search(r"\b(?:maintain\w*|monitor\w*|operat(?:e|ed|ing)|retrain\w*|"
+                          r"own\w*.{0,35}(?:after launch|post.launch|in production))\b", line, re.I))
+
+
 def missing_ownership(lines, citations):
     """Check distinct operating duties independently of a combined SQL/Python match."""
-    return {
+    duties = [line for raw in lines for line in candidate_parts(raw)]
+    professional = [fact for fact, source in citations if not source.startswith(("Independent project", "Education"))]
+    gaps = {
         label: line
         for label, pattern in _OWNERSHIP.items()
-        if not any(
-            re.search(pattern, fact, re.I)
-            for fact, source in citations
-            if not source.startswith(("Independent project", "Education"))
-        )
-        for line in lines
+        if not any(re.search(pattern, fact, re.I) for fact in professional)
+        for line in duties
         if re.search(pattern, line, re.I)
         # Defining a metric still goes through evidence and scope review. It
         # doesn't automatically require prior end-to-end ownership of a system.
         if label != "metrics ownership" or not metric_definition_only(line)
     }
+    for line in duties:
+        if (re.search(r"\b(?:experience|track record|you(?:'ve|’ve| have))\b", line, re.I)
+                and _model_lifecycle(line) and not _ALTERNATIVE.search(line)
+                and not any(_model_lifecycle(f) and not _UNFINISHED.search(f) for f in professional)):
+            gaps["production model ownership"] = line
+            break
+    return gaps
 
 
 _METHODS = (

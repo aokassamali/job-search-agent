@@ -607,3 +607,40 @@ def test_scheduled_rechecks_see_v4_conflicts_and_one_ordinary_duty_but_keep_real
         assert rows == [(1, 8, CRITERIA_VERSION), (2, 7, CRITERIA_VERSION), (3, 5, 4), (4, 5, 4), (5, 5, 4)]
         assert db.execute("SELECT json_extract(assessment,'$.components.decision') FROM job_scores WHERE job_id=2").fetchone() == ("blended",)
         assert db.execute("SELECT count(*) FROM picks").fetchone() == (0,)
+
+
+def test_exact_graduation_cohort_cannot_be_met_with_an_unrelated_job_date(score):
+    from jobagent.pipeline.qualifications import credential_gap
+    cohort = "Working towards a degree with a graduation date of either December 2026 or May 2027."
+    noise = "Grow your skills through pairing and code reviews."
+    text = BODY + "\n" + noise + "\n" + cohort
+    result, _ = score(text=text, line=None, facts={**FACTS, "school": "BA in economics, May 2020",
+                                                  "job": "Product Analyst, December 2026"})
+    assert result["fit"] == 3
+    assert result["assessment"]["components"]["limits"] == ["credential"]
+    assert result["assessment"]["checks"][0]["requirement"] == cohort
+    assert "graduation date" in result["reason"]
+    for date in ("Dec 2026", "May 2027"):
+        assert not credential_gap([cohort], ["BS in Mathematics, expected " + date], 1)
+    assert not credential_gap(["Graduate by May 2027.", "Graduation date of May 2027 preferred."], [], 1)
+    assert cohort not in Requirements.extract(BODY + "\nPreferred qualifications\n" + cohort).required
+
+
+def test_actual_production_ownership_survives_removing_another_teams_work(score):
+    from jobagent.pipeline.qualifications import missing_ownership
+    division = "Our analysts own reporting and metrics. You build models."
+    scope = "You need experience shipping models to production and owning them after launch."
+    text = BODY + "\n" + division + "\n" + scope
+    result, _ = score(text=text, line=None)
+    assert result["fit"] <= 7
+    assert "ownership" in result["assessment"]["components"]["limits"]
+    assert "production model ownership" in result["reason"]
+    assert any(c.get("gap") == "ownership" and c["requirement"] == scope
+               for c in result["assessment"]["checks"])
+    assert all("Our analysts" not in c["requirement"] for c in result["assessment"]["checks"])
+    shipped = "Deployed and monitored ranking models in production."
+    assert not missing_ownership([scope], [(shipped, "Employment")])
+    assert missing_ownership([scope], [(shipped, "Independent project")])
+    assert missing_ownership([scope], [("Deployed a model to production.", "Employment"),
+                                       ("Monitored analytical dashboards.", "Employment")])
+    assert not missing_ownership([scope[:-1] + " preferred."], [])

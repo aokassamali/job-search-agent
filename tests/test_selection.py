@@ -538,3 +538,120 @@ def test_advisory_fit_challenge_shares_only_counts_and_preserves_daily_budget(
     assert requests == ["codex_cli"]
     with connect_db(database) as conn:
         assert conn.execute("SELECT verify_ids FROM shortlist_reviews").fetchall() == [(json.dumps([first]),)]
+
+
+def _record_review_gap(database):
+    with connect_db(database) as db:
+        db.execute("UPDATE job_scores SET assessment=? WHERE fit=7", (json.dumps({
+            "checks": [{"gap": "scope", "type": "duty", "requirement": "Analyze activation funnels and product metrics."}],
+        }),))
+
+
+def test_reviewing_near_misses_only_probes_work_passes_until_three_verified(database, sample_data, add_score, monkeypatch):
+    from jobagent.pipeline import availability
+    from jobagent.pipeline.selection import verified_near_misses
+    cfg = sample_data.parent / "config.yaml"
+    keys = [add_score(f"Data Analyst {i}", fit=7, alignment=7, posted=f"2026-12-0{9-i}") for i in range(6)]
+    add_score("Data Analyst low", fit=6, alignment=10)
+    add_score("Data Analyst secondary", fit=7, alignment=7, location="Dallas, TX")
+    add_score("Data Analyst elsewhere", fit=7, alignment=9, location="London, UK")
+    add_score("Data Analyst stale", fit=7, posted="2026-07-01")
+    acted = add_score("Data Analyst done", fit=7, alignment=9, posted="2026-12-09")
+    _record_review_gap(database)
+    with connect_db(database) as db:
+        db.execute("INSERT INTO feedback(job_id,action) VALUES(?, 'skip')", (acted,))
+        scores = db.execute("SELECT * FROM job_scores").fetchall()
+
+    calls = []
+
+    def probe(url, title, now):
+        calls.append(title)
+        status = ("unverified", "closed", "active", "active", "active")[len(calls) - 1]
+        return availability.Availability(status, "fixture", url)
+
+    monkeypatch.setattr(availability, "probe", probe)
+    assert select_daily(database, cfg, set(), now=NOW).picks == ()
+    assert not calls
+    blocked = []
+    for _ in range(2):
+        rows = verified_near_misses(database, cfg, now=NOW, blocked_links=blocked)
+        assert [row["id"] for row in rows] == keys[2:5]
+    assert calls == [f"Data Analyst {i}" for i in range(5)]
+    assert blocked == [(keys[0], "unverified"), (keys[1], "closed")]
+    with connect_db(database) as db:
+        assert db.execute("SELECT * FROM job_scores").fetchall() == scores
+        assert db.execute("SELECT * FROM picks").fetchall() == []
+        assert db.execute("SELECT * FROM shortlist_reviews").fetchall() == []
+        assert db.execute("SELECT job_id FROM feedback").fetchall() == [(acted,)]
+
+
+def test_existing_qualified_job_or_saved_pick_prevents_stretch_verification(database, sample_data, add_score, monkeypatch):
+    from jobagent.pipeline import availability
+    from jobagent.pipeline.selection import verified_near_misses
+    cfg = sample_data.parent / "config.yaml"
+    add_score("New Data Analyst", fit=7, posted="2026-12-09")
+    chosen = add_score("Data Analyst", fit=8)
+    calls = []
+    _record_review_gap(database)
+
+    def probe(url, title, now):
+        calls.append(title)
+        return availability.Availability("active", "fixture", url)
+    monkeypatch.setattr(availability, "probe", probe)
+    assert verified_near_misses(database, cfg, now=NOW) == []
+    assert [p.job_id for p in select_daily(database, cfg, set(), now=NOW).picks] == [chosen]
+    assert verified_near_misses(database, cfg, now=NOW) == []
+    assert calls == ["Data Analyst"]
+
+
+def test_stretch_review_rechecks_feedback_after_network(database, sample_data, add_score, monkeypatch):
+    from jobagent.pipeline import availability
+    from jobagent.pipeline.selection import verified_near_misses
+    cfg = sample_data.parent / "config.yaml"
+    job = add_score("Data Analyst", fit=7)
+    _record_review_gap(database)
+
+    def probe(url, title, now):
+        with connect_db(database) as db:
+            db.execute("INSERT INTO feedback(job_id,action) VALUES(?,'applied')", (job,))
+        return availability.Availability("active", "fixture", url)
+    monkeypatch.setattr(availability, "probe", probe)
+    assert verified_near_misses(database, cfg, now=NOW) == []
+
+
+def test_stretches_apply_salary_experience_and_current_market_before_probing(database, sample_data, add_score, monkeypatch):
+    from jobagent.pipeline import availability
+    from jobagent.pipeline.selection import delivery_picks
+    cfg = sample_data.parent / "config.yaml"
+    below = add_score("Low pay Data Analyst", fit=7)
+    senior = add_score("Experienced Data Analyst", fit=7)
+    expired = add_score("Expired Data Analyst", fit=7)
+    dallas = add_score("Dallas Data Analyst", fit=7, alignment=8, location="Dallas, TX")
+    remote = add_score("Remote Data Analyst", fit=7, alignment=6, location="Remote - USA")
+    _record_review_gap(database)
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=raw_text || ? WHERE id=?", ("\nAnnual base pay range: $60,000–$70,000 USD", below))
+        db.execute("UPDATE job_scores SET years_required=6 WHERE job_id=?", (senior,))
+        db.execute("UPDATE jobs SET expires_at=? WHERE id=?", (NOW.timestamp(), expired))
+    checked = []
+    def probe(url, title, now):
+        checked.append(title)
+        return availability.Availability("active", "fixture", url)
+    monkeypatch.setattr(availability, "probe", probe)
+    selection, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert [p.job_id for p in selection.stretches] == [dallas, remote]
+    assert checked == ["Dallas Data Analyst", "Remote Data Analyst"]
+
+
+def test_stretches_can_be_disabled_and_never_post_for_historical_backfill(database, sample_data, add_score, monkeypatch):
+    from jobagent.pipeline.selection import delivery_picks
+    cfg = sample_data.parent / "config.yaml"
+    add_score("Remote Data Analyst", fit=7)
+    _record_review_gap(database)
+    monkeypatch.setattr("jobagent.pipeline.availability.probe", lambda *a: pytest.fail("unwanted check"))
+    assert not delivery_picks(database, cfg, now=NOW, live_at=NOW + timedelta(days=1))[0].stretches
+    custom = database.parent / "config.yaml"
+    conf = json.loads(cfg.read_text())
+    conf["selection"]["show_stretches_when_empty"] = False
+    custom.write_text(json.dumps(conf))
+    assert not delivery_picks(database, custom, now=NOW, live_at=NOW)[0].stretches
