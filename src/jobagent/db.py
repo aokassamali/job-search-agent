@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -195,6 +195,19 @@ def initialize_db(path: Path) -> None:
         connection.execute("BEGIN IMMEDIATE")
         version = _schema_version(connection)
         if version == SCHEMA_VERSION:
+            return
+        connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (
+            day TEXT NOT NULL, operation TEXT NOT NULL, calls INTEGER NOT NULL CHECK (calls >= 0),
+            PRIMARY KEY(day, operation)
+        ) STRICT""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS contact_cache (
+            job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+            checked_at INTEGER NOT NULL, retry_after INTEGER NOT NULL, result TEXT NOT NULL CHECK(json_valid(result)),
+            profile TEXT, contacted_at INTEGER
+        ) STRICT""")
+        connection.execute("CREATE INDEX IF NOT EXISTS contact_profile ON contact_cache(profile)")
+        if version == 18:
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         connection.execute(_REVIEW_SCHEMA)
         if not any(r[1] == "verify_ids" for r in connection.execute("PRAGMA table_info(shortlist_reviews)")):

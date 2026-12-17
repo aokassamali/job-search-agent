@@ -61,7 +61,8 @@ def _score(database, job_id, model, track, fit, date, *, alignment=7):
 
 def test_reviewer_only_reorders_first_three_and_does_not_repeat_calls(database, sample_data, add_score, monkeypatch):
     config = sample_data.parent / "config.yaml"
-    ids = [add_score(f"Data Analyst Candidate {i}", posted=f"2026-12-0{8-i}") for i in range(4)]
+    # The reviewer can reorder peers in the same publication window.
+    ids = [add_score(f"Data Analyst Candidate {i}", posted=(NOW - timedelta(hours=i+1)).isoformat()) for i in range(4)]
     add_score("Data Analyst Below Fit", posted="2026-12-09", fit=7)
     add_score("Data Analyst Below Alignment", posted="2026-12-09", alignment=5)
     with connect_db(database) as conn:
@@ -213,7 +214,7 @@ def test_late_fill_keeps_existing_rank_and_never_reviews_a_singleton(database, s
 @pytest.mark.parametrize("limited", [True, False])
 def test_scheduled_rank_reaches_delivery_and_health(database, sample_data, add_score, monkeypatch, limited):
     config = sample_data.parent / "config.yaml"
-    ids = [add_score(f"Data Analyst Night {i}") for i in range(3)]
+    ids = [add_score(f"Data Analyst Night {i}", posted=NOW.isoformat()) for i in range(3)]
     binary = database.parent / "codex"
     binary.write_text(f"""#!{sys.executable}
 import sys
@@ -655,3 +656,17 @@ def test_stretches_can_be_disabled_and_never_post_for_historical_backfill(databa
     conf["selection"]["show_stretches_when_empty"] = False
     custom.write_text(json.dumps(conf))
     assert not delivery_picks(database, custom, now=NOW, live_at=NOW)[0].stretches
+
+
+def test_review_cannot_promote_fallback_or_undated_above_fresh(database, sample_data, add_score, monkeypatch):
+    ids = [add_score(f"Data Analyst {i}", posted=(NOW - timedelta(hours=h)).isoformat() if h else None)
+           for i, h in enumerate((12, 66, 190, None, 721))]
+    _enable_review(monkeypatch, lambda *args: {"order": ids[2::-1]})
+    cfg = sample_data.parent / "config.yaml"
+    result = select_daily(database, cfg, set(), now=NOW)
+    assert [p.job_id for p in result.picks] == ids[:3]
+    assert [p.outreach for p in result.picks] == [True, True, False]
+    assert "≤24h" in result.picks[0].age_label and "application only" in result.picks[-1].age_label
+    tomorrow = select_daily(database, cfg, set(), now=NOW + timedelta(days=1))
+    assert [p.job_id for p in tomorrow.picks] == [ids[3]]
+    assert "unconfirmed" in tomorrow.picks[0].age_label and not tomorrow.picks[0].outreach

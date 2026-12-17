@@ -1,13 +1,15 @@
 import asyncio
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from hashlib import blake2s
+import logging
 import os
 from pathlib import Path
 import re
 import sqlite3
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import discord
 
@@ -15,6 +17,8 @@ from jobagent import applications
 from jobagent.db import (
     link_pick_message, link_stretch_message, save_discord_feedback, stretch_receipts, superseded_pick_deliveries,
 )
+from jobagent.pipeline import contacts
+from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
 from jobagent.scheduler import deferred_scores, discovery_summary, read_stages, scoring_summary
 
@@ -40,6 +44,7 @@ class DiscordSettings:
     owner_id: int
     channel_id: int
     board_channel_id: int | None = None
+    zone: ZoneInfo = ZoneInfo("America/Los_Angeles")
 
 
 def load_discord_settings(environ: Mapping[str, str]) -> DiscordSettings:
@@ -61,7 +66,7 @@ def _discord_id(environ: Mapping[str, str], key: str) -> int:
 
 
 def run_discord(db_path: Path, config_path: Path, *, once: bool = False) -> None:
-    settings = load_discord_settings(os.environ)
+    settings = replace(load_discord_settings(os.environ), zone=load_filter_policy(config_path).timezone)
     selection, delivered = delivery_picks(db_path, config_path)
 
     async def send_once():
@@ -120,7 +125,13 @@ class JobAgentBot(discord.Client):
         channel = await self.text_channel(self.settings.channel_id)
         if self.user is None:
             raise ValueError("Discord did not report the bot identity.")
-        return await deliver_daily(channel, self.db_path, self.settings, selection, delivered, self.user.id)
+        sent = await deliver_daily(channel, self.db_path, self.settings, selection, delivered, self.user.id)
+        # The cards and receipts are durable before any optional provider work.
+        try:
+            await asyncio.to_thread(contacts.warm, self.db_path, selection.picks, self.settings.zone)
+        except Exception:
+            logging.getLogger(__name__).warning("Contact research unavailable. Retry privately from the job card.")
+        return sent
 
     async def send_health(self, day, summary: str, linked: str | None) -> str:
         if self.settings.board_channel_id is None or self.user is None:
@@ -217,19 +228,23 @@ async def deliver_daily(
         linked = delivered.get(pick.job_id)
         message = await _pick_message(channel, recent.get(marker), linked, marker, pick.url, bot_id)
         embed = _pick_embed(pick, marker, stretch=marker in stretches)
+        show_contact = bool(pick.outreach and marker not in stretches and contacts.configured())
+        view = PickActions(db_path, settings)
+        if not show_contact:
+            view.remove_item(view.contact)
         if message is None:
             if linked is not None:
                 continue
             message = await channel.send(
                 embed=embed,
-                view=PickActions(db_path, settings),
+                view=view,
                 nonce=_nonce(channel.id, f"{marker} {pick.url}"),
                 allowed_mentions=_NO_MENTIONS,
             )
             sent += 1
         elif (message.embeds[0].description != embed.description or message.embeds[0].title != embed.title
-              or _needs_tracker(message)):
-            await message.edit(embed=embed, view=PickActions(db_path, settings), allowed_mentions=_NO_MENTIONS)
+              or _needs_tracker(message, show_contact)):
+            await message.edit(embed=embed, view=view, allowed_mentions=_NO_MENTIONS)
         if marker in stretches:
             await asyncio.to_thread(link_stretch_message, db_path, selection.date, pick.rank, pick.job_id, str(message.id))
             shown[pick.job_id] = str(message.id)
@@ -309,6 +324,7 @@ def _pick_embed(pick: Pick, marker: str, *, stretch: bool = False) -> discord.Em
         description="\n".join([
             f"**{prefix}#{pick.rank} · {_TRACK_NAMES[pick.track]}**",
             scores,
+            *([pick.age_label] if pick.age_label else []),
             *([pick.market_label] if pick.market_label else []),
             *([_display(pick.pay_label, 220)] if pick.pay_label else []),
             f"{_display(pick.location or 'Location unavailable', 250)}{mode}",
@@ -335,14 +351,12 @@ async def _owner_only(interaction: discord.Interaction, settings: DiscordSetting
     return False
 
 
-def _needs_tracker(message):
-    # A partial receipt can lack component data after an interrupted send.
-    # Only edit the controls if we can positively identify an older layout.
+def _needs_tracker(message, show_contact=False):
     rows = getattr(message, "components", None)
-    return rows is not None and not any(
-        getattr(button, "custom_id", None) == "jobagent:log-links"
-        for row in rows for button in getattr(row, "children", ())
-    )
+    if rows is None:
+        return False
+    controls = {getattr(b, "custom_id", None) for row in rows for b in getattr(row, "children", ())}
+    return "jobagent:log-links" not in controls or ("jobagent:contact" in controls) != show_contact
 
 
 class ApplicationForm(discord.ui.Modal, title="Log completed applications"):
@@ -462,7 +476,50 @@ class TrackerActions(discord.ui.View):
                                                  allowed_mentions=_NO_MENTIONS)
 
 
+class ContactReceipt(discord.ui.View):
+    def __init__(self, db_path, settings, message_id, profile):
+        super().__init__(timeout=600)
+        self.db_path, self.settings, self.message_id, self.profile = db_path, settings, message_id, profile
+
+    async def interaction_check(self, interaction):
+        return await _owner_only(interaction, self.settings)
+
+    @discord.ui.button(label="Mark contacted", style=discord.ButtonStyle.success)
+    async def record(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            saved = await asyncio.to_thread(contacts.mark_contacted, self.db_path, self.message_id, self.profile)
+            note = "Contact recorded. No message was sent." if saved else "Already marked or the suggestion changed."
+        except OSError:
+            note = "Could not lock the local database."
+        except sqlite3.Error:
+            note = "Could not save this contact."
+        await interaction.edit_original_response(content=note, allowed_mentions=_NO_MENTIONS)
+
+
 class PickActions(TrackerActions):
+    @discord.ui.button(label="Contact", custom_id="jobagent:contact", row=1)
+    async def contact(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        mid = interaction.message.id
+        view = None
+        try:
+            lead, = await asyncio.to_thread(contacts.research, self.db_path, [mid], self.settings.zone)
+            parts = [lead.note]
+            if lead.profile:
+                parts.extend([f"**{_display(lead.name, 85)}** · {_display(lead.role, 150)}",
+                              f"Profile ({lead.sources}) · <{lead.profile}>",
+                              f"Provider-verified work email · {lead.email}" if lead.email else "No verified work email.",
+                              lead.angle, "Review the profile before contacting. You send any message yourself."])
+                view = ContactReceipt(self.db_path, self.settings, mid, lead.profile)
+            if lead.issues:
+                parts.append(lead.issues)
+            content = "\n".join(parts)
+        except Exception:
+            content = "Contact research unavailable. Your job and application status are unchanged."
+        await interaction.edit_original_response(content=content, view=view, allowed_mentions=_NO_MENTIONS)
+
+
     @discord.ui.button(label="Applied", style=discord.ButtonStyle.success, custom_id="jobagent:applied", row=0)
     async def applied(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await _record(interaction, self.db_path, interaction.message.id, "applied")

@@ -11,8 +11,8 @@ from jobagent.pipeline import availability
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.filters import (
     Effort, FilterPolicy, application_effort, evaluate_job, load_filter_policy,
-    posting_timestamp,
 )
+from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.gaps import gap_description
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.normalize import Job
@@ -90,6 +90,8 @@ class Pick:
     pay_label: str | None = None
     market_label: str | None = None
     review_flag: bool = False
+    age_label: str = ""
+    outreach: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,7 +258,7 @@ def _reserved_eligible(row, policy, rules, now):
 
 
 @serialized_stage
-def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, pick_date=None):
+def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, pick_date=None, fresh_only=False):
     day = pick_date or policy.pick_date(now)
     with connect_db(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -265,8 +267,8 @@ def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, p
                 availability.cached_check(conn, row, now)
         ranks, candidates, _, _ = selection_pool(conn, policy, rules, now, pick_date=day)
         remaining = len(ranks)
-        for row in sorted(candidates, key=lambda item: _rank_key(item, target_names)):
-            if not remaining:
+        for row in sorted(candidates, key=lambda item: _rank_key(item, target_names, now, policy.timezone)):
+            if not remaining or (fresh_only and row_age(row, now, policy.timezone).tier != 0):
                 break
             # A freshly verified destination may match an application logged by URL.
             if availability.cached_check(conn, row, now) == "active" and not conn.execute(
@@ -318,7 +320,7 @@ def select_daily(
             available, qualified, shortfall, release = selection_pool(connection, policy, rules, current, pick_date=pick_date)
             qualified = [row for row in qualified if row["availability_status"] == "active"
                          and row["retry_after"] > current.timestamp()]
-            qualified.sort(key=lambda item: _rank_key(item, target_names))
+            qualified.sort(key=lambda item: _rank_key(item, target_names, current, policy.timezone))
             return available, qualified[:len(available)], shortfall, release
 
         connection.execute("BEGIN IMMEDIATE")
@@ -344,7 +346,9 @@ def select_daily(
                 """, (outcome, json.dumps(order) if outcome == "ranked" else None, latency, json.dumps(flagged), review_id))
                 trace_review(db_path, backend, request, outcome, order, latency, flagged)
             if outcome == "ranked":
-                rows.sort(key=lambda row: order.index(row["id"]))
+                # The reviewer can choose among equally fresh roles, never
+                # promote an old fallback above a first-day match.
+                rows.sort(key=lambda row: (row_age(row, current, policy.timezone).tier, order.index(row["id"])))
                 break
             if outcome in ("daily call limit reached", "finalists changed during review"):
                 break
@@ -361,7 +365,7 @@ def select_daily(
                 (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
             )
 
-        picks = tuple(_as_pick(row, policy, rules) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False))
+        picks = tuple(_as_pick(row, policy, rules, current) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False))
                       if _can_show(row, policy, rules, current))
         return DailySelection(pick_date, picks, shortfall, ranking_note(connection, pick_date))
 
@@ -373,7 +377,7 @@ def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
     with connect_db(db_path, read_only=True) as conn:
         ranks, rows, _, _ = selection_pool(conn, policy, rules, now, blocked_links=blocked_links)
         active = [row for row in rows if row["availability_status"] == "active" and row["retry_after"] > now.timestamp()]
-        return sorted(active, key=lambda r: _rank_key(r, set()))[:len(ranks)]
+        return sorted(active, key=lambda r: _rank_key(r, set(), now, policy.timezone))[:len(ranks)]
 
 
 def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
@@ -400,7 +404,7 @@ def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
             shown, = conn.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=?", (day,)).fetchone()
             if qualified or len(ranks) != rules.max_picks or shown >= rules.max_picks:
                 return [], shown, shortfall
-            for row in sorted(near, key=lambda row: _rank_key(row, set())):
+            for row in sorted(near, key=lambda row: _rank_key(row, set(), current, policy.timezone)):
                 if not gap_description(row):
                     continue
                 key = row["id"], row["url"]
@@ -434,7 +438,7 @@ def read_daily_picks(
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
-        picks = tuple(_as_pick(row, policy, rules) for row in rows if _can_show(row, policy, rules, current))
+        picks = tuple(_as_pick(row, policy, rules, current) for row in rows if _can_show(row, policy, rules, current))
         messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
         return DailySelection(pick_date, picks, ranking=ranking_note(connection, pick_date)), messages
 
@@ -454,7 +458,7 @@ def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_compa
         return replace(saved, shortfall=shortfall or saved.shortfall), receipts
     stretches = tuple(
         _as_pick({**row, "rank": rank, "review_flag": False, "reason": gap_description(row), "evidence": "[]"},
-                 policy, rules)
+                 policy, rules, live_at, stretch=True)
         for rank, row in enumerate(rows, shown + 1)
     )
     # Report only the jobs still unshown once the cards reach Discord.
@@ -472,20 +476,17 @@ def _integer_setting(settings: dict, name: str, default: int, lower: int, upper:
     return value
 
 
-def _rank_key(row: sqlite3.Row, target_names: set[str]) -> tuple[float, int, int, int, bool, int]:
+def _rank_key(row, target_names, now, zone):
+    age = row_age(row, now, zone)
     _, effort = application_effort(row["url"], row["ats"] or row["source"])
     return (
-        -posting_recency(row["posted_at"], row["first_seen_at"]), -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
+        age.tier, -age.stamp, -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
         words(row["company"]) not in target_names, row["id"],
     )
 
 
-def posting_recency(posted_at: str | None, first_seen_at: str) -> float:
-    posted = posting_timestamp(posted_at, first_seen_at)
-    return posted.timestamp() if posted else float("-inf")
-
-
-def _as_pick(row: sqlite3.Row, policy: FilterPolicy, rules: SelectionRules) -> Pick:
+def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
+    age = row_age(row, now, policy.timezone)
     ats, effort = application_effort(row["url"], row["ats"] or row["source"])
     pay_label = assess_salary(row["salary_bands"], row["raw_text"], policy.minimum_annual_base_usd,
                               policy.markets, row["location"] or "")[1] if policy.minimum_annual_base_usd else None
@@ -512,5 +513,5 @@ def _as_pick(row: sqlite3.Row, policy: FilterPolicy, rules: SelectionRules) -> P
     return Pick(
         row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], mode,
         row["track"], row["fit"], row["work_alignment"], ats, effort, reason, tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
-        bool(row["review_flag"]),
+        bool(row["review_flag"]), age.label, age.outreach and not stretch,
     )

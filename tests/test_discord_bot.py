@@ -676,3 +676,69 @@ def test_tracker_forms_owner_history_and_separate_rating(database, sample_data, 
             assert saved == [(8, 6, 7, 8)]
 
     asyncio.run(run())
+
+
+def test_contact_only_on_fresh_main_picks_and_both_interactions_are_private(database, sample_data, add_pick, monkeypatch):
+    from jobagent.pipeline import contacts
+
+    fresh = add_pick("ds")
+    old = add_pick("da")
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET posted_at=? WHERE id=?", (NOW.isoformat(), fresh))
+        db.execute("UPDATE jobs SET posted_at='2026-12-01' WHERE id=?", (old,))
+    channel = FakeChannel()
+
+    async def run():
+        assert await _deliver(database, sample_data, channel) == 2
+        first, second = channel.posts
+        assert all(b.label != "Contact" for b in first.view.children)
+        monkeypatch.setenv("EXA_API_KEY", "fixture")
+        assert await _deliver(database, sample_data, channel) == 0
+        assert await _deliver(database, sample_data, channel) == 0
+        assert first.edits == 1 and second.edits == 0
+        assert "≤24h" in first.embeds[0].description and "application only" in second.embeds[0].description
+        assert all(b.label != "Contact" for b in second.view.children)
+        accesses = []
+        def request(path, ids, zone):
+            accesses.append(ids)
+            return [contacts.Contact("Possible team lead", "https://www.linkedin.com/in/fixture",
+                                     "Fixture Person", "Manager", "work@example.com", "Discuss experiments.", "Monid")]
+        monkeypatch.setattr(contacts, "research", request)
+        monkeypatch.setattr(contacts, "mark_contacted", lambda *args: accesses.append(args[1]) or True)
+        reconnection = PickActions(database, SETTINGS)
+        for kwargs in ({"user_id": 303}, {"channel_id": 303}):
+            await _click(reconnection, "Contact", FakeInteraction(10, first, **kwargs))
+        assert not accesses
+        private = FakeInteraction(11, first)
+        await _click(reconnection, "Contact", private)
+        assert private.deferred and "work@example.com" in private.reply
+        assert "work@example.com" not in str(first.embeds[0].to_dict())
+        await _click(private.view, "Mark contacted", FakeInteraction(12, first, user_id=105))
+        assert accesses == [[first.id]]
+        record = FakeInteraction(13, first)
+        await _click(private.view, "Mark contacted", record)
+        assert "No message was sent" in record.reply and accesses[-1] == first.id
+        assert not _feedback(database)
+    asyncio.run(run())
+
+
+def test_failed_contact_lookup_never_retries_card_delivery(database, sample_data, add_pick, monkeypatch):
+    from jobagent.pipeline import contacts
+
+    add_pick("ds")
+    selection, linked = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+    channel = FakeChannel()
+    attempts = []
+    def fail(*args):
+        assert channel.posts
+        attempts.append(1)
+        raise RuntimeError("provider failure")
+    monkeypatch.setattr(contacts, "warm", fail)
+
+    async def run():
+        bot = JobAgentBot(database, SETTINGS)
+        bot._connection.user = SimpleNamespace(id=BOT_ID)
+        monkeypatch.setattr(bot, "text_channel", AsyncMock(return_value=channel))
+        assert await bot.send_selection(selection, linked) == 1
+        assert len(channel.posts) == len(attempts) == 1
+    asyncio.run(run())

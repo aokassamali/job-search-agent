@@ -14,6 +14,7 @@ from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.pipeline.discovery import fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_session, load_filter_policy, schedule_timezone
+from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.selection import select_daily, selection_pool, selection_rules, verify_finalists
 from jobagent.pipeline.ranking import ranking_note
 from jobagent.pipeline.triage import triage_database
@@ -256,9 +257,11 @@ class Pipeline:
         with connect_db(self.db, read_only=True) as conn:
             return conn.execute("SELECT COUNT(*) FROM job_scores WHERE score_revision=?", (SCORE_REVISION,)).fetchone()[0]
 
-    def vacancies(self, as_of):
+    def vacancies(self, as_of, *, fresh_only=False):
         with connect_db(self.db, read_only=True) as conn:
             ranks, qualified, _, _ = selection_pool(conn, self.policy, self.rules, as_of)
+        if fresh_only:
+            qualified = [r for r in qualified if row_age(r, as_of, self.policy.timezone).tier == 0]
         return max(0, len(ranks) - len(qualified)), min(len(ranks), len(qualified))
 
     async def triage(self, night: Night, previous: dict, sources: int, inserted: int,
@@ -295,8 +298,9 @@ class Pipeline:
             night.save(stage, Result("running", counts))
 
         started = monotonic()
+        fresh_only = self.local_first and stage in ("local", "fallback")
         run = await asyncio.to_thread(
-            triage_database, self.db, self.config, self.profile, now=as_of, server=night.server,
+            triage_database, self.db, self.config, self.profile, now=as_of, server=night.server, fresh_only=fresh_only,
             report_calls=record_calls, report_score=record_score,
             skip_ids=deferred_scores(night.stages), report_deferred=record_deferred,
         )
@@ -305,7 +309,7 @@ class Pipeline:
         counts.update(scored=total_scores - baseline, score_total=total_scores, pending=len(run.failed), shortlist_full=run.shortlist_full,
                       calls=previous.get("calls", 0) + run.calls, invalid=previous.get("invalid", 0) + run.invalid)
         if self.local_first:
-            counts["shortlist_full"] = self.vacancies(as_of)[0] == 0
+            counts["shortlist_full"] = self.vacancies(as_of, fresh_only=fresh_only)[0] == 0
         retry = run.failed and not counts["shortlist_full"]
         return Result("partial" if retry else "succeeded", counts,
                       f"{len(run.failed)} postings still need a score" if retry else None)
@@ -362,13 +366,13 @@ class Pipeline:
         supplemental = None
         if self.local_first and night.stages.get("select") and night.clock() >= datetime.combine(night.day, self.schedule.post, self.schedule.zone):
             await asyncio.to_thread(import_cached, self.db, self.config, as_of)
-        await asyncio.to_thread(verify_finalists, self.db, self.policy, self.rules, as_of)
+        await asyncio.to_thread(verify_finalists, self.db, self.policy, self.rules, as_of, fresh_only=self.local_first)
         if self.local_first:
             async with night.reuse_server():
                 prior_local = night.stages.get("local")
-                lost_local = bool(prior_local and prior_local.counts.get("shortlist_full") and self.vacancies(as_of)[0])
+                lost_local = bool(prior_local and prior_local.counts.get("shortlist_full") and self.vacancies(as_of, fresh_only=True)[0])
                 local = await night.step("local", lambda prev: self.cached_triage(night, prev, as_of, "local"), refresh=lost_local)
-                if self.vacancies(as_of)[0] == 0:
+                if self.vacancies(as_of, fresh_only=True)[0] == 0:
                     return local, True
                 if local.status != "succeeded":
                     return local, False
@@ -376,7 +380,7 @@ class Pipeline:
                 lost_matches = bool(prior and prior.counts.get("shortlist_full"))
                 supplemental = await night.step("fallback", lambda prev: self.fill_shortlist(night, prev, as_of),
                                                 refresh=lost_matches)
-                if self.vacancies(as_of)[0] == 0:
+                if self.vacancies(as_of, fresh_only=True)[0] == 0:
                     return supplemental, True
                 if supplemental.status == "failed" or supplemental.counts.get("pending"):
                     return supplemental, False
@@ -385,7 +389,9 @@ class Pipeline:
         sources = fetch.counts.get("ok", 0)
         inserted = sum(s["inserted"] for s in fetch.counts.get("sources", {}).values())
         scored = supplemental
-        if sources or inserted:
+        # Only after the scheduled discovery pass can older and undated
+        # matches fill vacancies, even when the board refresh returned no rows.
+        if sources or inserted or self.local_first:
             prior = night.stages.get("triage")
             new_work = prior and (sources > prior.counts.get("sources", 0) or inserted > prior.counts.get("inserted", 0))
             if prior and prior.counts.get("shortlist_full") and self.vacancies(as_of)[0]:
@@ -419,7 +425,10 @@ class Pipeline:
             as_of = min(now, datetime.combine(day, time.max, schedule.zone).astimezone(UTC))
             morning = datetime.combine(day, schedule.post, schedule.zone).astimezone(UTC)
             triaged, complete = await self.prepare(night, as_of)
-            if triaged and (complete or triaged.counts.get("shortlist_full") or
+            # An offline model must not strand already-scored fallback picks at delivery time.
+            cached_fallback = (triaged and triaged.status == "failed" and clock() >= morning
+                               and self.vacancies(as_of)[1] > 0)
+            if triaged and (complete or cached_fallback or triaged.counts.get("shortlist_full") or
                             (clock() >= morning and triaged.status in {"partial", "succeeded"})):
                 prior = night.stages.get("select")
                 refresh = bool(prior and (complete and prior.status == "partial" or

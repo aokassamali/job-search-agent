@@ -294,7 +294,8 @@ def test_recent_review_uses_current_shortfall_not_one_day_and_makes_no_calls(dat
     report = recent_misses(database, config, now=now)
     assert f"{total} at fit 7/10" in report and total == 3
     assert set(re.findall(r"#(\d+) ·", report)) == {"1", "2", "11"}
-    assert report.index("#1 ·") < report.index("#2 ·")
+    # A real posting date outranks a more recently imported undated role.
+    assert report.index("#2 ·") < report.index("#1 ·")
     assert DUTY in report and "required tool" in report
     assert "untrusted text" not in report and "private" not in report
     assert main(["--data-dir", str(database.parent), "audit-misses", "--recent", "--config", str(config)]) == 0

@@ -141,15 +141,16 @@ def test_newest_first_uses_saved_scores_and_carries_unreviewed_jobs_to_tomorrow(
 
     monkeypatch.setattr("jobagent.pipeline.triage._score_job", grade)
     first = triage_database(database, config, profile, now=now)
-    assert (first.queued, first.scored) == (4, 4) and set(reviewed) == {4, 5, 6, 7}
+    # Newly discovered but undated job 6 cannot displace a dated opening.
+    assert (first.queued, first.scored) == (4, 4) and set(reviewed) == {2, 4, 5, 7}
     # Even before the first selection is reserved, neither a restart nor the older open job needs a model.
     assert triage_database(database, config, database.with_name("missing.yaml"), now=now).queued == 0
-    assert [p.job_id for p in select_daily(database, config, set(), now=now).picks] == [6, 4, 3]
+    assert [p.job_id for p in select_daily(database, config, set(), now=now).picks] == [4, 3, 2]
     assert triage_database(database, config, profile, now=now).queued == 0
     tomorrow = now + timedelta(days=1)
     assert triage_database(database, config, profile, now=tomorrow).scored == 1
-    assert [p.job_id for p in select_daily(database, config, set(), now=tomorrow).picks] == [2, 1]
-    assert reviewed.count(2) == 1 and len(reviewed) == 5
+    assert [p.job_id for p in select_daily(database, config, set(), now=tomorrow).picks] == [1, 6]
+    assert reviewed.count(6) == 1 and len(reviewed) == 5
 
 
 def test_parallel_review_with_one_open_slot_stops_on_first_passing_job(database, postings, sample_data, monkeypatch):

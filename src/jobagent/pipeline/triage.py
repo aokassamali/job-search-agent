@@ -35,7 +35,8 @@ from jobagent.pipeline.qualifications import (
     CRITERIA_VERSION, credential_gap, documented_degree, documented_years, gap_category, method_gap,
     missing_ownership, relevance, specialist_gap,
 )
-from jobagent.pipeline.selection import posting_recency, selection_pool, selection_rules, verify_finalists
+from jobagent.pipeline.freshness import freshness, row_age
+from jobagent.pipeline.selection import selection_pool, selection_rules, verify_finalists
 from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModel, LocalModelError, OutputLimit, local_base_url
 
 
@@ -187,6 +188,7 @@ def triage_database(
     report_calls: Callable[[int, int], None] | None = None,
     report_score: Callable[[bool, bool, int, sqlite3.Connection], None] | None = None,
     rechecks_only: bool = False,
+    fresh_only: bool = False,
     report_recheck: Callable[[int, int, dict], None] | None = None,
     skip_ids: Collection[int] = (),
     report_deferred: Callable[[int, str], None] | None = None,
@@ -213,18 +215,24 @@ def triage_database(
                 WHERE a.status='closed' AND a.retry_after>?
             """, (now.timestamp(),))}
         candidates = [c for c in candidates if not c.job.recheck or c.job.id not in closed]
-    queue = sorted(((posting_recency(c.job.posting.posted_at, c.job.first_seen_at), c) for c in candidates),
-                   key=lambda item: (-item[0], item[1].job.id))
+    queue = []
+    for candidate in candidates:
+        job = candidate.job
+        age = freshness(job.posting.posted_at, job.first_seen_at, job.posting.source, now, policy.timezone)
+        if not fresh_only or age.tier == 0:
+            queue.append((age.priority, candidate))
+    queue.sort(key=lambda item: (item[0], -item[1].job.id), reverse=True)
     known = []
     seats = len(queue)
     stop_when_full = not (all_eligible or rescore)
     def refresh_verified_pool():
         nonlocal seats, known
-        verify_finalists(db_path, policy, rules, now)
+        verify_finalists(db_path, policy, rules, now, fresh_only=fresh_only)
         with connect_db(db_path, read_only=True) as conn:
             ranks, cached, _, _ = selection_pool(conn, policy, rules, now)
         seats = len(ranks)
-        known = sorted((posting_recency(row["posted_at"], row["first_seen_at"]) for row in cached), reverse=True)[:seats]
+        ages = (row_age(row, now, policy.timezone) for row in cached)
+        known = sorted((a.priority for a in ages if not fresh_only or a.tier == 0), reverse=True)[:seats]
 
     if stop_when_full:
         refresh_verified_pool()

@@ -494,3 +494,17 @@ def test_cached_qualified_picks_survive_model_outage_on_a_newer_local_job(agent,
     tick(pipe, NOW+timedelta(hours=5), deliver)
     deliver.assert_awaited_once()
     assert events == [] and read_stages(pipe.db, DAY)["select"].counts["picks"] == 3
+
+
+def test_older_inventory_does_not_cancel_fresh_search_and_fills_remaining_slots(agent, monkeypatch):
+    pipe, events = agent
+    for name in ("old1", "old2", "old3"):
+        add_local(pipe, name, scored=True)
+    with connect_db(pipe.db) as db:
+        db.execute("UPDATE jobs SET posted_at=?", (stamp(NOW - timedelta(days=10)),))
+    wire_sources(monkeypatch, events, [free_row("today")], [])
+    assert tick(pipe)
+    assert "score today" in events and "primary" in events
+    with connect_db(pipe.db) as db:
+        picks = db.execute("SELECT company FROM jobs JOIN picks ON jobs.id=picks.job_id ORDER BY rank").fetchall()
+    assert len(picks) == 3 and picks[0] == ("today",)

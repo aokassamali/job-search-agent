@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 import logging
 import os
@@ -71,7 +72,7 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
 
 
 def run_service(pipeline: Pipeline, *, once: bool) -> bool:
-    settings = load_discord_settings(os.environ)
+    settings = replace(load_discord_settings(os.environ), zone=pipeline.schedule.zone)
     with scheduler_lock(pipeline.db):
         try:
             return asyncio.run(_run(pipeline, settings, once))

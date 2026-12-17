@@ -4,7 +4,7 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It scores eligible jobs newest first until three meet both thresholds. If there are openings left in the shortlist, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](sample_data/public_boards.yaml)
+The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It checks postings from the last 24 hours first. If fewer than three verified first-day matches meet both thresholds, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If first-day slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
@@ -29,6 +29,22 @@ systemctl --user is-active jobagent.service
 ```
 
 The service uses your existing profile and Discord settings. It checks the inventory at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
+
+## Posting age and personal outreach
+
+The default daily limit stays at three. A posting must still meet the same work, fit and eligibility rules and pass the availability check. The agent fills the earliest window first. Only openings still within seven days at lookup time are eligible for contact research.
+
+| Age at review | Use |
+| --- | --- |
+| Up to 24 hours | First priority for applications and outreach |
+| Over 24 through 72 hours | Next priority for both |
+| Over 72 through 168 hours | Last outreach window |
+| Over 168 hours through 30 days | Application fallback only |
+| Unconfirmed publication date | Last resort within the existing age screen, application only |
+
+Date-only postings use midnight in the configured time zone and are labeled. First discovery and Himalayas feed updates do not establish outreach eligibility. The optional final reviewer can reorder peers within one window. Existing delivered ranks stay stable. A night with just older matches can use more of the existing discovery budget. None of the source caps change.
+
+For private **Contact** replies, add optional Monid and Exa keys to the WSL environment file and restart the service. The [contact guide](docs/discord.md#private-contact-research) covers usage limits, which job information leaves WSL, and how to record outreach.
 
 ## Track applications
 
@@ -177,7 +193,7 @@ If you started `llama-server` manually, stop it with Ctrl+C after triage. The ag
 uv run --locked jobagent select
 ```
 
-`select` saves up to three picks overall. All locations require résumé fit ≥8/10. US remote, the SF Bay Area, San Diego, NYC, Chicago and Seattle require work alignment ≥6/10. Other approved metros require ≥8/10. Richardson qualifies geographically through Dallas–Fort Worth. Each posting needs at least one eligible worksite with qualifying or undisclosed pay, and the lower work threshold requires such a core or remote option. The agent walks from newest posting to oldest, using the local first-seen time when a publication date is missing. A cached qualifying score counts at its place in that order. Ties among already scored jobs favor combined score, resume fit, application effort and target companies. Parallel inference schedules at most as many possible winners as there are open slots. Rerunning selection under the same scoring rules preserves today's ranks. Unshown scores remain available for 14 days from scoring while the posting is within the configured age window. The supplied config declares `selection.score_scale` as 10. Custom configs from the five-point version retain their equivalent cutoffs.
+`select` saves up to three picks overall. All locations require résumé fit ≥8/10. US remote, the SF Bay Area, San Diego, NYC, Chicago and Seattle require work alignment ≥6/10. Other approved metros require ≥8/10. Richardson qualifies geographically through Dallas–Fort Worth. Each posting needs at least one eligible worksite with qualifying or undisclosed pay, and the lower work threshold requires such a core or remote option. The agent checks known publication dates newest first. Jobs with unconfirmed dates come last. A cached qualifying score counts at its place in that order. Ties among already scored jobs favor combined score, resume fit, application effort and target companies. Parallel inference schedules at most as many possible winners as there are open slots. Rerunning selection under the same scoring rules preserves today's ranks. Unshown scores remain available for 14 days from scoring while the posting is within the configured age window. The supplied config declares `selection.score_scale` as 10. Custom configs from the five-point version retain their equivalent cutoffs.
 
 A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. A blank page, sign-in wall, rate limit or temporary error defers the job. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The nightly pipeline continues in posting-date order until all three slots have verified jobs or its eligible inventory and discovery budget are exhausted.
 
@@ -250,7 +266,7 @@ Version 0.0.23 lets affected, unshown jobs return to the regular queue when an o
 
 ### Rank the finalists with a subscription CLI
 
-With two or three new finalists, the default reviewer is Codex. It orders just those jobs and can flag thin qualification evidence in the same call. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent also sends counts of criteria, scope confirmations, distinct primary facts, repeated use of one fact and overlap with local retrieval suggestions. It keeps free-form posting text, résumé text, résumé IDs, explanations and credentials out of the Codex prompt. A flag adds a note in the ranking report and on the relevant Discord card. It cannot change a score, disqualify a candidate or add a new one. Zero or one new finalist needs no review.
+With two or three new finalists, the default reviewer is Codex. It can reorder jobs in the same posting window and flag thin qualification evidence in the same call. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent also sends counts of criteria, scope confirmations, distinct primary facts, repeated use of one fact and overlap with local retrieval suggestions. It keeps free-form posting text, résumé text, résumé IDs, explanations and credentials out of the Codex prompt. A flag adds a note in the ranking report and on the relevant Discord card. It cannot change a score, disqualify a candidate or add a new one. Zero or one new finalist needs no review.
 
 Install the current Codex CLI in the Ubuntu distribution running the service. Sign in there with your ChatGPT account. Check the agent's access at any time, including on a day with no picks. This check runs the CLIs' sign-in status commands and consumes no model allowance. [Codex CLI setup](https://developers.openai.com/codex/cli/) · [Codex authentication](https://learn.chatgpt.com/docs/auth)
 
@@ -296,7 +312,7 @@ uv run --locked --env-file .env jobagent post --once
 
 ## Discovery and coverage
 
-The agent keeps its inventory and review history in `data/agent.db`. Newest eligible openings reach the local model first. Previously scored, unshown openings can still fill a later shortlist while fresh. As soon as three qualify, scoring stops for that run.
+The agent keeps its inventory and review history in `data/agent.db`. Newest eligible openings reach the local model first. Previously scored, unshown openings can still fill a later shortlist while fresh. Only three verified first-day matches can end discovery early. After the scheduled searches, older matches can fill open slots.
 
 | Source | What a successful fetch covers | Nightly behavior |
 | --- | --- | --- |

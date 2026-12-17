@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import socket
 
 import pytest
 
@@ -8,6 +9,18 @@ from jobagent.db import initialize_db
 
 @pytest.fixture(autouse=True)
 def offline_shortlist(monkeypatch):
+    # Integration fixtures can use local stub servers. A changed search path
+    # must never silently fall through to a real service or an owner's keys.
+    for name in ("MONID_API_KEY", "EXA_API_KEY", "HEADCOUNT_LABS_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    original = socket.getaddrinfo
+
+    def local_only(host, *args, **kwargs):
+        if host not in (None, "localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            pytest.fail("Unexpected external network access during offline tests")
+        return original(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_only)
     from jobagent.pipeline import availability
     monkeypatch.setattr(availability, "probe", lambda url, title, now: availability.Availability("active", "fixture", url))
     # Tests must never use the developer's subscription, including from a signed-in CLI.

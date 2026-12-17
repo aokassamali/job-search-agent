@@ -285,7 +285,7 @@ def recent_misses(db_path, config, *, now=None):
         check_schema(db)
         selection_pool(db, policy, rules, current, near_misses=rows)
     lines = [f"Recent unshown · {len(rows)} at fit {rules.fit - 1}/10 · work threshold met · links not checked"]
-    for row in sorted(rows, key=lambda r: _rank_key(r, set())):
+    for row in sorted(rows, key=lambda r: _rank_key(r, set(), current, policy.timezone)):
         lines.append(f"#{row['id']} · {public_text(row['company'], 80)} · {public_text(row['title'], 120)} · "
                      f"work {row['work_alignment']}/10 · {public_text(row['location'] or 'Location unspecified', 90)}")
         lines.append("  " + (gap_description(row) or "No reliable gap recorded. Review needed."))

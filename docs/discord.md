@@ -70,3 +70,32 @@ uv run --offline --no-sync jobagent ratings > data/ratings.jsonl
 ```
 
 The ratings export excludes the posting body unless you add `--with-posting`. It omits résumé text, traces, application history and skip notes. Card ratings carry `independent=false` because the model's scores were visible before rating. Keep them separate from blind evaluation cases. No training runs automatically.
+
+## Private contact research
+
+Add either or both keys to the existing private WSL environment file. Keep them out of source control, Discord and shared logs.
+
+~~~dotenv
+MONID_API_KEY=
+EXA_API_KEY=
+~~~
+
+After updating the clone, restart the service and check local settings.
+
+~~~sh
+systemctl --user restart jobagent.service
+uv run --offline --no-sync --env-file .env jobagent contacts
+~~~
+
+The check shows which keys are present in that process, UTC counts and up to three recent lookup outcomes. It makes no provider calls and prints no names, addresses or keys. The service uses the same environment file. To refresh today's eligible cards immediately, use the existing one-time post command. It can also deliver previously unsent picks.
+
+- The bot saves the cards first and then looks for one potential team lead or specialist recruiter per qualifying main pick. It skips stretches, undated jobs and jobs older than seven days. A failed lookup leaves the job in place.
+- Click **Contact** for a private Discord reply. Verify the current employer and function on the linked profile. A title match alone cannot establish who owns the opening. The suggested question draws on posting topics. Send your own outreach separately.
+- After reaching out, click **Mark contacted** in the private reply. That profile will be suppressed across jobs. This records a receipt locally and does not mark an application, score the job or send a message.
+- Contact eligibility is checked again on click. Closed, unverified and skipped jobs are ineligible. An expired availability check triggers a fresh link check. A lookup can return no supported match.
+
+Search requests contain a public employer name and locally selected role topics. Profile and email checks can send a public profile URL to Monid. The résumé, application history, job description and credentials for other services stay out of these requests. The owner sees profile information through Discord. SQLite caches a suggested person for 24 hours, a miss for six hours and a provider failure for one hour. The next delivery after seven days clears old contact details, keeping the marked profile URL and timestamp to prevent repeats.
+
+The agent reserves calls in SQLite before each request, including failed requests. Limits per UTC day in one database are three [Exa Lite people searches](https://exa.ai/docs/pricing), three Monid searches, six profile reads and three optional email checks. Metadata requests and asynchronous status checks have separate caps. Exa usage draws on the account's credits. Use a free Starter account if you want to avoid paid credit usage. The agent cannot see usage by your other applications.
+
+[Monid](https://monid.ai/lp/free-people-api) must list an allowed free endpoint and confirm a zero USD price on inspection. The bot skips unsupported tools and never switches to a paid Monid endpoint. Email availability varies by catalog. Only a provider-verified address matching the employer domain can be shown. No address is guessed.

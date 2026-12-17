@@ -46,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
+    commands.add_parser("contacts", help="Show contact lookup configuration, usage and outcomes without personal details")
     applied = commands.add_parser("applied", help="Log completed applications by public posting URL or paste one per line")
     applied.add_argument("urls", nargs="*", metavar="URL")
     history = commands.add_parser("applications", help="List application history from pasted links and Discord")
@@ -255,6 +256,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(audit_summary(report) if args.summary else report, indent=2, ensure_ascii=False))
             return int(any("replay_error" in item for item in report))
         upgrade_db_if_needed(db_path)
+        if args.command == "contacts":
+            from jobagent.pipeline.contacts import status
+            for line in status(db_path):
+                print(line)
+            return 0
         if args.command == "applications":
             entries = applications.history(db_path)
             if args.csv:
@@ -557,6 +563,8 @@ def _show_picks(selection: DailySelection, *, json_output: bool) -> None:
         print("  No qualifying picks today.")
     for pick in selection.picks:
         print(f"  {pick.rank}. {pick.company} — {pick.title} [{pick.track.upper()}]")
+        if pick.age_label:
+            print(f"      {pick.age_label}")
         if pick.market_label:
             print(f"      {pick.market_label}")
         if pick.work_alignment is None:
