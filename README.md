@@ -30,6 +30,12 @@ systemctl --user is-active jobagent.service
 
 The service uses your existing profile and Discord settings. It checks the inventory at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
 
+## Track applications
+
+After you submit an application, click **Applied** on its Discord card. For jobs you found elsewhere, click **Log links** on any new card or empty digest and paste one public posting URL per line. **History** shows your combined list privately. Older Applied clicks count automatically. The bot only accepts input from the configured owner in the daily channel.
+
+**Rate** is optional. Give separate scores for how much you want the work and how well your résumé supports the requirements. Applying or skipping never fills in these scores. See [application history and ratings](docs/discord.md#application-history-and-ratings) for the WSL alternative, local exports and privacy details.
+
 ## Connect Next Play
 
 This source is optional. After updating the WSL service, run the following commands from the same Ubuntu clone. Keep the terminal open, follow the printed sign-in link in the browser on this PC within five minutes and approve only `nextplay:read`. Next Play requires an existing employee profile. Company or dual accounts are ineligible. [Next Play setup](https://nextplay.so/integrations/mcp)

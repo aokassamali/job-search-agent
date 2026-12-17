@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import httpx
 
+from jobagent.applications import index_link
 from jobagent.pipeline.identity import generic_link, safe_url
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.titles import words
@@ -537,7 +538,7 @@ def cached_check(connection, row, now):
                 url = result.destination
             else:
                 result = Availability("unverified", "Himalayas listing unconfirmed", result.destination)
-        connection.execute(
+        receipt = connection.execute(
             """
             INSERT INTO job_availability(job_id,url,status,reason,destination,checked_at,retry_after)
             SELECT id,url,?,?,?,?,? FROM jobs WHERE id=? AND url=?
@@ -547,4 +548,6 @@ def cached_check(connection, row, now):
         """,
             (result.status, result.reason, result.destination, stamp, until, row["id"], url),
         )
+        if result.status == "active" and receipt.rowcount:
+            index_link(connection, row["id"], result.destination)
     return result.status

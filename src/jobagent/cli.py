@@ -1,5 +1,6 @@
 import argparse
 from collections import Counter
+import csv
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from jobagent import applications
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, connect_db, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
 from jobagent.pipeline.coverage import show_coverage
@@ -44,6 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
+    applied = commands.add_parser("applied", help="Log completed applications by public posting URL or paste one per line")
+    applied.add_argument("urls", nargs="*", metavar="URL")
+    history = commands.add_parser("applications", help="List application history from pasted links and Discord")
+    history.add_argument("--csv", action="store_true", help="Write CSV to stdout")
+    ratings = commands.add_parser("ratings", help="Print your explicit Discord work and fit ratings as local JSON lines")
+    ratings.add_argument("--with-posting", action="store_true", help="Include the stored job description for offline review")
     show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
     show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
     opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
@@ -193,6 +201,20 @@ def main(argv: list[str] | None = None) -> int:
             initialize_db(db_path)
             print(f"Database schema v{SCHEMA_VERSION} ready at {db_path}")
             return 0
+        if args.command == "applied":
+            raw = "\n".join(args.urls)
+            if not args.urls:
+                if sys.stdin.isatty():
+                    print("Paste public job links, one per line. Finish with a blank line.", file=sys.stderr)
+                    for line in sys.stdin:
+                        if not line.strip():
+                            break
+                        raw += line
+                else:
+                    raw = sys.stdin.read()
+            initialize_db(db_path)
+            print(applications.log_links(db_path, raw).summary())
+            return 0
         if args.command == "fetch":
             return _fetch(db_path, args.boards, args.config, args.source or ("boards" if args.boards else "all"))
 
@@ -233,6 +255,30 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(audit_summary(report) if args.summary else report, indent=2, ensure_ascii=False))
             return int(any("replay_error" in item for item in report))
         upgrade_db_if_needed(db_path)
+        if args.command == "applications":
+            entries = applications.history(db_path)
+            if args.csv:
+                writer = csv.writer(sys.stdout)
+                writer.writerow(["Logged", "Company or site", "Title", "URL"])
+                for entry in entries:
+                    writer.writerow(["'" + v if v.lstrip().startswith(("=", "+", "-", "@")) else v
+                                     for v in (entry.date, entry.company, entry.title, entry.url)])
+            else:
+                print(f"Applications · {len(entries)}")
+                for entry in entries:
+                    print(" · ".join(v for v in (entry.date, entry.company, entry.title, entry.url) if v))
+            return 0
+        if args.command == "ratings":
+            with connect_db(db_path, read_only=True) as db:
+                db.row_factory = sqlite3.Row
+                for row in db.execute("""SELECT r.job_id,j.company,j.title,r.work,r.fit,r.rated_at,
+                                                r.agent_work,r.agent_fit,j.raw_text
+                                         FROM card_ratings r JOIN jobs j ON j.id=r.job_id ORDER BY r.rated_at"""):
+                    record = {**dict(row), "source": "discord", "independent": False}
+                    if not args.with_posting:
+                        record.pop("raw_text")
+                    print(json.dumps(record, ensure_ascii=False))
+            return 0
 
         if args.command == "record-opening":
             job_id = himalayas.record_opening(db_path, args.url, args.opened)

@@ -156,6 +156,14 @@ _OPTIONAL_EXPERIENCE = re.compile(
     r"\b(?:optional|prefer(?:red|ably)|desirable|nice to have|is a (?:plus|bonus)|or (?:an? )?equivalent)\b",
     re.IGNORECASE,
 )
+# Some listings state a separate, longer experience route for applicants
+# without a bachelor's degree. It isn't the minimum on the degree route.
+_WITHOUT_DEGREE = re.compile(
+    r"\b(?:in lieu of|instead of|as (?:an? )?(?:substitute|alternative) (?:for|to)|"
+    r"(?:for |if )?(?:those|applicants?|candidates?) without) "
+    r"(?:(?:an?|the) )?(?:(?:bachelor['’]?s|four[- ]year|college) )?degree\b",
+    re.I,
+)
 _ALTERNATE_TENURE = re.compile(
     rf"\s+or\s+(?=(?:an?\s+)?(?:{'|'.join(_DEGREES)}|(?:at least |minimum of |≥\s*)?{_NUMBER}\b|"
     r"equivalent|proven track record)\b)", re.I,
@@ -263,6 +271,8 @@ def experience_requirements(role: str, *, above: float | None = None, degree: in
             # "3 years in analytics, preferably in retail" still has a firm three-year minimum.
             clause = re.split(r",\s+preferably (?:in|with|at|for)\b", clause, flags=re.I)[0]
             if _OPTIONAL_EXPERIENCE.search(clause) or not (in_requirements or _TENURE_CONTEXT.search(clause)):
+                continue
+            if (degree is None or degree >= 1) and _WITHOUT_DEGREE.search(clause):
                 continue
             floor = _tenure_floor(clause, degree)
             if floor is None:

@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from urllib.parse import urlsplit
 
 import discord
 
+from jobagent import applications
 from jobagent.db import (
     link_pick_message, link_stretch_message, save_discord_feedback, stretch_receipts, superseded_pick_deliveries,
 )
@@ -225,8 +227,9 @@ async def deliver_daily(
                 allowed_mentions=_NO_MENTIONS,
             )
             sent += 1
-        elif message.embeds[0].description != embed.description or message.embeds[0].title != embed.title:
-            await message.edit(embed=embed, allowed_mentions=_NO_MENTIONS)
+        elif (message.embeds[0].description != embed.description or message.embeds[0].title != embed.title
+              or _needs_tracker(message)):
+            await message.edit(embed=embed, view=PickActions(db_path, settings), allowed_mentions=_NO_MENTIONS)
         if marker in stretches:
             await asyncio.to_thread(link_stretch_message, db_path, selection.date, pick.rank, pick.job_id, str(message.id))
             shown[pick.job_id] = str(message.id)
@@ -259,10 +262,11 @@ async def deliver_daily(
     ).set_footer(text=summary_key)
     previous_summary = recent.get(summary_key)
     if previous_summary is not None:
-        if previous_summary.embeds[0].description != summary.description:
-            await previous_summary.edit(embed=summary, allowed_mentions=_NO_MENTIONS)
+        if previous_summary.embeds[0].description != summary.description or _needs_tracker(previous_summary):
+            await previous_summary.edit(embed=summary, view=TrackerActions(db_path, settings), allowed_mentions=_NO_MENTIONS)
     elif not count:
-        await channel.send(embed=summary, nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
+        await channel.send(embed=summary, view=TrackerActions(db_path, settings),
+                           nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
     return sent
 
 
@@ -331,7 +335,100 @@ async def _owner_only(interaction: discord.Interaction, settings: DiscordSetting
     return False
 
 
-class PickActions(discord.ui.View):
+def _needs_tracker(message):
+    # A partial receipt can lack component data after an interrupted send.
+    # Only edit the controls if we can positively identify an older layout.
+    rows = getattr(message, "components", None)
+    return rows is not None and not any(
+        getattr(button, "custom_id", None) == "jobagent:log-links"
+        for row in rows for button in getattr(row, "children", ())
+    )
+
+
+class ApplicationForm(discord.ui.Modal, title="Log completed applications"):
+    links = discord.ui.TextInput(label="Public job links, one per line", style=discord.TextStyle.paragraph,
+                                 placeholder="https://…\nAvoid login and personal confirmation links.", max_length=4000)
+
+    def __init__(self, path, settings):
+        super().__init__(timeout=300)
+        self.path, self.settings = path, settings
+
+    async def interaction_check(self, interaction):
+        return await _owner_only(interaction, self.settings)
+
+    async def on_submit(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            saved = await asyncio.to_thread(applications.log_links, self.path, self.links.value)
+            reply = saved.summary()
+        except ValueError as exc:
+            reply = str(exc)
+        except sqlite3.Error:
+            reply = "Could not save your links. Please try again."
+        await interaction.edit_original_response(content=reply)
+
+
+class ScoreForm(discord.ui.Modal, title="Rate this job"):
+    work = discord.ui.TextInput(label="Work alignment (1–10)", max_length=2)
+    fit = discord.ui.TextInput(label="Documented résumé fit (1–10)", max_length=2)
+
+    def __init__(self, path, settings, message_id):
+        super().__init__(timeout=300)
+        self.path, self.settings, self.message_id = path, settings, message_id
+
+    async def interaction_check(self, interaction):
+        return await _owner_only(interaction, self.settings)
+
+    async def on_submit(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            w, f = int(self.work.value), int(self.fit.value)
+            saved = await asyncio.to_thread(applications.rate_card, self.path, self.message_id, w, f)
+            reply = (f"Saved your scores · work {w}/10 · résumé fit {f}/10. Application status unchanged."
+                     if saved else "This message is not linked to a saved job.")
+        except ValueError:
+            reply = "Use whole numbers from 1 to 10."
+        except sqlite3.Error:
+            reply = "Could not save your ratings. Please try again."
+        await interaction.edit_original_response(content=reply)
+
+
+class ApplicationHistory(discord.ui.View):
+    def __init__(self, settings, entries):
+        super().__init__(timeout=300)
+        self.settings = settings
+        self.entries = entries
+        self.start = 0
+
+    async def interaction_check(self, interaction):
+        return await _owner_only(interaction, self.settings)
+
+    def page(self):
+        end = min(self.start + 5, len(self.entries))
+        self.newer.disabled = self.start == 0
+        self.older.disabled = end == len(self.entries)
+        lines = [f"**Applications · {self.start+1}–{end} of {len(self.entries)}**"]
+        for entry in self.entries[self.start:end]:
+            name = entry.title or urlsplit(entry.url).path.rstrip("/").split("/")[-1]
+            label = _display(f"{entry.company} · {name}", 95)
+            if entry.url and len(entry.url) <= 245:
+                label = f"[{label}](<{entry.url}>)"
+            lines.append(f"{entry.date} · {label}")
+        return "\n".join(lines)
+
+    @discord.ui.button(label="Newer")
+    async def newer(self, interaction, button):
+        self.start = max(0, self.start - 5)
+        await interaction.response.edit_message(content=self.page(), view=self)
+
+    @discord.ui.button(label="Older")
+    async def older(self, interaction, button):
+        if self.start + 5 < len(self.entries):
+            self.start += 5
+        await interaction.response.edit_message(content=self.page(), view=self)
+
+
+class TrackerActions(discord.ui.View):
     def __init__(self, db_path: Path, settings: DiscordSettings) -> None:
         super().__init__(timeout=None)
         self.db_path = db_path
@@ -345,11 +442,32 @@ class PickActions(discord.ui.View):
         await interaction.response.send_message("Open the buttons on a saved pick message.", ephemeral=True)
         return False
 
-    @discord.ui.button(label="Applied", style=discord.ButtonStyle.success, custom_id="jobagent:applied")
+    @discord.ui.button(label="Log links", custom_id="jobagent:log-links", row=1)
+    async def log_links(self, interaction, button):
+        await interaction.response.send_modal(ApplicationForm(self.db_path, self.settings))
+
+    @discord.ui.button(label="History", custom_id="jobagent:history", row=1)
+    async def history(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            entries = await asyncio.to_thread(applications.history, self.db_path)
+        except sqlite3.Error:
+            await interaction.edit_original_response(content="Could not load your application history.")
+            return
+        if not entries:
+            await interaction.edit_original_response(content="No applications yet. Use Applied or Log links after applying.")
+            return
+        view = ApplicationHistory(self.settings, entries)
+        await interaction.edit_original_response(content=view.page(), view=view if len(entries) > 5 else None,
+                                                 allowed_mentions=_NO_MENTIONS)
+
+
+class PickActions(TrackerActions):
+    @discord.ui.button(label="Applied", style=discord.ButtonStyle.success, custom_id="jobagent:applied", row=0)
     async def applied(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await _record(interaction, self.db_path, interaction.message.id, "applied")
 
-    @discord.ui.button(label="Skip", style=discord.ButtonStyle.secondary, custom_id="jobagent:skip")
+    @discord.ui.button(label="Skip", style=discord.ButtonStyle.secondary, custom_id="jobagent:skip", row=0)
     async def skip(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_message(
             "Choose a skip reason.",
@@ -357,9 +475,13 @@ class PickActions(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="Later", style=discord.ButtonStyle.primary, custom_id="jobagent:later")
+    @discord.ui.button(label="Later", style=discord.ButtonStyle.primary, custom_id="jobagent:later", row=0)
     async def later(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await _record(interaction, self.db_path, interaction.message.id, "later")
+
+    @discord.ui.button(label="Rate", custom_id="jobagent:rate", row=1)
+    async def rate(self, interaction, button):
+        await interaction.response.send_modal(ScoreForm(self.db_path, self.settings, interaction.message.id))
 
 
 class SkipReasons(discord.ui.View):

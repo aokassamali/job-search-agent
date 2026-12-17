@@ -55,9 +55,15 @@ class FakeMessage:
         self.view = view
         self.edits = 0
 
-    async def edit(self, *, embed, allowed_mentions):
+    @property
+    def components(self):
+        return [SimpleNamespace(children=self.view.children)] if self.view else []
+
+    async def edit(self, *, embed, allowed_mentions, view=None):
         assert allowed_mentions.to_dict() == {"parse": []}
         self.embeds = [embed]
+        if view is not None:
+            self.view = view
         self.edits += 1
 
 
@@ -111,8 +117,9 @@ class FakeInteraction:
         assert ephemeral and thinking
         self.deferred = True
 
-    async def edit_original_response(self, *, content):
+    async def edit_original_response(self, *, content, view=None, allowed_mentions=None):
         assert self.deferred
+        self.view = view
         self.reply = content
 
 
@@ -159,7 +166,8 @@ def test_delivery_links_ranked_picks_and_updates_an_empty_notice(database, sampl
         ):
             assert text in embed.description
         assert "Work with product" not in embed.description
-        assert [button.label for button in post.view.children] == ["Applied", "Skip", "Later"]
+        assert [button.label for button in post.view.children if button.row == 0] == ["Applied", "Skip", "Later"]
+        assert [button.label for button in post.view.children if button.row == 1] == ["Log links", "History", "Rate"]
         assert post.view.is_persistent()
         assert summary.embeds[0].description == "Ranked picks today · 1"
         _, ids = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
@@ -183,7 +191,7 @@ def test_empty_day_posts_one_summary_on_reruns(database, sample_data):
         assert await _deliver(database, sample_data, channel) == 0
         assert await _deliver(database, sample_data, channel) == 0
         notice, = channel.posts
-        assert notice.view is None
+        assert [item.label for item in notice.view.children] == ["Log links", "History"]
         assert notice.embeds[0].description == "No qualifying picks today."
 
     asyncio.run(run())
@@ -456,6 +464,9 @@ def test_discord_login_serializes_buttons_and_deduplication_nonce(database, samp
             assert [button["custom_id"] for button in pick["components"][0]["components"]] == [
                 "jobagent:applied", "jobagent:skip", "jobagent:later",
             ]
+            assert [b["custom_id"] for b in pick["components"][1]["components"]] == [
+                "jobagent:log-links", "jobagent:history", "jobagent:rate",
+            ]
             _, ids = read_daily_picks(database, config, now=NOW)
             assert ids == {job_id: "1001"}
 
@@ -598,3 +609,70 @@ def test_post_once_updates_empty_digest_and_exits_without_a_gateway(database, sa
     assert len(channel.posts) == 2 and original.edits == 1
     assert "1 verified stretch shown separately" in original.embeds[0].description
     assert "Recent unshown jobs" not in original.embeds[0].description
+
+
+def test_upgrade_attaches_tracker_to_existing_pick_without_reposting(database, sample_data, add_pick):
+    add_pick("ds")
+    channel = FakeChannel()
+
+    async def run():
+        assert await _deliver(database, sample_data, channel) == 1
+        original, = channel.posts
+        original.view = None
+        assert await _deliver(database, sample_data, channel) == 0
+        assert original.view.is_persistent()
+        assert "Log links" in [button.label for button in original.view.children]
+        assert await _deliver(database, sample_data, channel) == 0
+        assert len(channel.posts) == 1 and original.edits == 1
+
+    asyncio.run(run())
+
+
+def test_tracker_forms_owner_history_and_separate_rating(database, sample_data, add_pick):
+    from jobagent.applications import history
+
+    channel = FakeChannel()
+
+    async def run():
+        await _deliver(database, sample_data, channel)
+        summary, = channel.posts
+        assert summary.view.is_persistent()
+        stranger = FakeInteraction(151, summary, user_id=32)
+        await _click(summary.view, "Log links", stranger)
+        assert stranger.modal is None
+        click = FakeInteraction(152, summary)
+        await _click(summary.view, "Log links", click)
+        assert not await click.modal.interaction_check(FakeInteraction(153, summary, channel_id=93))
+        click.modal.links._value = "\n".join(f"https://example.org/jobs/{i}" for i in range(7))
+        submit = FakeInteraction(154, summary)
+        assert await click.modal.interaction_check(submit)
+        await click.modal.on_submit(submit)
+        assert "7 new" in submit.reply and len(history(database)) == 7
+        await click.modal.on_submit(submit)
+        assert "7 already" in submit.reply
+        await _click(summary.view, "History", submit)
+        assert "1–5 of 7" in submit.reply and submit.view
+        assert not await submit.view.interaction_check(stranger)
+        submit.view.start = 5
+        assert "6–7 of 7" in submit.view.page()
+        add_pick("biz")
+        await _deliver(database, sample_data, channel)
+        card = channel.posts[-1]
+        score = FakeInteraction(155, card)
+        await _click(card.view, "Rate", score)
+        assert not await score.modal.interaction_check(stranger)
+        score.modal.work._value, score.modal.fit._value = "8", "11"
+        await score.modal.on_submit(score)
+        assert "1 to 10" in score.reply
+        score.modal.fit._value = "6"
+        await score.modal.on_submit(score)
+        assert "8/10" in score.reply and "6/10" in score.reply
+        assert not _feedback(database)
+        await _click(card.view, "Applied", FakeInteraction(156, card))
+        assert len(history(database)) == 8
+        assert _feedback(database) == [("applied", None, None, "156")]
+        with connect_db(database) as db:
+            saved = db.execute("SELECT work,fit,agent_work,agent_fit FROM card_ratings").fetchall()
+            assert saved == [(8, 6, 7, 8)]
+
+    asyncio.run(run())

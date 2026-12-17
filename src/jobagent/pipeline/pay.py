@@ -20,6 +20,9 @@ class Band:
 _FACTORS = {"annual": 1, "annually": 1, "year": 1, "yearly": 1, "annum": 1, "yr": 1,
             "month": 12, "monthly": 12, "week": 52, "weekly": 52, "fortnightly": 26,
             "biweekly": 26, "bi weekly": 26, "hour": 2080, "hourly": 2080, "hr": 2080}
+# A five-digit USD hourly rate usually means that annual pay was mislabeled.
+# Discard that unit claim. Only independent posting text can restore the range.
+_HOURLY_SANITY_LIMIT = 10_000
 _CASH = re.compile(r"\b(?:ote|on[ -]target earnings|total (?:cash )?compensation|bonus(?:es)?|equity|commissions?|stipend|budget|revenue|grant|funding|valuation)\b", re.I)
 _PAY = re.compile(r"\b(?:salary|wages?|base (?:pay|compensation|range)|pay (?:range|rate)|hourly (?:pay|rate)|annual(?:ly)?|per year|per hour)\b", re.I)
 _FOREIGN = re.compile(r"(?:\b(?:CAD|AUD|NZD|SGD|HKD|MXN|EUR|GBP|INR|Canadian|Australian)\b|(?:CA|AU|NZ|HK|C|A)\$|[€£₹])", re.I)
@@ -61,6 +64,8 @@ def annual_band(low, high, currency, interval, region="", *, work_schedule="") -
         if value is None:
             endpoints.append(None)
         elif type(value) in (int, float) and isfinite(value) and value > 0:
+            if hourly and value >= _HOURLY_SANITY_LIMIT:
+                return None
             endpoints.append(round(value * factor, 2))
         else:
             return None
@@ -154,6 +159,14 @@ def encode_bands(bands) -> str | None:
 def assess_salary(encoded: str | None, description: str, floor: float, markets: tuple[str, ...],
                   location: str = "") -> tuple[str, str]:
     bands = [Band(*row) for row in json.loads(encoded)] if encoded else list(text_bands(description))
+    if encoded and any(b.hourly for b in bands):
+        # Old records already contain annualized amounts. Recheck those in place
+        # without rewriting history or annualizing the same number a second time.
+        hours = hours_per_week(description) or (40, 40)
+        bands = [b for b in bands if not b.hourly or all(
+            value is None or value < _HOURLY_SANITY_LIMIT * 52 * weekly
+            for value, weekly in zip((b.low, b.high), hours)
+        )]
     if encoded and not bands:
         # Older rows stored [] on a parse miss. A missing part-time schedule may
         # also have suppressed an hourly band, so never infer its hours here.

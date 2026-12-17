@@ -45,3 +45,28 @@ Each pick has **Applied**, **Skip**, and **Later** buttons. Choose a reason afte
 Stop the manual bot with Ctrl+C before installing the scheduled service. For a manual scoring update, rerun `triage` and `select`, then restart `post`. It updates existing cards for today's retained picks, marks superseded cards, and posts new picks. Feedback on an earlier card stays linked to its original job.
 
 The scheduled service listens for button clicks around the clock while the PC is running. For health reports, create a second private text channel such as `#board`, give the bot the same four channel permissions, and put its numeric ID in `DISCORD_BOARD_CHANNEL_ID` in `.env`. Leaving the value blank keeps health reports local. See the [WSL scheduling guide](scheduling.md).
+
+## Application history and ratings
+
+The existing bot needs no new permissions. Restart the updated service. The next daily delivery includes the new controls. To refresh today's retained picks immediately, run `uv run --offline --no-sync --env-file .env jobagent post --once`. This also runs normal selection and can send newly available picks. It exits after delivery.
+
+- **Applied** logs the job on the card after you submit it. You can follow a **Later** click with **Applied**.
+- **Log links** opens a private form. Paste public job pages, one per line, up to 4,000 characters in total. Submit only jobs you applied to. The confirmation counts new and repeated links. If one line is invalid, correct that line and submit the whole batch again.
+- **History** shows five per page, newest first, including previous Applied clicks. Dates use your computer's local time when logged. Until a source matches an external link, history shows its site and link. The CLI export includes long URLs that do not fit in the Discord preview.
+- **Rate** on a pick or stretch records two whole numbers from 1 to 10. Score interest in the work and documented résumé fit separately. Rating again updates your scores. The agent stores the available model scores separately. Applications and skip reasons never change ratings.
+
+Forms and private replies pass through Discord. Paste only public posting links. Keep confirmation pages, private application portals, account links and credentials out of the form. Use the WSL commands below to bypass Discord. Logging never opens the links, contacts an employer or starts the model. SQLite stores history and ratings in your ignored `data/agent.db`.
+
+The tracker recognizes common tracking parameters, some job-board URL variants and previously verified destinations. A later exact match during discovery or link verification marks the opening applied and keeps it out of the unshown shortlist. Different sites' URLs can remain separate until the agent can match them. For best results, use the employer's public posting URL.
+
+### WSL alternative
+
+Run `uv run --offline --no-sync jobagent applied`, paste one public job URL per line, then press Enter on a blank line. Or pass one or more quoted URLs as arguments. These commands list history and optionally export it into the local data directory.
+
+```sh
+uv run --offline --no-sync jobagent applications
+uv run --offline --no-sync jobagent applications --csv > data/applications.csv
+uv run --offline --no-sync jobagent ratings > data/ratings.jsonl
+```
+
+The ratings export excludes the posting body unless you add `--with-posting`. It omits résumé text, traces, application history and skip notes. Card ratings carry `independent=false` because the model's scores were visible before rating. Keep them separate from blind evaluation cases. No training runs automatically.

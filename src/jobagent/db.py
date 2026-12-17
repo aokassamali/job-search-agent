@@ -6,13 +6,14 @@ import json
 from pathlib import Path
 import sqlite3
 
+from jobagent import applications
 from jobagent.pipeline.identity import posting_aliases, url_aliases
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -235,7 +236,8 @@ def initialize_db(path: Path) -> None:
             external_id TEXT PRIMARY KEY, first_seen TEXT NOT NULL, posted TEXT, preview TEXT,
             tried TEXT, job_id INTEGER REFERENCES jobs(id), closed INTEGER NOT NULL DEFAULT 0
         ) STRICT""")
-        if version in (11, 12, 13, 14, 15, 16):
+        if 11 <= version <= 17:
+            applications.upgrade(connection)
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         if version == 0:
@@ -252,6 +254,7 @@ def initialize_db(path: Path) -> None:
             raise DatabaseSchemaError(f"Expected database schema {SCHEMA_VERSION}, found {version}.")
         for statement in _DISCOVERY_SCHEMA:
             connection.execute(statement)
+        applications.upgrade(connection)
         if version:
             connection.execute("""INSERT OR IGNORE INTO employer_board_plan(run_date,board_key)
                 SELECT r.run_date, s.key FROM runs r, json_each(r.counts, '$.sources') s
@@ -346,9 +349,15 @@ def save_jobs(path: Path, jobs: list[Job]) -> int:
         return sum(store_job(connection, job)[1] for job in jobs)
 
 
-def _remember_aliases(connection, job_id, keys):
+def _remember_aliases(connection, job_id, keys, url=None):
     connection.executemany("INSERT OR IGNORE INTO job_aliases(alias,job_id) VALUES (?,?)",
                            ((key, job_id) for key in keys))
+    for key in keys:
+        if key.startswith("url:"):
+            applications.index_link(connection, job_id, "https://" + key[4:])
+    if url and "#" in url:
+        # A single-page board can put the job ID in a fragment route.
+        applications.index_link(connection, job_id, url)
 
 
 def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | None = None,
@@ -411,7 +420,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
         """, (job.posted_at, job.ats, row[0], job.url, job.source, job.source))
         if external_id and job.raw_text:
             connection.execute("UPDATE jobs SET raw_text=? WHERE id=? AND raw_text=''", (job.raw_text, row[0]))
-        _remember_aliases(connection, row[0], keys)
+        _remember_aliases(connection, row[0], keys, job.url)
         return row[0], False
     cursor = connection.execute("""
         INSERT INTO jobs (source, company, title, location, url, ats, posted_at, raw_text, dedupe_key, expires_at, salary_bands)
@@ -419,7 +428,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
     """, asdict(job))
     if first_seen:
         connection.execute("UPDATE jobs SET first_seen_at=? WHERE id=?", (first_seen, cursor.lastrowid))
-    _remember_aliases(connection, cursor.lastrowid, keys)
+    _remember_aliases(connection, cursor.lastrowid, keys, job.url)
     return cursor.lastrowid, True
 
 

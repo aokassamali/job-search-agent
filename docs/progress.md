@@ -458,3 +458,15 @@ Version 0.0.32 handles the live detail tool's `ids` input. An array with an expl
 The previous build reproduced the reported failure on a synthetic SQLite inventory with four completed pages, 80 distinct IDs, 75 waiting, seven requests and zero detail calls. On the same database, the fix imported 12 fixture descriptions with zero new searches. A simulated five-ID maximum produced batches of five, five and two. The next rerun used no requests. All 741 offline tests passed, including missing IDs, timeouts, per-ID accounting and alternate response formats.
 
 The actual detail response and eligible count still need an authenticated fetch from the installed WSL clone. Reuse the saved grant and database. No account, real postings, inference or Discord messages were needed to replay this failure.
+
+## Application links, owner ratings and posting checks
+
+Version 0.0.33 upgrades the private database to schema 18. The Discord owner can record completed applications on picks or paste public URLs into a modal, including on empty days. History combines prior Applied clicks and pasted links. Logging is offline. Duplicate pastes preserve the original date. A later inventory or verified destination match associates the link with the opening and removes it from future consideration. Selection continues to the next candidate if this happens during link verification. WSL also supports `applied`, `applications` and CSV output.
+
+Optional Rate inputs keep work alignment and documented résumé fit separate from application actions. A local JSONL export pairs these judgments with available model scores. Ratings made after seeing a card are identified as assisted. No fine-tuning, automatic policy changes or inference from skipped jobs runs here.
+
+A source can label five-digit annual amounts as hourly, inflating pay 2,080-fold. The pay screen now discards implausible hourly units on new and cached listings, rechecks posting text and reports unverified pay when it lacks reliable evidence. Display suppresses an inferred onsite suffix on a location that already mentions remote work. A single generic qualification pass gets an explicit coverage warning. The tenure screen distinguishes a stated no-degree substitute from a mandatory minimum. Thresholds, scheduled feeds and request budgets are unchanged.
+
+All 766 offline tests passed. The tests cover owner and channel checks, persistent buttons, refresh and crash recovery, repeated and concurrent pastes, hidden input on validation failure, rating edits, link matching during selection and pay fallback. A separate synthetic schema 17 upgrade kept 5,000 jobs and all 200 existing applications. Pasting 300 employer links added 100 and recognized 200. Repeating the paste added zero. SQLite integrity and foreign key checks passed.
+
+The installed WSL database, live Discord interactions and actual source pay metadata still need local verification. After the service update, use History to confirm prior Applied clicks. On a real application, log it once and check that a second paste counts as already recorded. No live messages, applications, credentials or private profiles were used in these tests.

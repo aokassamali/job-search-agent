@@ -268,7 +268,10 @@ def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, p
         for row in sorted(candidates, key=lambda item: _rank_key(item, target_names)):
             if not remaining:
                 break
-            if availability.cached_check(conn, row, now) == "active":
+            # A freshly verified destination may match an application logged by URL.
+            if availability.cached_check(conn, row, now) == "active" and not conn.execute(
+                "SELECT 1 FROM feedback WHERE job_id=?", (row["id"],)
+            ).fetchone():
                 remaining -= 1
 
 
@@ -488,15 +491,26 @@ def _as_pick(row: sqlite3.Row, policy: FilterPolicy, rules: SelectionRules) -> P
                               policy.markets, row["location"] or "")[1] if policy.minimum_annual_base_usd else None
     geo = classify_location(row["location"], row["raw_text"], policy.radius_miles, policy.markets)
     mode = "remote" if geo == "us_remote" else row["work_mode"]
-    if mode == "remote" and geo != "us_remote":
+    if (mode == "remote" and geo != "us_remote") or (
+        mode == "onsite" and "remote" in words(row["location"] or "").split()
+    ):
+        # A multi-office location can include a remote option. Leave the source
+        # label visible without appending a contradictory inferred mode.
         mode = None
     market = None
     if policy.secondary_alignment:
         floor = _work_floor(row, policy, rules)
         tier = "Secondary market" if floor > rules.alignment else "Core market or US remote"
         market = f"{tier} · work ≥{floor}/10"
+    reason = row["reason"]
+    # This fallback means there was a single check and no specific evidence
+    # pair to display. It is not confirmation of the full job requirements.
+    if reason.endswith("The qualification check passed."):
+        reason = reason.removesuffix("The qualification check passed.") + (
+            "Only one criterion was checked. Verify the full requirements in the posting."
+        )
     return Pick(
         row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], mode,
-        row["track"], row["fit"], row["work_alignment"], ats, effort, row["reason"], tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
+        row["track"], row["fit"], row["work_alignment"], ats, effort, reason, tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
         bool(row["review_flag"]),
     )
