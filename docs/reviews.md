@@ -1,0 +1,42 @@
+# Building examples for the job scorer
+
+The goal is to measure two judgments separately. A role can be fascinating and still require experience your résumé does not document. Use these two questions.
+
+1. How much would you want to do the work itself? Ignore the pay, location and employer brand.
+2. How well does your résumé substantiate the duties and requirements? Count specific evidence. Distinguish a project from employment, and a related accomplishment from years of specialist experience.
+
+Use the full description, including any additional requirements. A score of 8 or above on fit means you consider yourself a strong match. A 7 can mean a credible stretch. An optional short note can identify a decisive qualification or explain why a skill transfers. Pass if there is too little information. Application decisions, replies and rejections do not assign scores.
+
+## How the examples are selected
+
+The same local batch is available in [Discord](discord.md#blind-review-setup) and through `jobagent reviews --practice`. It uses the configured local day and checks existing eligibility rules, stored deadlines, known closures, prior application activity and previous recommendations. The service sends practice cards after successful scheduled delivery, including an empty digest. There is no backfill of missed days.
+
+A typical draw includes two jobs a point or two below the fit cutoff, a different miss, an unscored posting and a random eligible job. The draw fills shortages from the remaining inventory and shuffles the display order. It can produce fewer than five if there are too few eligible unseen descriptions. This deliberately samples difficult cases. The resulting error rates describe the reviewed examples and cannot estimate the quality of the entire job market.
+
+SQLite freezes the text and the available agent scores at draw time. It deduplicates normalized employer and title pairs and identical descriptions. An unscored job can still get owner labels. If the agent assigned the other track and skipped résumé scoring, its placeholder fit value is excluded from comparisons.
+
+## Check progress and export
+
+```sh
+uv run --offline --no-sync jobagent reviews
+```
+
+The report separates training, held-out, skipped, pending and exposed examples from ordinary Discord ratings. It reports mean absolute score errors on comparable training examples and counts jobs crossing the fit cutoff of 8 in either direction. Stored agent scores can span several rubric versions. Re-score paired examples under a fixed baseline before making a model decision.
+
+The batch can include a job later recommended by the production system. If that happens before the owner rates it, its rating is kept separately. A rating saved before the recommendation is protected from subsequent edits. Ordinary daily and stretch ratings stay in `jobagent ratings` because those cards display model scores.
+
+The following optional commands write private JSONL datasets to the ignored data directory.
+
+```sh
+umask 077
+uv run --offline --no-sync jobagent reviews --export train > data/reviews-train.jsonl
+uv run --offline --no-sync jobagent reviews --export holdout > data/reviews-holdout.jsonl
+```
+
+Each row contains the local job ID, company, title, stored description, two owner scores and optional note. A deterministic hash of the normalized employer name assigns roughly one employer in five to the held-out set. The actual fraction of jobs can vary. Keep held-out companies out of training and prompt iteration. The exports omit model predictions, résumé files, application history, contacts, links and credentials. Review your own notes before sharing anything. The export contains labels for future work and has no automatic training or upload step.
+
+## First model experiment
+
+Check the first 25–30 independent ratings for score range, mistakes and missing examples. Around 100 total ratings, inspect how many strong and weak fits are represented and whether both partitions include enough examples near the cutoff. These are planning targets. Preserve a separate private résumé and goals version for the comparison. Use the same inputs for direct Qwen, the existing hybrid pipeline and a candidate adapter.
+
+For work and fit, compare errors separately. At the fit threshold of 8, count strong matches recovered and extra false positives. Check missed mandatory degrees, specialized tenure and unsupported production claims individually. Keep the held-out cases untouched until the candidate is fixed. Review the results with the owner before changing the nightly scorer.

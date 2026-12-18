@@ -742,3 +742,131 @@ def test_failed_contact_lookup_never_retries_card_delivery(database, sample_data
         assert await bot.send_selection(selection, linked) == 1
         assert len(channel.posts) == len(attempts) == 1
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("value,expected", [("", None), ("#reviews", None), ("102", None), ("104", None), ("105", 105)])
+def test_review_channel_must_be_separate_and_misconfiguration_leaves_shortlist_enabled(value, expected):
+    settings = load_discord_settings({
+        "DISCORD_BOT_TOKEN": SETTINGS.token, "DISCORD_OWNER_ID": "101", "DISCORD_DAILY_CHANNEL_ID": "102",
+        "DISCORD_BOARD_CHANNEL_ID": "104", "DISCORD_REVIEW_CHANNEL_ID": value,
+    })
+    assert settings.channel_id == 102 and settings.board_channel_id == 104
+    assert settings.review_channel_id == expected
+
+
+def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_reviews(
+        database, sample_data, postings, monkeypatch):
+    from jobagent.discord_bot import ReviewActions, deliver_reviews
+    from jobagent.pipeline import reviews
+
+    config = sample_data.parent / "config.yaml"
+    settings = replace(SETTINGS, review_channel_id=109)
+    for i in range(5):
+        job = replace(Job(**postings[0]), title=f"Data Analyst {i}", location="Seattle, WA",
+                      url=f"https://example.org/post/{i}", posted_at=NOW.isoformat(), dedupe_key=f"role{i}",
+                      raw_text="Responsibilities\n" + ("Analyze product growth. " * 200) + f"Final details {i}")
+        save_jobs(database, [job])
+        save_job_score(database, i+1, "secret-model", {
+            "track": "da", "fit": 6, "work_alignment": 7, "work_mode": "onsite", "years_required": None,
+            "reason": "Secret résumé reason", "evidence": ["Secret evidence"], "flags": [],
+        })
+
+    def items():
+        return reviews.batch(database, config, now=NOW)
+
+    async def run():
+        channel = FakeChannel()
+        with pytest.raises(ValueError, match="separate"):
+            await deliver_reviews(channel, database, settings, items(), BOT_ID)
+        channel.id = 109
+        original = reviews.link
+        def interrupt(*args):
+            raise OSError("fixture failure after send")
+        monkeypatch.setattr(reviews, "link", interrupt)
+        with pytest.raises(OSError):
+            await deliver_reviews(channel, database, settings, items(), BOT_ID)
+        channel.nonces.clear()
+        monkeypatch.setattr(reviews, "link", original)
+        assert await deliver_reviews(channel, database, settings, items(), BOT_ID) == 4
+        assert await deliver_reviews(channel, database, settings, items(), BOT_ID) == 0
+        assert len(channel.posts) == 5
+        assert all(m.view.is_persistent() for m in channel.posts)
+        payload = str([m.embeds[0].to_dict() for m in channel.posts])
+        assert "Practice" in payload and all(t not in payload for t in ("6/10", "7/10", "Secret", "secret-model"))
+        message = channel.posts[0]
+        view = ReviewActions(database, settings)
+        assert [b.label for b in view.children] == ["Full posting", "Rate", "Can't judge"]
+        impostor = FakeInteraction(200, message, user_id=700, channel_id=109)
+        wrong = FakeInteraction(201, message)
+        for denied in (impostor, wrong):
+            await _click(view, "Rate", denied)
+            assert not denied.modal and "owner" in denied.reply
+        unknown = FakeInteraction(202, FakeMessage(1000099, message.embeds[0]), channel_id=109)
+        await _click(view, "Rate", unknown)
+        assert unknown.modal is None and "not linked" in unknown.reply
+        read = FakeInteraction(203, message, channel_id=109)
+        read.send_message = AsyncMock()
+        await _click(view, "Full posting", read)
+        args = read.send_message.await_args.kwargs
+        assert args["ephemeral"] and args["allowed_mentions"].to_dict() == {"parse": []}
+        pages = args["view"]
+        assert len(pages.pages) > 1 and "Final details" in pages.pages[-1]
+        assert not await pages.interaction_check(impostor)
+        read.edit_message = AsyncMock()
+        await _click(pages, "Next", read)
+        assert pages.index == 1 and len(read.edit_message.await_args.kwargs["content"]) <= 2000
+
+        owner = FakeInteraction(204, message, channel_id=109)
+        await _click(view, "Rate", owner)
+        modal = owner.modal
+        assert not await modal.interaction_check(wrong)
+        assert await modal.interaction_check(owner)
+        modal.work._value, modal.fit._value = "12", "6"
+        await modal.on_submit(owner)
+        assert "whole numbers" in owner.reply
+        modal.work._value, modal.note._value = "9", "Independent project only."
+        await modal.on_submit(owner)
+        assert "1/5 reviewed" in owner.reply
+        passed = FakeInteraction(205, channel.posts[-1], channel_id=109)
+        await _click(view, "Can't judge", passed)
+        assert "2/5 reviewed" in passed.reply
+        assert not _feedback(database)
+        assert not save_discord_feedback(database, message_id=str(message.id), interaction_id="208", action="skip")
+        exported = [*reviews.export(database, "train"), *reviews.export(database, "holdout")]
+        assert len(exported) == 1 and exported[0]["note"] == "Independent project only."
+    asyncio.run(run())
+
+
+def test_discord_review_buttons_serialize_and_register_on_login(database, sample_data, postings, monkeypatch):
+    from jobagent.discord_bot import ReviewActions
+    from jobagent.pipeline import reviews
+
+    settings = replace(SETTINGS, review_channel_id=109)
+    save_jobs(database, [replace(Job(**postings[0]), title="Data Scientist", url="https://example.org/job/41",
+                                location="San Francisco, CA", posted_at=NOW.isoformat())])
+    batch = reviews.batch(database, sample_data.parent / "config.yaml", now=NOW)
+    author = {"id": str(BOT_ID), "username": "Fixture", "discriminator": "0", "avatar": None, "bot": True}
+    async def run():
+        bot = JobAgentBot(database, settings)
+        monkeypatch.setattr(bot.http, "static_login", AsyncMock(return_value=author))
+        monkeypatch.setattr(bot, "application_info", AsyncMock(return_value=SimpleNamespace(
+            id=BOT_ID, flags=0, interactions_endpoint_url=None)))
+        monkeypatch.setattr(bot.http, "get_channel", AsyncMock(return_value={
+            "id": "109", "type": 0, "name": "practice", "guild_id": "120", "position": 0, "permission_overwrites": [],
+        }))
+        monkeypatch.setattr(bot.http, "logs_from", AsyncMock(return_value=[]))
+        async def send(channel_id, *, params):
+            assert channel_id == 109
+            payload = params.payload
+            assert payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse": []}
+            assert [b["custom_id"] for b in payload["components"][0]["components"]] == [
+                "jobagent:review:read", "jobagent:review:rate", "jobagent:review:pass"]
+            return {"id": "1088", "type": 0, "content": "", "author": author, "embeds": payload["embeds"],
+                    "components": payload["components"]}
+        monkeypatch.setattr(bot.http, "send_message", send)
+        async with bot:
+            await bot.login(settings.token)
+            assert any(isinstance(v, ReviewActions) for v in bot.persistent_views)
+            assert await bot.send_reviews(batch) == 1
+            assert reviews.by_message(database, 1088).job_id == batch[0].job_id
+    asyncio.run(run())

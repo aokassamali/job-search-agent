@@ -7,11 +7,39 @@ import os
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from jobagent.discord_bot import JobAgentBot, load_discord_settings
+from jobagent.pipeline import reviews
 from jobagent.pipeline.selection import delivery_picks
-from jobagent.scheduler import Pipeline, scheduler_lock
+from jobagent.scheduler import Night, Pipeline, Result, scheduler_lock
 
 
-async def _tick(pipeline, get_bot, board_enabled):
+async def _daily_reviews(pipeline, get_bot, *, clock=lambda: datetime.now(UTC)):
+    # Run after the main receipts exist. This also catches a restart after the
+    # morning post without revisiting the shortlist or backfilling old days.
+    now = clock()
+    local = now.astimezone(pipeline.schedule.zone)
+    if local.time() < pipeline.schedule.post:
+        return
+    night = Night(pipeline.db, local.date(), clock)
+    post = night.stages.get("post")
+    if not post or post.status != "succeeded":
+        return
+
+    async def send(previous):
+        try:
+            items = await asyncio.to_thread(reviews.batch, pipeline.db, pipeline.config, now=now)
+            sent = 0
+            if any(not item.done and not item.receipt for item in items):
+                bot = await get_bot()
+                sent = await bot.send_reviews(items)
+            return Result(counts={"examples": len(items), "new_messages": sent})
+        except Exception as error:
+            # Do not put a provider response, job text or a secret in run history.
+            return Result("failed", error=f"Review delivery failed ({type(error).__name__}). Check the review channel.")
+
+    return await night.step("reviews", send)
+
+
+async def _tick(pipeline, get_bot, board_enabled, review_enabled=False):
     async def deliver(now):
         bot = await get_bot()
         selection, linked = await asyncio.to_thread(delivery_picks, pipeline.db, pipeline.config, now=now,
@@ -22,11 +50,15 @@ async def _tick(pipeline, get_bot, board_enabled):
         bot = await get_bot()
         return await bot.send_health(day, summary, linked)
 
-    return await pipeline.tick(deliver, report if board_enabled else None)
+    result = await pipeline.tick(deliver, report if board_enabled else None)
+    if review_enabled:
+        await _daily_reviews(pipeline, get_bot)
+    return result
 
 
 async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
     board_enabled = settings.board_channel_id is not None
+    review_enabled = settings.review_channel_id is not None
     if once:
         async with JobAgentBot(pipeline.db, settings) as bot:
             async def get_bot():
@@ -34,7 +66,7 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
                     await bot.login(settings.token)
                 return bot
 
-            return await _tick(pipeline, get_bot, board_enabled)
+            return await _tick(pipeline, get_bot, board_enabled, review_enabled)
 
     available = asyncio.Event()
     active = None
@@ -50,7 +82,7 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
 
     scheduler = AsyncIOScheduler(timezone=pipeline.schedule.zone)
     # Reconcile the due local date immediately and after sleep, clock changes, or a restart.
-    scheduler.add_job(_tick, "interval", minutes=1, args=(pipeline, get_bot, board_enabled),
+    scheduler.add_job(_tick, "interval", minutes=1, args=(pipeline, get_bot, board_enabled, review_enabled),
                       next_run_time=datetime.now(UTC), coalesce=True, misfire_grace_time=None, max_instances=1)
     scheduler.start()
     try:

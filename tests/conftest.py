@@ -11,7 +11,7 @@ from jobagent.db import initialize_db
 def offline_shortlist(monkeypatch):
     # Integration fixtures can use local stub servers. A changed search path
     # must never silently fall through to a real service or an owner's keys.
-    for name in ("MONID_API_KEY", "EXA_API_KEY", "HEADCOUNT_LABS_API_KEY"):
+    for name in ("MONID_API_KEY", "EXA_API_KEY", "HEADCOUNT_LABS_API_KEY", "DISCORD_REVIEW_CHANNEL_ID"):
         monkeypatch.delenv(name, raising=False)
     original = socket.getaddrinfo
 

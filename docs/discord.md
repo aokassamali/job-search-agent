@@ -71,6 +71,20 @@ uv run --offline --no-sync jobagent ratings > data/ratings.jsonl
 
 The ratings export excludes the posting body unless you add `--with-posting`. It omits résumé text, traces, application history and skip notes. Card ratings carry `independent=false` because the model's scores were visible before rating. Keep them separate from blind evaluation cases. No training runs automatically.
 
+## Blind review setup
+
+1. In your private Discord server create a regular text channel such as `#job-reviews`. Use a separate channel from daily recommendations and run health. Give the same bot View Channel, Read Message History, Send Messages and Embed Links. Enable Developer Mode in Discord settings if needed, then right-click the channel and copy its ID.
+2. In the WSL clone run `nano .env` and add `DISCORD_REVIEW_CHANNEL_ID=123456789012345678` using the actual channel ID. Save with Ctrl+O, Enter, Ctrl+X. Keep the existing owner ID, token and other settings.
+3. Restart the updated service with `systemctl --user restart jobagent.service`. If today's scheduled digest already succeeded, the next service check can send today's reviews. Otherwise expect them after the morning digest. No extra bot, subscription or model server is required.
+
+Only the owner can use these controls in the configured review channel. The selected company, role, posting excerpt and link are visible to everyone permitted to read that channel. Full text and modal responses pass through Discord. Use the terminal instead if you prefer to keep reviews entirely in WSL.
+
+- **Full posting** opens the saved description privately, including any extra qualifications near the bottom. Use Previous and Next to read long postings. Openings are sampled for practice without a live availability check.
+- **Rate** saves work alignment and documented résumé fit separately. Add a short reason if it helps, leaving out private details. You can correct scores before the role becomes a recommendation.
+- **Can't judge** leaves the example out of training. This has no effect on the application queue.
+
+You can still review an earlier card after the next day starts. A practice rating or pass stays separate from an application. Log any actual application using the daily channel. The [evaluation guide](reviews.md) explains how to check progress and export labels.
+
 ## Private contact research
 
 Add either or both keys to the existing private WSL environment file. Keep them out of source control, Discord and shared logs.

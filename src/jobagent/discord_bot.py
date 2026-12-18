@@ -17,7 +17,8 @@ from jobagent import applications
 from jobagent.db import (
     link_pick_message, link_stretch_message, save_discord_feedback, stretch_receipts, superseded_pick_deliveries,
 )
-from jobagent.pipeline import contacts
+from jobagent.pipeline import contacts, reviews
+from jobagent.pipeline.descriptions import role_description
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
 from jobagent.scheduler import deferred_scores, discovery_summary, read_stages, scoring_summary
@@ -45,6 +46,7 @@ class DiscordSettings:
     channel_id: int
     board_channel_id: int | None = None
     zone: ZoneInfo = ZoneInfo("America/Los_Angeles")
+    review_channel_id: int | None = None
 
 
 def load_discord_settings(environ: Mapping[str, str]) -> DiscordSettings:
@@ -55,7 +57,17 @@ def load_discord_settings(environ: Mapping[str, str]) -> DiscordSettings:
     board = _discord_id(environ, "DISCORD_BOARD_CHANNEL_ID") if environ.get("DISCORD_BOARD_CHANNEL_ID", "").strip() else None
     if board == daily:
         raise ValueError("Use a separate status channel for DISCORD_BOARD_CHANNEL_ID or leave it empty.")
-    return DiscordSettings(token, _discord_id(environ, "DISCORD_OWNER_ID"), daily, board)
+    review = None
+    if environ.get("DISCORD_REVIEW_CHANNEL_ID", "").strip():
+        try:
+            review = _discord_id(environ, "DISCORD_REVIEW_CHANNEL_ID")
+            if review in (daily, board):
+                raise ValueError("Choose a separate channel.")
+        except ValueError:
+            # A typo in optional practice settings must never disable daily delivery.
+            review = None
+            logging.getLogger(__name__).warning("Blind reviews disabled. Set DISCORD_REVIEW_CHANNEL_ID to a separate channel ID.")
+    return DiscordSettings(token, _discord_id(environ, "DISCORD_OWNER_ID"), daily, board, review_channel_id=review)
 
 
 def _discord_id(environ: Mapping[str, str], key: str) -> int:
@@ -111,6 +123,8 @@ class JobAgentBot(discord.Client):
         if self.application and self.application.interactions_endpoint_url:
             raise ValueError("Clear Interactions Endpoint URL in the Discord Developer Portal to receive button clicks.")
         self.add_view(PickActions(self.db_path, self.settings))
+        if self.settings.review_channel_id:
+            self.add_view(ReviewActions(self.db_path, self.settings))
         if self.selection is not None:
             sent = await self.send_selection(self.selection, self.delivered)
             print(f"Discord sent {sent} new job cards for {self.selection.date}. Keep this command running for feedback.", flush=True)
@@ -132,6 +146,12 @@ class JobAgentBot(discord.Client):
         except Exception:
             logging.getLogger(__name__).warning("Contact research unavailable. Retry privately from the job card.")
         return sent
+
+    async def send_reviews(self, items):
+        if not self.settings.review_channel_id or self.user is None:
+            raise ValueError("A separate review channel and a logged-in bot are required.")
+        channel = await self.text_channel(self.settings.review_channel_id)
+        return await deliver_reviews(channel, self.db_path, self.settings, items, self.user.id)
 
     async def send_health(self, day, summary: str, linked: str | None) -> str:
         if self.settings.board_channel_id is None or self.user is None:
@@ -344,8 +364,9 @@ def _display(value: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-async def _owner_only(interaction: discord.Interaction, settings: DiscordSettings) -> bool:
-    if interaction.user.id == settings.owner_id and interaction.channel_id == settings.channel_id:
+async def _owner_only(interaction: discord.Interaction, settings: DiscordSettings, *, review=False) -> bool:
+    channel = settings.review_channel_id if review else settings.channel_id
+    if channel and interaction.user.id == settings.owner_id and interaction.channel_id == channel:
         return True
     await interaction.response.send_message("This feedback is reserved for the job agent owner.", ephemeral=True)
     return False
@@ -615,3 +636,141 @@ async def _record(
         label = _ACTION_LABELS[recorded]
         reply = f"Saved as {label}." if created else f"Already recorded as {label}."
     await interaction.edit_original_response(content=reply)
+
+
+async def deliver_reviews(channel, path, settings, items, bot_id):
+    """Reconcile the day's blind cards independently of picks and their receipts."""
+    if channel.id != settings.review_channel_id or channel.id in (settings.channel_id, settings.board_channel_id):
+        raise ValueError("Use the configured separate review channel.")
+    pending = [item for item in items if not item.receipt and not item.done]
+    if not pending:
+        return 0
+    previous = {}
+    async for msg in _history_since_day(channel, pending[0].day):
+        if msg.author.id == bot_id and msg.embeds:
+            previous[msg.embeds[0].footer.text] = msg
+
+    sent = 0
+    for item in pending:
+        marker = f"Job Agent · {item.day} · Blind review {item.job_id}"
+        msg = previous.get(marker)
+        if msg is None or msg.embeds[0].url != item.url:
+            preview = role_description(item.raw_text) or item.raw_text
+            embed = discord.Embed(
+                title=f"{_display(item.company, 80)} · {_display(item.title, 170)}", url=item.url,
+                description="\n".join([
+                    f"**Practice {item.slot}/{len(items)}** · Rating only · availability unchecked",
+                    _display(item.location, 180), "", _display(preview, 950), "",
+                    "Read the full posting, including requirements. Rate interest in the work and documented "
+                    "résumé fit separately. Ignore pay, location and whether you would apply.",
+                ]),
+            ).set_footer(text=marker)
+            msg = await channel.send(embed=embed, view=ReviewActions(path, settings),
+                                     nonce=_nonce(channel.id, marker), allowed_mentions=_NO_MENTIONS)
+            sent += 1
+        await asyncio.to_thread(reviews.link, path, item.job_id, msg.id)
+    return sent
+
+
+class ReviewScore(discord.ui.Modal, title="Rate this example"):
+    work = discord.ui.TextInput(label="Interest in the work (1–10)", max_length=2)
+    fit = discord.ui.TextInput(label="Documented résumé fit (1–10)", max_length=2)
+    note = discord.ui.TextInput(label="Decisive evidence or gap (optional)", required=False, max_length=400,
+                                placeholder="One sentence. Leave out private details.")
+
+    def __init__(self, path, settings, job_id):
+        super().__init__(timeout=600)
+        self.path, self.settings, self.job_id = path, settings, job_id
+
+    async def interaction_check(self, interaction):
+        return await _owner_only(interaction, self.settings, review=True)
+
+    async def on_submit(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            result = await asyncio.to_thread(reviews.record, self.path, self.job_id,
+                                             int(self.work.value), int(self.fit.value), self.note.value)
+        except ValueError:
+            result = "Use two whole numbers from 1 to 10."
+        except sqlite3.Error:
+            result = "Could not save this review. Please try again."
+        await interaction.edit_original_response(content=result, allowed_mentions=_NO_MENTIONS)
+
+
+class PostingPages(discord.ui.View):
+    """An owner-only copy of the complete stored text even if the original link expires."""
+    def __init__(self, item, settings):
+        super().__init__(timeout=600)
+        self.settings = settings
+        self.title = _display(item.title, 120)
+        body = discord.utils.escape_markdown(discord.utils.escape_mentions(item.raw_text), ignore_links=False)
+        self.pages = []
+        while body:
+            end = len(body) if len(body) <= 1700 else max(body.rfind(" ", 1100, 1700), body.rfind("\n", 1100, 1700))
+            if end <= 0:
+                end = 1700
+            self.pages.append(body[:end])
+            body = body[end:]
+        self.index = 0
+
+    async def interaction_check(self, interaction):
+        return await _owner_only(interaction, self.settings, review=True)
+
+    def page(self):
+        self.back.disabled = self.index == 0
+        self.forward.disabled = self.index == len(self.pages) - 1
+        return f"**{self.title} · {self.index + 1}/{len(self.pages)}**\n{self.pages[self.index]}"
+
+    async def move(self, interaction, delta):
+        self.index = min(max(0, self.index + delta), len(self.pages) - 1)
+        await interaction.response.edit_message(content=self.page(), view=self, allowed_mentions=_NO_MENTIONS)
+
+    @discord.ui.button(label="Previous")
+    async def back(self, interaction, button):
+        await self.move(interaction, -1)
+
+    @discord.ui.button(label="Next")
+    async def forward(self, interaction, button):
+        await self.move(interaction, 1)
+
+
+class ReviewActions(discord.ui.View):
+    def __init__(self, path, settings):
+        super().__init__(timeout=None)
+        self.path, self.settings = path, settings
+
+    async def interaction_check(self, interaction):
+        if not await _owner_only(interaction, self.settings, review=True):
+            return False
+        return interaction.message is not None
+
+    async def example(self, interaction):
+        try:
+            item = await asyncio.to_thread(reviews.by_message, self.path, interaction.message.id)
+        except sqlite3.Error:
+            item = None
+        if not item:
+            await interaction.response.send_message("This example is not linked yet. Please retry later.", ephemeral=True)
+        return item
+
+    @discord.ui.button(label="Full posting", custom_id="jobagent:review:read")
+    async def read(self, interaction, button):
+        if item := await self.example(interaction):
+            view = PostingPages(item, self.settings)
+            await interaction.response.send_message(view.page(), view=view if len(view.pages) > 1 else None,
+                                                     ephemeral=True, allowed_mentions=_NO_MENTIONS)
+
+    @discord.ui.button(label="Rate", style=discord.ButtonStyle.primary, custom_id="jobagent:review:rate")
+    async def rate(self, interaction, button):
+        if item := await self.example(interaction):
+            await interaction.response.send_modal(ReviewScore(self.path, self.settings, item.job_id))
+
+    @discord.ui.button(label="Can't judge", custom_id="jobagent:review:pass")
+    async def pass_review(self, interaction, button):
+        if item := await self.example(interaction):
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                result = await asyncio.to_thread(reviews.record, self.path, item.job_id)
+            except sqlite3.Error:
+                result = "Could not save your response. Please try again."
+            await interaction.edit_original_response(content=result, allowed_mentions=_NO_MENTIONS)

@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -195,6 +195,25 @@ def initialize_db(path: Path) -> None:
         connection.execute("BEGIN IMMEDIATE")
         version = _schema_version(connection)
         if version == SCHEMA_VERSION:
+            return
+        # Freeze exactly what was shown, independently of re-ingestion, rescores and applications.
+        connection.execute("""CREATE TABLE IF NOT EXISTS blind_reviews (
+            job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
+            day TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 5),
+            role_key TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL UNIQUE,
+            snapshot TEXT NOT NULL CHECK(json_valid(snapshot)),
+            split TEXT NOT NULL CHECK(split IN ('train','holdout')),
+            agent_work INTEGER, agent_fit INTEGER, agent_track TEXT, score_revision INTEGER, criteria_version INTEGER,
+            discord_message_id TEXT UNIQUE,
+            work INTEGER CHECK(work BETWEEN 1 AND 10), fit INTEGER CHECK(fit BETWEEN 1 AND 10),
+            note TEXT, rated_at TEXT, independent INTEGER CHECK(independent IN (0,1)),
+            passed INTEGER NOT NULL DEFAULT 0 CHECK(passed IN (0,1)),
+            UNIQUE(day,slot),
+            CHECK((work IS NULL AND fit IS NULL AND independent IS NULL)
+                OR (work IS NOT NULL AND fit IS NOT NULL AND independent IS NOT NULL AND passed=0))
+        ) STRICT""")
+        if version == 19:
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (
             day TEXT NOT NULL, operation TEXT NOT NULL, calls INTEGER NOT NULL CHECK (calls >= 0),

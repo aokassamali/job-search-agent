@@ -442,7 +442,8 @@ class Pipeline:
                     await night.step("post", post)
 
         await update_health(night, schedule, report)
-        return recovered and all(stage.status == "succeeded" for stage in night.stages.values())
+        # An optional practice-channel outage cannot fail or replay a delivered shortlist.
+        return recovered and all(stage.status == "succeeded" for name, stage in night.stages.items() if name != "reviews")
 
     async def post_saved_before(self, today, deliver, report, clock):
         # Reserving a daily rank excludes it from future selection. Recover real saved

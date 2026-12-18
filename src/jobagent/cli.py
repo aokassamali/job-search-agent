@@ -53,6 +53,11 @@ def main(argv: list[str] | None = None) -> int:
     history.add_argument("--csv", action="store_true", help="Write CSV to stdout")
     ratings = commands.add_parser("ratings", help="Print your explicit Discord work and fit ratings as local JSON lines")
     ratings.add_argument("--with-posting", action="store_true", help="Include the stored job description for offline review")
+    review = commands.add_parser("reviews", help="Check progress on independent work and fit ratings")
+    review.add_argument("--config", type=Path, default=Path("config.yaml"))
+    mode = review.add_mutually_exclusive_group()
+    mode.add_argument("--practice", action="store_true", help="Rate today's five examples offline in this terminal")
+    mode.add_argument("--export", choices=("train", "holdout"), help="Write one blind partition as JSONL with job text")
     show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
     show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
     opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
@@ -273,6 +278,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Applications · {len(entries)}")
                 for entry in entries:
                     print(" · ".join(v for v in (entry.date, entry.company, entry.title, entry.url) if v))
+            return 0
+        if args.command == "reviews":
+            from jobagent.pipeline import reviews
+            if args.export:
+                for example in reviews.export(db_path, args.export):
+                    print(json.dumps(example, ensure_ascii=False))
+            else:
+                if args.practice:
+                    reviews.practice(db_path, args.config)
+                for line in reviews.summary(db_path):
+                    print(line)
             return 0
         if args.command == "ratings":
             with connect_db(db_path, read_only=True) as db:
