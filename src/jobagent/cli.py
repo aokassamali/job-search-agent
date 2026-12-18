@@ -59,6 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--practice", action="store_true", help="Rate stored jobs in sets of five until you pause or reach 200")
     mode.add_argument("--inventory", action="store_true", help="Count eligible unseen examples without drawing new jobs")
     mode.add_argument("--export", choices=("train", "holdout"), help="Write one blind partition as JSONL with job text")
+    pilot = commands.add_parser("pilot", help="Run an offline scoring experiment on independent ratings")
+    pilot.add_argument("action", choices=("prepare", "status", "train", "hybrid", "evaluate", "report", "run", "smoke"))
+    pilot.add_argument("name", nargs="?", help="Private experiment name under the data directory")
+    pilot.add_argument("--profile", type=Path, help="Private resume used only when preparing the snapshot")
+    pilot.add_argument("--config", type=Path, default=Path("config.yaml"))
+    pilot.add_argument("--context", type=_positive_int, default=8192, help="Full local context per prompt")
+    pilot.add_argument("--final", action="store_true", help="Use the held-out employers for the final evaluation")
     show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
     show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
     opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
@@ -155,6 +162,14 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "pilot":
+            from jobagent.pipeline import pilot
+            if (args.action == "smoke") != (args.name is None):
+                parser.error("Supply a name for each experiment except smoke.")
+            if args.final and args.action not in ("evaluate", "report"):
+                parser.error("--final requires evaluate or report.")
+            pilot.run(args, db_path)
+            return 0
         if args.command == "nextplay":
             return nextplay_auth.manage(db_path, args.action)
         if args.command == "model-status":

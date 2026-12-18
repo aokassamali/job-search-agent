@@ -67,6 +67,18 @@ Enter two whole numbers for interest in the work and documented résumé fit, in
 
 For automatic delivery, set `DISCORD_REVIEW_CHANNEL_ID` in your WSL environment file to the numeric ID of a separate private text channel and restart the service. The terminal and Discord share the same examples. See [blind review setup](docs/discord.md#blind-review-setup). Run `uv run --offline --no-sync jobagent reviews` to see progress. [Dataset and evaluation guide](docs/reviews.md)
 
+## Test personalized scores offline
+
+Run `uv run --offline --no-sync jobagent pilot smoke` to exercise local training and comparison on fictional examples before you have any ratings. Use the WSL repository root with your installed Qwen GGUF and an idle llama-server port. No additional Python packages or training service are required.
+
+To freeze your current independent ratings, train separate work and fit adapters and compare them on development employers, run the following command. Use a fresh name each time you include more ratings.
+
+```sh
+uv run --offline --no-sync jobagent pilot run first
+```
+
+This pilot trains the final scoring layer. The backbone stays frozen. Your running Discord scorer is unchanged. See the [experiment guide](docs/experiments.md) for the split, metrics, resource use and final holdout check.
+
 ## Connect Next Play
 
 This source is optional. After updating the WSL service, run the following commands from the same Ubuntu clone. Keep the terminal open, follow the printed sign-in link in the browser on this PC within five minutes and approve only `nextplay:read`. Next Play requires an existing employee profile. Company or dual accounts are ineligible. [Next Play setup](https://nextplay.so/integrations/mcp)

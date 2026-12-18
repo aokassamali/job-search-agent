@@ -41,6 +41,8 @@ Each row contains the local job ID, company, title, stored description, two owne
 
 ## First model experiment
 
+You can run the [training and evaluation pilot](experiments.md) immediately using fictional jobs. A personal run needs at least one employer in each of the training and development partitions. There is no 100-rating gate.
+
 Check the first 25–30 independent ratings for score range, mistakes and missing examples. Around 100 total ratings, inspect how many strong and weak fits are represented and whether both partitions include enough examples near the cutoff. These are planning targets. Preserve a separate private résumé and goals version for the comparison. Use the same inputs for direct Qwen, the existing hybrid pipeline and a candidate adapter.
 
 For work and fit, compare errors separately. At the fit threshold of 8, count strong matches recovered and extra false positives. Check missed mandatory degrees, specialized tenure and unsupported production claims individually. Keep the held-out cases untouched until the candidate is fixed. Review the results with the owner before changing the nightly scorer.

@@ -498,3 +498,15 @@ Version 0.0.36 upgrades SQLite to schema 21, retaining existing ratings, frozen 
 All 830 offline tests passed with one Discord dependency warning. Tests cover the upgrade from a populated schema 20, concurrent draws, pass and exposure replacements, recovering after a restart mid-set, retrying when inventory grows, terminal catch-up and the return to five per day. In a five-day simulation with 4,000 synthetic jobs, the inventory check found 267 distinct eligible examples. Ten passes and 200 independent ratings yielded 161 training examples and 39 held out, with no shared employers and no writes to picks or feedback. A second inventory with 85 distinct eligible examples stopped at 85.
 
 On the WSL installation, check `jobagent reviews --inventory` and confirm that completing the last card releases another set in the configured review channel when there is capacity. No live Discord, production data or external sources were used in testing. The training pilot remains separate and depends on usable owner ratings.
+
+## 9C · Offline Qwen scoring pilot
+
+Version 0.0.37 adds private, named experiments. The trainer fits two separate rank-four updates to the ten score-token logits using the last hidden vectors from the installed Qwen GGUF. It keeps internal model layers frozen. It uses llama.cpp and the existing Python environment, with no extra dependencies, cloud training or changes to production scores. The pilot uses only independent owner labels. A deterministic subset of training employers is reserved for development. The existing employer holdout is evaluated only when explicitly requested.
+
+The report compares untuned Qwen under the same score-token prompt, the learned corrections and a fresh hybrid replay. It includes paired work and fit errors, coverage, threshold misses, extra strong predictions, both-cutoff decisions and potential qualification conflicts. All weights and reports stay in the ignored data directory. The nightly process never applies the learned weights.
+
+All 841 offline tests passed with one Discord dependency warning. A wheel build included all four new modules. Synthetic checks cover label isolation, partition leakage, input integrity, task separation, identical prompt token IDs, oversize inputs, training loss, invalid probabilities, missing scores, thresholds, final evaluation and unchanged production data.
+
+A separate CPU run used llama.cpp b13132 and Qwen3.5-4B Q6_K with a sample profile, four fictional training jobs, one development job and one held-out job. Training and both three-way comparisons completed. The adapted fit score matched the development label but produced an extra strong fit on the held-out job. One case per split cannot establish a quality gain. The packaged smoke command also completed using the real model and disposable examples.
+
+The remaining local check is to run the [pilot](experiments.md) in WSL with the installed GGUF, the owner's independently rated examples and longer full postings. GPU memory and personal accuracy remain unverified. Internal attention-layer tuning, automatic promotion and production integration are outside this pilot.

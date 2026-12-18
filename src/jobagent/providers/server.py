@@ -129,7 +129,10 @@ def model_status(project_dir: Path) -> bool:
 
 
 @contextmanager
-def model_server(settings: TriageSettings, *, project_dir: Path | None = None, benchmark: bool | None = None):
+def model_server(settings: TriageSettings, *, project_dir: Path | None = None, benchmark: bool | None = None,
+                 embedding_batch: int | None = None, context: int = 8192):
+    if embedding_batch is not None and benchmark is not False:
+        raise ValueError("Embedding extraction requires a dedicated offline scoring process.")
     model, binary = _model_paths(project_dir)
     if not model:
         if benchmark is not None:
@@ -168,9 +171,12 @@ def model_server(settings: TriageSettings, *, project_dir: Path | None = None, b
         command = [
             binary,
             "-m", str(path), "--host", endpoint.hostname, "--port", str(endpoint.port or 80),
-            "-ngl", "99", "-np", str(settings.parallel_slots), "-c", str(8192 * settings.parallel_slots),
+            "-ngl", "99", "-np", str(settings.parallel_slots), "-c", str(context * settings.parallel_slots),
             "--reasoning", "on" if benchmark else "off",
         ]
+        if embedding_batch is not None:
+            command.extend(["--embedding", "--pooling", "last", "-b", str(embedding_batch),
+                            "-ub", str(embedding_batch)])
         if benchmark:
             command.extend(["--reasoning-format", "deepseek", "--reasoning-budget", str(THINKING_TOKENS)])
         # Keep CLI stdout available for the JSON report even if the server logs there.
