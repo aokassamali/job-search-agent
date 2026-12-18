@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -196,10 +196,14 @@ def initialize_db(path: Path) -> None:
         version = _schema_version(connection)
         if version == SCHEMA_VERSION:
             return
+        if version == 20:
+            # v20 limited each day to slots 1–5. Change only that constraint
+            # inside this transaction, retaining all ratings and Discord IDs.
+            connection.execute("ALTER TABLE blind_reviews RENAME TO blind_reviews_v20")
         # Freeze exactly what was shown, independently of re-ingestion, rescores and applications.
         connection.execute("""CREATE TABLE IF NOT EXISTS blind_reviews (
             job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
-            day TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 5),
+            day TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot >= 1),
             role_key TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL UNIQUE,
             snapshot TEXT NOT NULL CHECK(json_valid(snapshot)),
             split TEXT NOT NULL CHECK(split IN ('train','holdout')),
@@ -212,7 +216,10 @@ def initialize_db(path: Path) -> None:
             CHECK((work IS NULL AND fit IS NULL AND independent IS NULL)
                 OR (work IS NOT NULL AND fit IS NOT NULL AND independent IS NOT NULL AND passed=0))
         ) STRICT""")
-        if version == 19:
+        if version == 20:
+            connection.execute("INSERT INTO blind_reviews SELECT * FROM blind_reviews_v20")
+            connection.execute("DROP TABLE blind_reviews_v20")
+        if version in (19, 20):
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (

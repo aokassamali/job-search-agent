@@ -870,3 +870,53 @@ def test_discord_review_buttons_serialize_and_register_on_login(database, sample
             assert await bot.send_reviews(batch) == 1
             assert reviews.by_message(database, 1088).job_id == batch[0].job_id
     asyncio.run(run())
+
+
+def test_owner_responses_refill_only_after_last_card_and_recover_mid_set(database, sample_data, postings):
+    from jobagent.discord_bot import deliver_reviews
+    from jobagent.scheduler import Schedule
+    from jobagent.service import _daily_reviews
+
+    config = sample_data.parent / "config.yaml"
+    settings = replace(SETTINGS, review_channel_id=109)
+    for i in range(12):
+        job = replace(Job(**postings[0]), title=f"Data Analyst {i}", location="Seattle, WA",
+                      url=f"https://example.org/post/{i}", posted_at=NOW.isoformat(), dedupe_key=f"role{i}",
+                      raw_text=f"Analyze growth opportunities in territory {i}.")
+        save_jobs(database, [job])
+    pipeline = SimpleNamespace(db=database, config=config, schedule=Schedule.load(config))
+    day = NOW.astimezone(pipeline.schedule.zone).date()
+    Night(database, day, lambda: NOW).save("post", Result(counts={"sent": 1}))
+
+    async def run():
+        channel = FakeChannel()
+        channel.id = 109
+        async def send(items):
+            return await deliver_reviews(channel, database, settings, items, BOT_ID)
+
+        bot = SimpleNamespace(send_reviews=send)
+        async def sync():
+            return await _daily_reviews(pipeline, AsyncMock(return_value=bot), clock=lambda: NOW)
+        bot.review_changed = sync
+        await sync()
+        assert len(channel.posts) == 5
+        for i in range(10):
+            before = len(channel.posts)
+            message = channel.posts[i]
+            owner = FakeInteraction(i, message, channel_id=109)
+            owner.client = bot
+            if i == 4:
+                await _click(message.view, "Can't judge", owner)
+            else:
+                await _click(message.view, "Rate", owner)
+                owner.modal.work._value, owner.modal.fit._value = "9", "6"
+                await owner.modal.on_submit(owner)
+            assert "Independent ratings" in owner.reply
+            assert len(channel.posts) == {4: 10, 9: 12}.get(i, before)
+            if i == 6:  # Simulate reconciliation after a restart partway through the second set.
+                await sync()
+                assert len(channel.posts) == 10
+        assert len({m.embeds[0].footer.text for m in channel.posts}) == 12
+        assert not _feedback(database)
+
+    asyncio.run(run())

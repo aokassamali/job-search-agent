@@ -17,8 +17,12 @@ SQLite freezes the text and the available agent scores at draw time. It deduplic
 
 ## Check progress and export
 
+At 40 independent ratings per day, the initial check at 100 falls on day three and 200 falls on day five. At 30 per day the same collection takes seven days. Both counts include the held-out examples. Each set has up to five jobs. Skips and exposed ratings leave room for replacements. There is no extra search or model call just to refill the queue.
+
+Use `--inventory` to count pending jobs for today, estimate how many distinct eligible descriptions remain in SQLite and see how many more you would need if all were usable. This check leaves the queue untouched. The count can change as jobs age, enter the regular shortlist or arrive from the scheduled feeds. Use `--practice` if you want to keep going past Discord's daily target. Enter `q` to pause. The terminal stops at the initial dataset goal or when it runs out of jobs.
+
 ```sh
-uv run --offline --no-sync jobagent reviews
+uv run --offline --no-sync jobagent reviews --inventory
 ```
 
 The report separates training, held-out, skipped, pending and exposed examples from ordinary Discord ratings. It reports mean absolute score errors on comparable training examples and counts jobs crossing the fit cutoff of 8 in either direction. Stored agent scores can span several rubric versions. Re-score paired examples under a fixed baseline before making a model decision.

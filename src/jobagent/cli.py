@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     review = commands.add_parser("reviews", help="Check progress on independent work and fit ratings")
     review.add_argument("--config", type=Path, default=Path("config.yaml"))
     mode = review.add_mutually_exclusive_group()
-    mode.add_argument("--practice", action="store_true", help="Rate today's five examples offline in this terminal")
+    mode.add_argument("--practice", action="store_true", help="Rate stored jobs in sets of five until you pause or reach 200")
+    mode.add_argument("--inventory", action="store_true", help="Count eligible unseen examples without drawing new jobs")
     mode.add_argument("--export", choices=("train", "holdout"), help="Write one blind partition as JSONL with job text")
     show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
     show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
@@ -287,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 if args.practice:
                     reviews.practice(db_path, args.config)
+                if args.inventory:
+                    print(reviews.inventory(db_path, args.config))
                 for line in reviews.summary(db_path):
                     print(line)
             return 0

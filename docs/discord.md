@@ -83,7 +83,9 @@ Only the owner can use these controls in the configured review channel. The sele
 - **Rate** saves work alignment and documented résumé fit separately. Add a short reason if it helps, leaving out private details. You can correct scores before the role becomes a recommendation.
 - **Can't judge** leaves the example out of training. This has no effect on the application queue.
 
-You can still review an earlier card after the next day starts. A practice rating or pass stays separate from an application. Log any actual application using the daily channel. The [evaluation guide](reviews.md) explains how to check progress and export labels.
+Complete or pass every card in the current set to receive up to five more. You can pause by leaving any card unanswered. The bot stops refilling at 40 independent ratings for the local day, at 200 total, or when it runs out of eligible jobs. Passes and ratings exposed to model scores do not count toward either target. Once you have 200 ratings, expect a single set on each following day. The terminal can continue beyond the daily Discord target.
+
+You can still review an earlier card after the next day starts. It counts for the day it was drawn. A practice rating or pass stays separate from an application. Log any actual application using the daily channel. The [evaluation guide](reviews.md) explains how to check progress and export labels.
 
 ## Private contact research
 

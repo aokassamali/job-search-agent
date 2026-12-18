@@ -54,15 +54,16 @@ After you submit an application, click **Applied** on its Discord card. For jobs
 
 ## Collect blind ratings
 
-The application shortlist still has up to three picks. You can also rate up to five stored postings each day with all model scores and explanations hidden. The agent mixes in jobs it passed over so the examples can expose missed opportunities. A practice rating never applies, dismisses, reserves or reorders a job.
+The application shortlist still has up to three picks. Practice draws **five jobs at a time** with all agent scores and explanations hidden. The next set appears when you finish the current one. At 40 independent ratings a day, you can collect 200 in five days if enough jobs are available. Discord then returns to one set per day. A practice rating never applies, dismisses, reserves or reorders a job.
 
-To start now from WSL, use the following command after updating the clone.
+In WSL, check the number of eligible unseen jobs and start rating with these commands after updating the clone.
 
 ```sh
+uv run --offline --no-sync jobagent reviews --inventory
 uv run --offline --no-sync jobagent reviews --practice
 ```
 
-Enter two whole numbers for interest in the work and documented résumé fit, in that order. For example, enter `9 6 Missing production ownership`. The note is optional. Enter `p` if you cannot judge or `q` to pause. Repeating the command resumes the same day's batch.
+Enter two whole numbers for interest in the work and documented résumé fit, in that order. For example, enter `9 6 Missing production ownership`. The note is optional. Enter `p` if you cannot judge or `q` to pause. Repeating the command resumes the same day's batch. The terminal can continue past 40 in a day until you reach 200 total.
 
 For automatic delivery, set `DISCORD_REVIEW_CHANNEL_ID` in your WSL environment file to the numeric ID of a separate private text channel and restart the service. The terminal and Discord share the same examples. See [blind review setup](docs/discord.md#blind-review-setup). Run `uv run --offline --no-sync jobagent reviews` to see progress. [Dataset and evaluation guide](docs/reviews.md)
 

@@ -15,7 +15,10 @@ from jobagent.pipeline.selection import _passes_filters, selection_rules
 from jobagent.pipeline.titles import words
 
 
-DAILY = 5
+BATCH_SIZE = 5
+DAILY_TARGET = 40
+PILOT = 100
+GOAL = 200
 
 
 # Keep the visible record structurally separate from both model output and owner labels.
@@ -49,7 +52,7 @@ def _split(company):
     return "holdout" if int.from_bytes(digest[:8]) % 5 == 0 else "train"
 
 
-def _draw(db, day, policy, rules, now):
+def _candidates(db, day, policy, rules, now, *, limit=None):
     # Fetch just the sampling fields first. Inspect the full text of candidates
     # lazily, especially when the local inventory contains many thousands of rows.
     rows = db.execute("""
@@ -86,13 +89,14 @@ def _draw(db, day, policy, rules, now):
     """):
         roles.add(_employer(company) + "/" + words(title))
 
-    seen, chosen = set(), []
+    seen = set()
+    remaining = limit if limit is not None else len(rows)
     cutoff = now - timedelta(days=policy.max_age_days)
     # Two borderline examples, a broader miss, an unscored job, then a
     # random draw across all groups. Fill any shortages from the same pool.
-    for group, target in (("near", 2), ("miss", 1), ("unscored", 1), ("all", DAILY)):
+    for group, target in (("near", 2), ("miss", 1), ("unscored", 1), ("all", remaining)):
         for candidate in groups.get(group, rows):
-            if not target or len(chosen) == DAILY:
+            if not target or not remaining:
                 break
             job_id = candidate["id"]
             if job_id in seen:
@@ -108,33 +112,94 @@ def _draw(db, day, policy, rules, now):
             digest = sha256(content.encode()).hexdigest()
             if not url or digest in bodies:
                 continue
-            snapshot = {k: row[k] for k in ("company", "title", "raw_text")}
-            snapshot.update(location=row["location"] or "", url=url)
-            # "other" stores fit=1 as a sentinel because the fit pass was skipped.
-            fit = candidate["fit"] if candidate["track"] != "other" else None
-            version = candidate["version"]
-            chosen.append((job_id, role, digest, json.dumps(snapshot, ensure_ascii=False), _split(row["company"]),
-                           candidate["work_alignment"], fit, candidate["track"], candidate["score_revision"],
-                           version if type(version) is int else None))
             roles.add(role)
             bodies.add(digest)
+            yield row, candidate, role, digest, url
             target -= 1
+            remaining -= 1
+
+
+def _draw(db, day, policy, rules, now, offset, limit):
+    chosen = []
+    for row, candidate, role, digest, url in _candidates(db, day, policy, rules, now, limit=limit):
+        snapshot = {k: row[k] for k in ("company", "title", "raw_text")}
+        snapshot.update(location=row["location"] or "", url=url)
+        # "other" stores fit=1 as a sentinel because the fit pass was skipped.
+        fit = candidate["fit"] if candidate["track"] != "other" else None
+        version = candidate["version"]
+        chosen.append((row["id"], role, digest, json.dumps(snapshot, ensure_ascii=False), _split(row["company"]),
+                       candidate["work_alignment"], fit, candidate["track"], candidate["score_revision"],
+                       version if type(version) is int else None))
+    rng = random.Random(f"reviews/{day}/{offset}")
     rng.shuffle(chosen)  # Do not reveal a job's group through its position.
     db.executemany("""INSERT INTO blind_reviews
         (day,slot,job_id,role_key,content_hash,snapshot,split,agent_work,agent_fit,agent_track,score_revision,criteria_version)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", [(day, i, *v) for i, v in enumerate(chosen, 1)])
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", [(day, i, *v) for i, v in enumerate(chosen, offset + 1)])
 
 
-def batch(path, config, *, now=None):
+def _progress(db, day):
+    return db.execute("""
+        SELECT count(*) FILTER (WHERE independent=1),
+               count(*) FILTER (WHERE independent=1 AND day=?1),
+               count(*) FILTER (WHERE day=?1 AND rated_at IS NULL),
+               coalesce(max(slot) FILTER (WHERE day=?1),0) FROM blind_reviews""", (day,)).fetchone()
+
+
+def inventory(path, config, *, now=None):
+    """Count today's pending and eligible unseen examples without reserving any."""
+    now = now or datetime.now(UTC)
+    policy = load_filter_policy(config)
+    day = policy.pick_date(now)
+    with connect_db(path, read_only=True) as db, filter_session():
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        total, _, pending, _ = _progress(db, day)
+        unseen = sum(1 for _ in _candidates(db, day, policy, selection_rules(config), now))
+        shortfall = max(0, GOAL - total - pending - unseen)
+        return (f"Local inventory · {pending} pending today · {unseen} unseen eligible descriptions · "
+                f"{shortfall} more needed for {GOAL} if all are usable")
+
+
+def refill_due(path, day, previous):
+    """Avoid polling all jobs after exhaustion. Existing WSL draws also need receipts."""
+    with connect_db(path, read_only=True) as db:
+        _, today, pending, slots = _progress(db, day)
+        if today >= DAILY_TARGET:
+            return False
+        if slots > previous.get("examples", 0):
+            return True
+        if pending:
+            return False
+        if "idle_at" not in previous:
+            return True
+        return latest_job(db) > previous["idle_at"]
+
+
+def latest_job(db):
+    return db.execute("SELECT coalesce(max(id),0) FROM jobs").fetchone()[0]
+
+
+def batch(path, config, *, now=None, daily_target=DAILY_TARGET):
+    """Extend today's queue atomically only once all current examples are resolved."""
     now = now or datetime.now(UTC)
     policy = load_filter_policy(config)
     day = policy.pick_date(now)
     with connect_db(path) as db, filter_session():
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
-        if not db.execute("SELECT 1 FROM blind_reviews WHERE day=?", (day,)).fetchone():
-            _draw(db, day, policy, selection_rules(config), now)
-        return [_example(r) for r in db.execute("SELECT * FROM blind_reviews WHERE day=? ORDER BY slot", (day,))]
+        total, today, pending, slots = _progress(db, day)
+        # After reaching the initial dataset goal, resume one ordinary set per new day.
+        if total >= GOAL:
+            limit = 0 if slots else BATCH_SIZE
+        else:
+            limit = min(BATCH_SIZE, daily_target - today, GOAL - total)
+            if today < DAILY_TARGET:
+                limit = min(limit, DAILY_TARGET - today)
+        if not pending and limit > 0:
+            _draw(db, day, policy, selection_rules(config), now, slots, limit)
+        # Additional terminal practice beyond the daily target stays in WSL.
+        return [_example(r) for r in db.execute("SELECT * FROM blind_reviews WHERE day=? ORDER BY slot", (day,))
+                if today < daily_target or r["rated_at"]]
 
 
 def link(path, job_id, message_id):
@@ -177,14 +242,21 @@ def record(path, job_id, work=None, fit=None, note=""):
         db.execute("""UPDATE blind_reviews SET work=?,fit=?,note=?,passed=?,independent=?,
             rated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE job_id=?""",
                    (work, fit, (note.strip() or None) if not passed else None, passed, blind, job_id))
-        count, total = db.execute("SELECT count(rated_at),count(*) FROM blind_reviews WHERE day=?", (day,)).fetchone()
+        total, today, pending, slots = _progress(db, day)
         if passed:
             saved = "Passed for practice only. No scores recorded."
         elif blind:
             saved = f"Saved · work {work}/10 · résumé fit {fit}/10."
         else:
             saved = "Saved separately because a recommendation could have revealed a score."
-        return f"{saved} {count}/{total} reviewed for {day}. Application status unchanged."
+        milestone = ""
+        if total >= GOAL:
+            milestone = " Initial collection target reached."
+        elif today >= DAILY_TARGET:
+            milestone = " Daily target reached."
+        return (f"{saved} {slots-pending}/{slots} reviewed for {day}. "
+                f"Independent ratings · {today} for this day · {total} total (goal {GOAL})."
+                f"{milestone} Application status unchanged.")
 
 
 def export(path, split):
@@ -208,10 +280,14 @@ def summary(path):
         latest = db.execute("""SELECT day,count(rated_at),count(*) FROM blind_reviews
             GROUP BY day ORDER BY day DESC LIMIT 1""").fetchone()
         yield f"Blind labels · {counts.get('train', 0)} training · {counts.get('holdout', 0)} held out"
+        total = counts.get("train", 0) + counts.get("holdout", 0)
+        yield (f"Independent ratings · {total} total · {max(0, PILOT-total)} remaining to {PILOT} "
+               f"· {max(0, GOAL-total)} remaining to {GOAL}")
         yield (f"Pending {counts.get('pending', 0)} · passed {counts.get('passed', 0)} · "
                f"exposed {counts.get('exposed', 0)} · regular card ratings {regular}")
         if latest:
-            yield f"Latest batch · {latest[0]} · {latest[1]}/{latest[2]} reviewed"
+            _, today, _, _ = _progress(db, latest[0])
+            yield f"Latest review day · {latest[0]} · {latest[1]}/{latest[2]} reviewed · {today} independent"
         delivery = db.execute("""SELECT run_date,status,counts FROM runs WHERE kind='reviews'
                                  ORDER BY run_date DESC LIMIT 1""").fetchone()
         if delivery:
@@ -233,34 +309,42 @@ def summary(path):
 
 
 def practice(path, config):
-    """Optional terminal access to the same daily draw, with no external calls."""
-    reviews = batch(path, config)
-    pending = [r for r in reviews if not r.done]
-    if not pending:
-        print("No reviews remaining today." if reviews else "No eligible unseen descriptions available.")
-        return
+    """The terminal can continue past the Discord target up to the dataset goal."""
     print("Score interest in the duties and documented résumé fit separately. Ignore pay, location and willingness to apply.")
-    for item in pending:
-        text = f"{item.slot}/{len(reviews)} · {item.company} · {item.title}\n{item.url}\n{item.raw_text}"
-        print("\n" + "".join(c for c in text if c.isprintable() or c == "\n"))
-        while True:
-            try:
-                answer = input("Work and fit (1–10), optional note, p to pass, q to pause > ").strip()
-            except EOFError:
+    while True:
+        items = batch(path, config, daily_target=GOAL)
+        pending = [r for r in items if not r.done]
+        if not pending:
+            with connect_db(path, read_only=True) as db:
+                total = db.execute("SELECT count(*) FROM blind_reviews WHERE independent=1").fetchone()[0]
+            print("Initial dataset goal reached." if total >= GOAL else "No eligible unseen descriptions available.")
+            return
+        for item in pending:
+            text = f"{item.slot}/{len(items)} · {item.company} · {item.title}\n{item.url}\n{item.raw_text}"
+            print("\n" + "".join(c for c in text if c.isprintable() or c == "\n"))
+            if not _rate_in_terminal(path, item.job_id):
                 return
-            if answer.lower() in ("q", ""):
-                return
-            try:
-                if answer.lower() == "p":
-                    print(record(path, item.job_id))
-                else:
-                    fields = answer.split(maxsplit=2)
-                    work, fit = map(int, fields[:2])
-                    note = fields[2] if len(fields) > 2 else ""
-                    if len(note) > 400:
-                        print("Keep the optional note to 400 characters.")
-                        continue
-                    print(record(path, item.job_id, work, fit, note))
-                break
-            except ValueError:
-                print("Use two whole numbers from 1 to 10, such as 9 6.")
+
+
+def _rate_in_terminal(path, job_id):
+    while True:
+        try:
+            answer = input("Work and fit (1–10), optional note, p to pass, q to pause > ").strip()
+        except EOFError:
+            return False
+        if answer.lower() in ("q", ""):
+            return False
+        if answer.lower() == "p":
+            print(record(path, job_id))
+            return True
+        fields = answer.split(maxsplit=2)
+        try:
+            work, fit = map(int, fields[:2])
+            note = fields[2] if len(fields) > 2 else ""
+            if len(note) > 400:
+                print("Keep the optional note to 400 characters.")
+                continue
+            print(record(path, job_id, work, fit, note))
+            return True
+        except ValueError:
+            print("Use two whole numbers from 1 to 10, such as 9 6.")

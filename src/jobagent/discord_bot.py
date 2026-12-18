@@ -116,6 +116,7 @@ class JobAgentBot(discord.Client):
         super().__init__(intents=discord.Intents(guilds=True), allowed_mentions=_NO_MENTIONS)
         self.db_path = db_path
         self.settings = settings
+        self.review_changed = None
         self.selection = selection
         self.delivered = delivered or {}
 
@@ -659,7 +660,7 @@ async def deliver_reviews(channel, path, settings, items, bot_id):
             embed = discord.Embed(
                 title=f"{_display(item.company, 80)} · {_display(item.title, 170)}", url=item.url,
                 description="\n".join([
-                    f"**Practice {item.slot}/{len(items)}** · Rating only · availability unchecked",
+                    f"**Practice #{item.slot}** · Rating only · availability unchecked",
                     _display(item.location, 180), "", _display(preview, 950), "",
                     "Read the full posting, including requirements. Rate interest in the work and documented "
                     "résumé fit separately. Ignore pay, location and whether you would apply.",
@@ -670,6 +671,15 @@ async def deliver_reviews(channel, path, settings, items, bot_id):
             sent += 1
         await asyncio.to_thread(reviews.link, path, item.job_id, msg.id)
     return sent
+
+
+async def _review_reply(interaction, result):
+    await interaction.edit_original_response(content=result, allowed_mentions=_NO_MENTIONS)
+    # In a persistent service reconcile just the review queue immediately. The
+    # regular scheduled check still handles restarts and terminal ratings.
+    refill = getattr(getattr(interaction, "client", None), "review_changed", None)
+    if refill is not None:
+        await refill()
 
 
 class ReviewScore(discord.ui.Modal, title="Rate this example"):
@@ -694,7 +704,7 @@ class ReviewScore(discord.ui.Modal, title="Rate this example"):
             result = "Use two whole numbers from 1 to 10."
         except sqlite3.Error:
             result = "Could not save this review. Please try again."
-        await interaction.edit_original_response(content=result, allowed_mentions=_NO_MENTIONS)
+        await _review_reply(interaction, result)
 
 
 class PostingPages(discord.ui.View):
@@ -773,4 +783,4 @@ class ReviewActions(discord.ui.View):
                 result = await asyncio.to_thread(reviews.record, self.path, item.job_id)
             except sqlite3.Error:
                 result = "Could not save your response. Please try again."
-            await interaction.edit_original_response(content=result, allowed_mentions=_NO_MENTIONS)
+            await _review_reply(interaction, result)

@@ -7,6 +7,7 @@ import os
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from jobagent.discord_bot import JobAgentBot, load_discord_settings
+from jobagent.db import connect_db
 from jobagent.pipeline import reviews
 from jobagent.pipeline.selection import delivery_picks
 from jobagent.scheduler import Night, Pipeline, Result, scheduler_lock
@@ -26,17 +27,24 @@ async def _daily_reviews(pipeline, get_bot, *, clock=lambda: datetime.now(UTC)):
 
     async def send(previous):
         try:
+            with connect_db(pipeline.db, read_only=True) as db:
+                before = reviews.latest_job(db)
             items = await asyncio.to_thread(reviews.batch, pipeline.db, pipeline.config, now=now)
-            sent = 0
+            counts = {"examples": len(items), "new_messages": 0}
             if any(not item.done and not item.receipt for item in items):
                 bot = await get_bot()
-                sent = await bot.send_reviews(items)
-            return Result(counts={"examples": len(items), "new_messages": sent})
+                counts["new_messages"] = await bot.send_reviews(items)
+            elif all(item.done for item in items):
+                counts["idle_at"] = before
+            return Result(counts=counts)
         except Exception as error:
             # Do not put a provider response, job text or a secret in run history.
             return Result("failed", error=f"Review delivery failed ({type(error).__name__}). Check the review channel.")
 
-    return await night.step("reviews", send)
+    previous = night.stages.get("reviews")
+    refresh = (previous is not None and previous.status == "succeeded"
+               and reviews.refill_due(pipeline.db, local.date().isoformat(), previous.counts))
+    return await night.step("reviews", send, refresh=refresh)
 
 
 async def _tick(pipeline, get_bot, board_enabled, review_enabled=False):
@@ -70,6 +78,7 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
 
     available = asyncio.Event()
     active = None
+    review_lock = asyncio.Lock()
 
     async def get_bot():
         try:
@@ -80,9 +89,19 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
             raise ValueError("Discord disconnected. Delivery will retry.")
         return active
 
+    async def refill():
+        # An owner click can coincide with a scheduled check or another click.
+        async with review_lock:
+            return await _daily_reviews(pipeline, get_bot)
+
+    async def scheduled():
+        await _tick(pipeline, get_bot, board_enabled)
+        if review_enabled:
+            await refill()
+
     scheduler = AsyncIOScheduler(timezone=pipeline.schedule.zone)
     # Reconcile the due local date immediately and after sleep, clock changes, or a restart.
-    scheduler.add_job(_tick, "interval", minutes=1, args=(pipeline, get_bot, board_enabled, review_enabled),
+    scheduler.add_job(scheduled, "interval", minutes=1,
                       next_run_time=datetime.now(UTC), coalesce=True, misfire_grace_time=None, max_instances=1)
     scheduler.start()
     try:
@@ -90,6 +109,8 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
             async with JobAgentBot(pipeline.db, settings) as bot:
                 try:
                     await bot.login(settings.token)
+                    if review_enabled:
+                        bot.review_changed = refill
                     active = bot
                     available.set()
                     await bot.connect(reconnect=True)

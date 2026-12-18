@@ -259,3 +259,146 @@ def test_service_with_configured_reviews_restarts_without_reposting_or_scoring(
     main_send.assert_not_awaited()
     login.assert_awaited_once()
     assert "succeeded · 1 example" in "\n".join(reviews.summary(database))
+
+
+def test_v20_preserves_labels_messages_and_finishes_an_existing_set(database, add, config):
+    for i in range(1, 13):
+        add(i)
+    first = reviews.batch(database, config, now=NOW)
+    for i, item in enumerate(first):
+        reviews.link(database, item.job_id, i + 100)
+        if i < 4:
+            reviews.record(database, item.job_id, 8, 6, "Incomplete ownership.")
+    with connect_db(database) as db:
+        sql = db.execute("SELECT sql FROM sqlite_schema WHERE name='blind_reviews'").fetchone()[0]
+        db.execute("ALTER TABLE blind_reviews RENAME TO staging")
+        db.execute(sql.replace("slot >= 1", "slot BETWEEN 1 AND 5"))
+        db.execute("INSERT INTO blind_reviews SELECT * FROM staging")
+        db.execute("DROP TABLE staging")
+        db.execute("PRAGMA user_version=20")
+        before = db.execute("SELECT * FROM blind_reviews ORDER BY slot").fetchall()
+    initialize_db(database)
+    initialize_db(database)
+    with connect_db(database) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert db.execute("SELECT * FROM blind_reviews ORDER BY slot").fetchall() == before
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert len(reviews.batch(database, config, now=NOW)) == 5
+    assert reviews.by_message(database, 100).done
+    reviews.record(database, first[-1].job_id, 9, 7)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        draws = list(pool.map(lambda _: reviews.batch(database, config, now=NOW), range(3)))
+    assert draws[0] == draws[1] == draws[2]
+    assert [r.slot for r in draws[0] if not r.done] == [6, 7, 8, 9, 10]
+    assert all(r.receipt for r in draws[0][:5])
+
+
+def test_five_day_pace_replaces_passes_and_exposed_then_returns_to_five(database, add, config):
+    for i in range(1, 231):
+        add(i)
+    seen = set()
+    for d in range(5):
+        now = NOW + timedelta(days=d)
+        # One pass and one exposed recommendation must leave two additional slots.
+        for size in [5]*8 + [2]:
+            pending = [r for r in reviews.batch(database, config, now=now) if not r.done]
+            assert len(pending) == size
+            for r in pending:
+                assert r.job_id not in seen
+                seen.add(r.job_id)
+                if r.slot == 1:
+                    reviews.record(database, r.job_id)
+                    continue
+                if r.slot == 2:
+                    with connect_db(database) as db:
+                        db.execute("INSERT INTO card_ratings VALUES(?,9,7,'then',8,6)", (r.job_id,))
+                reviews.record(database, r.job_id, 9, 7)
+        assert all(r.done for r in reviews.batch(database, config, now=now))
+        assert f"{(d+1)*40} total" in " ".join(reviews.summary(database))
+    train, test = (list(reviews.export(database, name)) for name in ("train", "holdout"))
+    assert len(train) + len(test) == 200
+    assert not {r["company"] for r in train} & {r["company"] for r in test}
+    assert "passed 5 · exposed 5" in " ".join(reviews.summary(database))
+    now = NOW + timedelta(days=5)
+    day_six = reviews.batch(database, config, now=now)
+    assert len(day_six) == 5
+    for r in day_six:
+        reviews.record(database, r.job_id, 8, 9)
+    assert len(reviews.batch(database, config, now=now)) == 5
+    with connect_db(database) as db:
+        for table in ("picks", "feedback", "stretch_picks", "job_scores", "runs"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+
+
+def test_terminal_can_go_beyond_discord_target_and_stop_at_partial_goal(
+        database, add, config, monkeypatch, capsys):
+    now = datetime.now(UTC)
+    for i in range(1, 58):
+        add(i, now=now)
+    monkeypatch.setattr(reviews, "GOAL", 47)
+    args = ["--data-dir", str(database.parent), "reviews", "--config", str(config)]
+    answers = iter(["9 8"] * 42 + ["q"] + ["6 5"] * 5)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert main([*args, "--practice"]) == 0
+    assert "42 total" in capsys.readouterr().out
+    assert not any(not r.done for r in reviews.batch(database, config, now=now))
+    assert not reviews.refill_due(database, reviews.load_filter_policy(config).pick_date(now), {"examples": 40})
+    assert main([*args, "--practice"]) == 0
+    status = capsys.readouterr().out
+    assert "47 total" in status and "Initial dataset goal reached" in status
+    with connect_db(database) as db:
+        assert db.execute("SELECT count(*) FROM blind_reviews").fetchone() == (47,)
+
+
+def test_inventory_is_read_only_counts_pending_unseen_and_shortfall(database, add, config, capsys):
+    now = datetime.now(UTC)
+    for i in range(1, 10):
+        add(i, now=now)
+    add(10, company="Employer 1 LLC", now=now)
+    add(11, age=33, now=now)
+    add(12, location="Toronto, Canada", now=now)
+    items = reviews.batch(database, config, now=now)
+    reviews.record(database, items[0].job_id, 7, 9)
+    reviews.record(database, items[1].job_id)
+    assert main(["--data-dir", str(database.parent), "reviews", "--inventory", "--config", str(config)]) == 0
+    report = capsys.readouterr().out
+    assert "3 pending today · 4 unseen eligible descriptions · 192 more needed" in report
+    with connect_db(database) as db:
+        assert db.execute("SELECT count(*) FROM blind_reviews").fetchone() == (5,)
+
+
+def test_service_resumes_completed_v20_day_and_sleeps_after_exhaustion(database, add, config, monkeypatch):
+    for i in range(1, 7):
+        add(i)
+    first = reviews.batch(database, config, now=NOW)
+    for item in first:
+        reviews.link(database, item.job_id, item.job_id)
+        reviews.record(database, item.job_id, 7, 8)
+    night = Night(database, DAY, lambda: NOW)
+    night.save("post", Result(counts={"sent": 1}))
+    night.save("reviews", Result(counts={"examples": 5, "new_messages": 5}))
+    pipeline = SimpleNamespace(db=database, config=config, schedule=Schedule.load(config))
+    sent = []
+
+    async def send(items):
+        for item in items:
+            if not item.receipt and not item.done:
+                sent.append(item)
+                reviews.link(database, item.job_id, item.job_id)
+        return 1
+
+    bot = AsyncMock(return_value=SimpleNamespace(send_reviews=send))
+    def sync():
+        return asyncio.run(_daily_reviews(pipeline, bot, clock=lambda: NOW))
+    assert sync().counts["examples"] == 6
+    assert sync().counts["examples"] == 6
+    assert len(sent) == 1
+    reviews.record(database, sent[0].job_id, 8, 7)
+    assert sync().counts["idle_at"] == 6
+    with monkeypatch.context() as m:
+        m.setattr(reviews, "batch", lambda *a, **kw: pytest.fail("rescanned exhausted pool"))
+        assert sync().counts["idle_at"] == 6
+    add(7)
+    assert sync().counts["examples"] == 7
+    assert len(sent) == 2 and sent[-1].job_id == 7
+    assert read_stages(database, DAY)["post"].counts == {"sent": 1}
