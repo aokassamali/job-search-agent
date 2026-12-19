@@ -48,7 +48,7 @@ def valid_score(x):
     return type(x) is int and 1 <= x <= 10
 
 
-def snapshot(directory, context, groups):
+def snapshot(directory, context, groups, *, checks=None):
     """Freeze inputs separately from labels. Never overwrite an experiment."""
     files = {"context": context}
     employers, jobs, bodies = {}, set(), set()
@@ -69,6 +69,12 @@ def snapshot(directory, context, groups):
             inputs.append(item)
             labels.append(label)
         files[split], files[split + "-labels"] = inputs, labels
+        if checks is not None:
+            # Only the quoted questions go into evaluation requests.
+            files[split + "-questions"] = [
+                {k: c[k] for k in ("job_id", "position", "quote", "kind")} for c in checks[split]]
+            files[split + "-answers"] = [
+                {k: c[k] for k in ("job_id", "position", "answer", "fact")} for c in checks[split]]
     if not jobs:
         raise ValueError("No independent ratings yet. Rate a blind example or run the synthetic check.")
     meta = {"format": FORMAT, "files": {k: digest(v) for k, v in files.items()},
@@ -134,7 +140,7 @@ def prompts(context, item, task):
 
 def predictions(directory, split, method, rows, runtime):
     cases = load(directory, split)
-    if method not in METHODS or split not in ("dev", "holdout"):
+    if method not in (*METHODS, "bm25", "nf4", "scores", "joint") or split not in ("dev", "holdout"):
         raise ValueError("Predictions must be for evaluation jobs.")
     if [r["job_id"] for r in rows] != [r["job_id"] for r in cases]:
         raise ValueError("Predictions must cover every frozen job in order. Use null for a missing score.")
@@ -158,20 +164,22 @@ def _counts(actual, choices):
             "recall": round(tp/(tp+fn), 3) if tp+fn else None}
 
 
-def compare(directory, split):
+def compare(directory, split, *, additional=None, include_local=True):
     """Paired errors avoid rewarding a model for skipping hard cases. Also report full-pool misses."""
     cases, labels = load(directory, split), load(directory, split + "-labels")
     context = load(directory, "context")
     if not cases:
         raise ValueError(f"No {split} jobs. Prepare a new run after more employers have been rated.")
     runs = {}
-    for method in METHODS:
+    for method in (METHODS if include_local else ()):
         result = read(directory / f"{split}-{method}.json")
         if result != predictions(directory, split, method, result["rows"], result["runtime"]):
             raise ValueError("Run, scoring method or partition mismatch.")
         runs[method] = result
-    if runs["direct"]["runtime"] != runs["adapter"]["runtime"]:
+    if include_local and runs["direct"]["runtime"] != runs["adapter"]["runtime"]:
         raise ValueError("Direct and tuned predictions must use the same base and settings.")
+    for method, (rows, runtime) in (additional or {}).items():
+        runs[method] = predictions(directory, split, method, rows, runtime)
     report = {"split": split, "jobs": len(cases), "snapshot": digest(manifest(directory)),
               "predictions": {k: digest(r) for k, r in runs.items()}, "methods": {}}
     indices = {t: [i for i in range(len(cases)) if all(r["rows"][i][t] is not None for r in runs.values())]

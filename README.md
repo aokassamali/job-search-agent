@@ -54,7 +54,7 @@ After you submit an application, click **Applied** on its Discord card. For jobs
 
 ## Collect blind ratings
 
-The application shortlist still has up to three picks. Practice draws **five jobs at a time** with all agent scores and explanations hidden. The next set appears when you finish the current one. At 40 independent ratings a day, you can collect 200 in five days if enough jobs are available. Discord then returns to one set per day. A practice rating never applies, dismisses, reserves or reorders a job.
+The application shortlist still has up to three picks. Practice draws **five jobs at a time** with all agent scores and explanations hidden. The next set appears when you finish the current one. At 60 independent ratings a day you can collect 400 in seven days. **Keep going** lets you continue earlier. Aim for two or three [one-tap requirement checks](docs/discord.md#requirement-checks) on 120 jobs. Discord then returns to one set per day. A practice rating never applies, dismisses, reserves or reorders a job.
 
 In WSL, check the number of eligible unseen jobs and start rating with these commands after updating the clone.
 
@@ -63,7 +63,7 @@ uv run --offline --no-sync jobagent reviews --inventory
 uv run --offline --no-sync jobagent reviews --practice
 ```
 
-Enter two whole numbers for interest in the work and documented résumé fit, in that order. For example, enter `9 6 Missing production ownership`. The note is optional. Enter `p` if you cannot judge or `q` to pause. Repeating the command resumes the same day's batch. The terminal can continue past 40 in a day until you reach 200 total.
+Enter two whole numbers for interest in the work and documented résumé fit, in that order. For example, enter `9 6 Missing production ownership`. The note is optional. Enter `p` if you cannot judge or `q` to pause. Repeating the command resumes the same day's batch. The terminal can continue past 60 in a day until you reach 400 total.
 
 For automatic delivery, set `DISCORD_REVIEW_CHANNEL_ID` in your WSL environment file to the numeric ID of a separate private text channel and restart the service. The terminal and Discord share the same examples. See [blind review setup](docs/discord.md#blind-review-setup). Run `uv run --offline --no-sync jobagent reviews` to see progress. [Dataset and evaluation guide](docs/reviews.md)
 
@@ -78,6 +78,10 @@ uv run --offline --no-sync jobagent pilot run first
 ```
 
 This pilot trains the final scoring layer. The backbone stays frozen. Your running Discord scorer is unchanged. See the [experiment guide](docs/experiments.md) for the split, metrics, resource use and final holdout check.
+
+## Fine-tune Qwen3.5-4B
+
+The [QLoRA experiment](docs/qlora.md) compares two internal adapters, a matched frozen model, BM25 and the optional local pilot. Training dependencies live in a separate environment. Discord, the nightly scorer and the main lockfile require no ML packages. Private training and evaluation files stay local unless you explicitly transfer them.
 
 ## Connect Next Play
 

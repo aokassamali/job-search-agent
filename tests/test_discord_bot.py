@@ -795,7 +795,8 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
         assert "Practice" in payload and all(t not in payload for t in ("6/10", "7/10", "Secret", "secret-model"))
         message = channel.posts[0]
         view = ReviewActions(database, settings)
-        assert [b.label for b in view.children] == ["Full posting", "Rate", "Can't judge"]
+        assert [b.label for b in view.children] == [
+            "Full posting", "Rate", "Requirements", "Pending checks", "Keep going", "Can't judge"]
         impostor = FakeInteraction(200, message, user_id=700, channel_id=109)
         wrong = FakeInteraction(201, message)
         for denied in (impostor, wrong):
@@ -815,6 +816,8 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
         read.edit_message = AsyncMock()
         await _click(pages, "Next", read)
         assert pages.index == 1 and len(read.edit_message.await_args.kwargs["content"]) <= 2000
+        await _click(pages, "Rate", read)
+        assert read.modal.job_id == reviews.by_message(database, message.id).job_id
 
         owner = FakeInteraction(204, message, channel_id=109)
         await _click(view, "Rate", owner)

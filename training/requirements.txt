@@ -1,0 +1,6 @@
+# Use a CUDA PyTorch 2.10 image. Keep this file separate from the agent.
+torch==2.10.0
+transformers==5.5.4
+peft==0.19.1
+accelerate==1.13.0
+bitsandbytes==0.49.2

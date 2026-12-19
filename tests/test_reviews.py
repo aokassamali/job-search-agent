@@ -293,14 +293,14 @@ def test_v20_preserves_labels_messages_and_finishes_an_existing_set(database, ad
     assert all(r.receipt for r in draws[0][:5])
 
 
-def test_five_day_pace_replaces_passes_and_exposed_then_returns_to_five(database, add, config):
-    for i in range(1, 231):
+def test_seven_day_pace_replaces_passes_and_exposed_then_returns_to_five(database, add, config):
+    for i in range(1, 431):
         add(i)
     seen = set()
-    for d in range(5):
+    for d in range(7):
         now = NOW + timedelta(days=d)
         # One pass and one exposed recommendation must leave two additional slots.
-        for size in [5]*8 + [2]:
+        for size in [5]*(12 if d < 6 else 8) + [2]:
             pending = [r for r in reviews.batch(database, config, now=now) if not r.done]
             assert len(pending) == size
             for r in pending:
@@ -314,15 +314,15 @@ def test_five_day_pace_replaces_passes_and_exposed_then_returns_to_five(database
                         db.execute("INSERT INTO card_ratings VALUES(?,9,7,'then',8,6)", (r.job_id,))
                 reviews.record(database, r.job_id, 9, 7)
         assert all(r.done for r in reviews.batch(database, config, now=now))
-        assert f"{(d+1)*40} total" in " ".join(reviews.summary(database))
+        assert f"{min((d+1)*60,400)} total" in " ".join(reviews.summary(database))
     train, test = (list(reviews.export(database, name)) for name in ("train", "holdout"))
-    assert len(train) + len(test) == 200
+    assert len(train) + len(test) == 400
     assert not {r["company"] for r in train} & {r["company"] for r in test}
-    assert "passed 5 · exposed 5" in " ".join(reviews.summary(database))
-    now = NOW + timedelta(days=5)
-    day_six = reviews.batch(database, config, now=now)
-    assert len(day_six) == 5
-    for r in day_six:
+    assert "passed 7 · exposed 7" in " ".join(reviews.summary(database))
+    now = NOW + timedelta(days=7)
+    day_eight = reviews.batch(database, config, now=now)
+    assert len(day_eight) == 5
+    for r in day_eight:
         reviews.record(database, r.job_id, 8, 9)
     assert len(reviews.batch(database, config, now=now)) == 5
     with connect_db(database) as db:
@@ -333,21 +333,21 @@ def test_five_day_pace_replaces_passes_and_exposed_then_returns_to_five(database
 def test_terminal_can_go_beyond_discord_target_and_stop_at_partial_goal(
         database, add, config, monkeypatch, capsys):
     now = datetime.now(UTC)
-    for i in range(1, 58):
+    for i in range(1, 78):
         add(i, now=now)
-    monkeypatch.setattr(reviews, "GOAL", 47)
+    monkeypatch.setattr(reviews, "GOAL", 67)
     args = ["--data-dir", str(database.parent), "reviews", "--config", str(config)]
-    answers = iter(["9 8"] * 42 + ["q"] + ["6 5"] * 5)
+    answers = iter(["9 8"] * 62 + ["q"] + ["6 5"] * 5)
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     assert main([*args, "--practice"]) == 0
-    assert "42 total" in capsys.readouterr().out
+    assert "62 total" in capsys.readouterr().out
     assert not any(not r.done for r in reviews.batch(database, config, now=now))
-    assert not reviews.refill_due(database, reviews.load_filter_policy(config).pick_date(now), {"examples": 40})
+    assert not reviews.refill_due(database, reviews.load_filter_policy(config).pick_date(now), {"examples": 60})
     assert main([*args, "--practice"]) == 0
     status = capsys.readouterr().out
-    assert "47 total" in status and "Initial dataset goal reached" in status
+    assert "67 total" in status and "Initial dataset goal reached" in status
     with connect_db(database) as db:
-        assert db.execute("SELECT count(*) FROM blind_reviews").fetchone() == (47,)
+        assert db.execute("SELECT count(*) FROM blind_reviews").fetchone() == (67,)
 
 
 def test_inventory_is_read_only_counts_pending_unseen_and_shortfall(database, add, config, capsys):
@@ -362,7 +362,7 @@ def test_inventory_is_read_only_counts_pending_unseen_and_shortfall(database, ad
     reviews.record(database, items[1].job_id)
     assert main(["--data-dir", str(database.parent), "reviews", "--inventory", "--config", str(config)]) == 0
     report = capsys.readouterr().out
-    assert "3 pending today · 4 unseen eligible descriptions · 192 more needed" in report
+    assert "3 pending today · 4 unseen eligible descriptions · 392 more needed" in report
     with connect_db(database) as db:
         assert db.execute("SELECT count(*) FROM blind_reviews").fetchone() == (5,)
 

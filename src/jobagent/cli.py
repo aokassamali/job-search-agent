@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     review = commands.add_parser("reviews", help="Check progress on independent work and fit ratings")
     review.add_argument("--config", type=Path, default=Path("config.yaml"))
     mode = review.add_mutually_exclusive_group()
-    mode.add_argument("--practice", action="store_true", help="Rate stored jobs in sets of five until you pause or reach 200")
+    mode.add_argument("--practice", action="store_true", help="Rate stored jobs in sets of five until you pause or reach 400")
     mode.add_argument("--inventory", action="store_true", help="Count eligible unseen examples without drawing new jobs")
     mode.add_argument("--export", choices=("train", "holdout"), help="Write one blind partition as JSONL with job text")
     pilot = commands.add_parser("pilot", help="Run an offline scoring experiment on independent ratings")
@@ -66,6 +66,14 @@ def main(argv: list[str] | None = None) -> int:
     pilot.add_argument("--config", type=Path, default=Path("config.yaml"))
     pilot.add_argument("--context", type=_positive_int, default=8192, help="Full local context per prompt")
     pilot.add_argument("--final", action="store_true", help="Use the held-out employers for the final evaluation")
+    qlora = commands.add_parser("qlora", help="Prepare private training prompts or evaluate returned predictions")
+    qlora.add_argument("action", choices=("prepare", "compare", "report"))
+    qlora.add_argument("name", help="Name shared with the local pilot")
+    qlora.add_argument("--config", type=Path, default=Path("config.yaml"))
+    qlora.add_argument("--profile", type=Path)
+    qlora.add_argument("--train-jobs", type=_positive_int, help="Nested training subset for development curves")
+    qlora.add_argument("--results", type=Path, help="Worker results JSON to compare locally")
+    qlora.add_argument("--final", action="store_true", help="Lock the development run and use held-out employers")
     show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
     show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
     opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
@@ -162,6 +170,12 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "qlora":
+            from jobagent.pipeline import qlora
+            if args.final and args.train_jobs:
+                parser.error("Learning curves are development only.")
+            qlora.run(args, db_path)
+            return 0
         if args.command == "pilot":
             from jobagent.pipeline import pilot
             if (args.action == "smoke") != (args.name is None):

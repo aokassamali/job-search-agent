@@ -26,7 +26,7 @@ The optional outreach stage runs after Discord saves the main card receipts. It 
 
 Application history combines prior Applied actions with public posting links the owner submits through Discord or the local CLI. SQLite associates links with known jobs, future imports and verified application destinations. Selection rechecks application status after verification. Separate card ratings capture owner work alignment and résumé fit alongside available agent scores for offline comparisons. The owner has seen the card when rating, so these judgments are marked as assisted.
 
-An optional independent review queue draws up to five stored jobs at a time. Completing a set releases the next one until Discord reaches 40 independent ratings for the day or the initial dataset reaches 200. The owner can go faster in the terminal. The queue snapshots public posting text and hides agent judgments. It has separate receipts, no contact research and no effect on production eligibility. The [evaluation guide](docs/reviews.md) documents how training examples and a held-out group are separated. The running model remains unchanged.
+An optional independent review queue draws up to five stored jobs at a time. Completing a set releases the next one until Discord reaches 60 independent ratings for the day or the initial dataset reaches 400. The owner can enable further sets for the day or use the terminal. Optional exact-quote checks collect support labels and explicit résumé evidence. The queue snapshots public posting text and hides agent judgments. It has separate receipts, no contact research and no effect on production eligibility. The [evaluation guide](docs/reviews.md) documents how training examples and a held-out group are separated. The running model remains unchanged.
 
 The [offline pilot](docs/experiments.md) freezes independent examples and reserves separate development employers within the training partition. For each task, it fits a rank-four correction to the model's score logits from the final hidden vector. It compares both adapters against the frozen base and a fresh run of hybrid triage. The final holdout requires explicit evaluation. The nightly pipeline has no adapter loader.
 
@@ -50,8 +50,9 @@ APScheduler checks the latest due local night once per minute and on startup. SQ
 | 7 | hiring.cafe MCP source | Track searches store the same normalized records as career boards |
 | 8 | Strong-model providers and shortlist ranking | Ranked output and a tested fallback on provider failure |
 | 9A | Freshness and optional outreach research | Fresh verified roles get priority and the owner can privately review and record a possible contact |
-| 9B | Independent examples for fine-tuning | Collect 200 blind ratings in sets of five, export separate training and test sets and compare baseline scores |
+| 9B | Independent examples for fine-tuning | Collect blind ratings in sets of five, export separate training and test sets and compare baseline scores |
 | 9C | Offline Qwen fine-tuning pilot | Compare an adapter, direct Qwen and the current hybrid scorer on the same unseen employers. Require owner approval before changing production. |
+| 9D | [QLoRA and requirement evaluations](docs/qlora.md) | Collect up to 400 ratings with a target of 120 detailed reviews. Benchmark score-only and multi-task adapters on frozen employers. No production promotion. |
 | 9 | Persistent queue, Router, and Mission | An owner message creates a task and receives a response |
 | 10 | Graded memory and weekly consolidation | Repeated feedback yields a proposed rule requiring confirmation |
 | 11 | Evaluation | A shared report compares keyword, local, and strong-model ranking |

@@ -16,9 +16,9 @@ from jobagent.pipeline.titles import words
 
 
 BATCH_SIZE = 5
-DAILY_TARGET = 40
+DAILY_TARGET = 60
 PILOT = 100
-GOAL = 200
+GOAL = 400
 
 
 # Keep the visible record structurally separate from both model output and owner labels.
@@ -164,7 +164,7 @@ def refill_due(path, day, previous):
     """Avoid polling all jobs after exhaustion. Existing WSL draws also need receipts."""
     with connect_db(path, read_only=True) as db:
         _, today, pending, slots = _progress(db, day)
-        if today >= DAILY_TARGET:
+        if today >= _target(db, day):
             return False
         if slots > previous.get("examples", 0):
             return True
@@ -179,6 +179,24 @@ def latest_job(db):
     return db.execute("SELECT coalesce(max(id),0) FROM jobs").fetchone()[0]
 
 
+def _target(db, day):
+    if db.execute("SELECT 1 FROM review_extensions WHERE day=?", (day,)).fetchone():
+        return GOAL
+    return DAILY_TARGET
+
+
+def extend(path, day):
+    with connect_db(path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        total, today, _, _ = _progress(db, day)
+        if today < DAILY_TARGET or total >= GOAL:
+            return False
+        db.execute("INSERT OR IGNORE INTO review_extensions VALUES(?)", (day,))
+        db.execute("""UPDATE runs SET counts=json_remove(counts,'$.idle_at')
+                      WHERE run_date=? AND kind='reviews' AND status='succeeded'""", (day,))
+        return True
+
+
 def batch(path, config, *, now=None, daily_target=DAILY_TARGET):
     """Extend today's queue atomically only once all current examples are resolved."""
     now = now or datetime.now(UTC)
@@ -188,13 +206,15 @@ def batch(path, config, *, now=None, daily_target=DAILY_TARGET):
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
         total, today, pending, slots = _progress(db, day)
+        target = _target(db, day)
+        daily_target = max(target, daily_target)
         # After reaching the initial dataset goal, resume one ordinary set per new day.
         if total >= GOAL:
             limit = 0 if slots else BATCH_SIZE
         else:
             limit = min(BATCH_SIZE, daily_target - today, GOAL - total)
-            if today < DAILY_TARGET:
-                limit = min(limit, DAILY_TARGET - today)
+            if today < target:
+                limit = min(limit, target - today)
         if not pending and limit > 0:
             _draw(db, day, policy, selection_rules(config), now, slots, limit)
         # Additional terminal practice beyond the daily target stays in WSL.
@@ -243,6 +263,9 @@ def record(path, job_id, work=None, fit=None, note=""):
             rated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE job_id=?""",
                    (work, fit, (note.strip() or None) if not passed else None, passed, blind, job_id))
         total, today, pending, slots = _progress(db, day)
+        if blind:
+            from jobagent.pipeline.annotations import offer
+            offer(db, job_id, total)
         if passed:
             saved = "Passed for practice only. No scores recorded."
         elif blind:
@@ -252,7 +275,7 @@ def record(path, job_id, work=None, fit=None, note=""):
         milestone = ""
         if total >= GOAL:
             milestone = " Initial collection target reached."
-        elif today >= DAILY_TARGET:
+        elif today >= _target(db, day):
             milestone = " Daily target reached."
         return (f"{saved} {slots-pending}/{slots} reviewed for {day}. "
                 f"Independent ratings · {today} for this day · {total} total (goal {GOAL})."
@@ -283,6 +306,8 @@ def summary(path):
         total = counts.get("train", 0) + counts.get("holdout", 0)
         yield (f"Independent ratings · {total} total · {max(0, PILOT-total)} remaining to {PILOT} "
                f"· {max(0, GOAL-total)} remaining to {GOAL}")
+        from jobagent.pipeline.annotations import progress
+        yield progress(db)
         yield (f"Pending {counts.get('pending', 0)} · passed {counts.get('passed', 0)} · "
                f"exposed {counts.get('exposed', 0)} · regular card ratings {regular}")
         if latest:

@@ -17,7 +17,7 @@ SQLite freezes the text and the available agent scores at draw time. It deduplic
 
 ## Check progress and export
 
-At 40 independent ratings per day, the initial check at 100 falls on day three and 200 falls on day five. At 30 per day the same collection takes seven days. Both counts include the held-out examples. Each set has up to five jobs. Skips and exposed ratings leave room for replacements. There is no extra search or model call just to refill the queue.
+The collection target is 400 independent jobs including held-out employers. Six days at 60 plus another 40 would finish in seven days. Discord’s **Keep going** can extend the current day. Aim for two or three [requirement judgments](discord.md#requirement-checks) on 120 jobs. Each set has up to five jobs. Skips and exposed ratings leave room for replacements. There is no extra search or model call just to refill the queue.
 
 Use `--inventory` to count pending jobs for today, estimate how many distinct eligible descriptions remain in SQLite and see how many more you would need if all were usable. This check leaves the queue untouched. The count can change as jobs age, enter the regular shortlist or arrive from the scheduled feeds. Use `--practice` if you want to keep going past Discord's daily target. Enter `q` to pause. The terminal stops at the initial dataset goal or when it runs out of jobs.
 
@@ -37,7 +37,7 @@ uv run --offline --no-sync jobagent reviews --export train > data/reviews-train.
 uv run --offline --no-sync jobagent reviews --export holdout > data/reviews-holdout.jsonl
 ```
 
-Each row contains the local job ID, company, title, stored description, two owner scores and optional note. A deterministic hash of the normalized employer name assigns roughly one employer in five to the held-out set. The actual fraction of jobs can vary. Keep held-out companies out of training and prompt iteration. The exports omit model predictions, résumé files, application history, contacts, links and credentials. Review your own notes before sharing anything. The export contains labels for future work and has no automatic training or upload step.
+Each row contains the local job ID, company, title, stored description, two owner scores and optional note. A deterministic hash of the normalized employer name assigns roughly one employer in five to the held-out set. The actual fraction of jobs can vary. Keep held-out companies out of training and prompt iteration. The exports omit model predictions, résumé files, application history, contacts, links and credentials. Review your own notes before sharing anything. This legacy export omits requirement checks. Use [the private QLoRA workflow](qlora.md) to include them. The export contains labels for future work and has no automatic training or upload step.
 
 ## First model experiment
 

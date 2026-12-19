@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import httpx
 
 from jobagent.db import SCORE_REVISION, StoredJob, connect_db, stage_lock
-from jobagent.pipeline import experiment as xp, reviews, score_adapter
+from jobagent.pipeline import annotations, experiment as xp, reviews, score_adapter
 from jobagent.pipeline.filters import EligibilityDecision, evaluate_job, load_filter_policy
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import CRITERIA_VERSION
@@ -55,9 +55,12 @@ def prepare(db_path, config, profile_path, directory):
     context = {"profile": asdict(profile), "rubrics": {t.name: _read_rubric(t, db_path.parent) for t in policy.tracks},
                "fit_floor": rules.fit, "score_version": [SCORE_REVISION, CRITERIA_VERSION]}
     groups = {s: [] for s in xp.SPLITS}
+    checks = {s: [] for s in xp.SPLITS}
     with connect_db(db_path, read_only=True) as db:
-        for key, raw, old_split, work, fit in db.execute("""
-                SELECT job_id,snapshot,split,work,fit FROM blind_reviews
+        db.execute("BEGIN")
+        have_checks = db.execute("SELECT 1 FROM sqlite_schema WHERE name='review_checks'").fetchone()
+        for key, raw, old_split, work, fit, day in db.execute("""
+                SELECT job_id,snapshot,split,work,fit,day FROM blind_reviews
                 WHERE independent=1 AND passed=0 AND rated_at IS NOT NULL ORDER BY job_id"""):
             post = json.loads(raw)
             split = partition(post["company"], old_split)
@@ -67,10 +70,13 @@ def prepare(db_path, config, profile_path, directory):
             decision = evaluate_job(StoredJob(key, _posting(item), "", False), policy,
                                     cutoff=datetime(2000, 1, 1, tzinfo=UTC))
             item["tracks"] = list(decision.tracks)
+            item["review_day"] = day
+            if have_checks:
+                checks[split].extend(annotations.frozen(db, key, item["text"], profile.facts))
             item["work_floor"] = policy.alignment_floor(item["location"], item["text"], None, rules.alignment)
             item["flags"] = _flags(decision.job.posting, profile)
             groups[split].append((item, {"job_id": key, "work": work, "fit": fit}))
-    return xp.snapshot(directory, context, groups)
+    return xp.snapshot(directory, context, groups, checks=checks)
 
 
 def summary(directory):

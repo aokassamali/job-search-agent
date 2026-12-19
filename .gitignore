@@ -11,3 +11,11 @@
 __pycache__/
 *.py[cod]
 nextplay.oauth.json
+/training/.venv/
+/training/run/
+adapter_model.safetensors
+adapter_config.json
+qlora-dev*.json
+qlora-holdout*.json
+dev-results.json
+holdout-results.json

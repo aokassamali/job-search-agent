@@ -79,11 +79,25 @@ The ratings export excludes the posting body unless you add `--with-posting`. It
 
 Only the owner can use these controls in the configured review channel. The selected company, role, posting excerpt and link are visible to everyone permitted to read that channel. Full text and modal responses pass through Discord. Use the terminal instead if you prefer to keep reviews entirely in WSL.
 
-- **Full posting** opens the saved description privately, including any extra qualifications near the bottom. Use Previous and Next to read long postings. Openings are sampled for practice without a live availability check.
+- **Full posting** opens the saved description privately, including any extra qualifications near the bottom. Use Previous and Next to read long postings. Rate works on any page. Openings are sampled for practice without a live availability check.
 - **Rate** saves work alignment and documented résumé fit separately. Add a short reason if it helps, leaving out private details. You can correct scores before the role becomes a recommendation.
+- **Requirements** opens or resumes the private follow-up on a rated card. **Pending checks** finds unfinished questions across days, including after a restart. Only the original owner in the review channel can respond. Older cards keep their existing buttons. Rate still works on them.
 - **Can't judge** leaves the example out of training. This has no effect on the application queue.
 
-Complete or pass every card in the current set to receive up to five more. You can pause by leaving any card unanswered. The bot stops refilling at 40 independent ratings for the local day, at 200 total, or when it runs out of eligible jobs. Passes and ratings exposed to model scores do not count toward either target. Once you have 200 ratings, expect a single set on each following day. The terminal can continue beyond the daily Discord target.
+Complete or pass every card in the current set to receive up to five more. You can pause by leaving any card unanswered. The bot stops refilling at 60 independent ratings for the local day, at 400 total, or when it runs out of eligible jobs. Passes and ratings exposed to model scores do not count toward either target. After 60, choose **Keep going** on a new card to let Discord continue in sets of five up to the remaining total for this session's local day. At 400 it reverts to a single set on following days. The terminal can also go beyond 60.
+
+### Requirement checks
+
+After about three in ten independent ratings, the private confirmation shows two or three lines taken directly from the frozen posting. Your scores have already saved. The next set of cards can arrive while you finish these. No extra model calls are needed.
+
+- **Supported** means the résumé demonstrates the entire requirement, including any stated scope.
+- **Partial** means there is relevant experience but something important is missing. One optimization project only partially supports a requirement for three years of optimization work.
+- **Missing** means there is no documented evidence. It says nothing about what you could learn.
+- **Skip** leaves out boilerplate, ambiguous lines or anything you cannot judge. It is never counted as missing.
+
+For particularly revealing examples, tap **Show résumé excerpts** before answering. This sends short excerpts from your local profile to Discord in an owner-only reply. Choose one bullet from the menu, then press Supported or Partial. The bot suggests the closest text matches first. It only saves your explicit choice. You can label support without sending any résumé text to Discord. Back or Requirements lets you revise an answer. Relink a bullet when revising a supported or partial answer. Missing and Skip clear any link.
+
+Aim for at least two judgments on 120 jobs. An all-skipped set leaves room for a new one. Short or unclear postings may have too little usable text. Requirements also lets you add checks to an independently rated job that did not receive an automatic invitation. The queue never blocks on optional checks. If a job has since appeared on a recommendation card, earlier blind judgments are preserved but further checks are disabled.
 
 You can still review an earlier card after the next day starts. It counts for the day it was drawn. A practice rating or pass stays separate from an application. Log any actual application using the daily channel. The [evaluation guide](reviews.md) explains how to check progress and export labels.
 
