@@ -93,7 +93,10 @@ After about three in ten independent ratings, the private confirmation shows two
 - **Supported** means the résumé demonstrates the entire requirement, including any stated scope.
 - **Partial** means there is relevant experience but something important is missing. One optimization project only partially supports a requirement for three years of optimization work.
 - **Missing** means there is no documented evidence. It says nothing about what you could learn.
-- **Skip** leaves out boilerplate, ambiguous lines or anything you cannot judge. It is never counted as missing.
+- **Skip** leaves out a real requirement you cannot assess. It is never counted as missing.
+- **Bad line** sets aside titles, compensation notices, benefits or other irrelevant prompts. It looks for another unused line in the saved posting. No replacement inherits your old answer. Your work and fit scores stay the same.
+
+On the first restart with schema 23, the bot checks existing prompts against the new rules. It keeps rejected lines and any answers in a separate local archive, excluded from future training exports. It offers replacements through **Pending checks** if the posting contains usable alternatives and the review is still blind. The inventory command reports how many lines were set aside. Previously frozen experiments stay unchanged. Use a fresh run name to include your corrected examples.
 
 For particularly revealing examples, tap **Show résumé excerpts** before answering. This sends short excerpts from your local profile to Discord in an owner-only reply. Choose one bullet from the menu, then press Supported or Partial. The bot suggests the closest text matches first. It only saves your explicit choice. You can label support without sending any résumé text to Discord. Back or Requirements lets you revise an answer. Relink a bullet when revising a supported or partial answer. Missing and Skip clear any link.
 

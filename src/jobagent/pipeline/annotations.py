@@ -2,11 +2,11 @@
 
 from hashlib import sha256
 import json
-import re
 import sqlite3
 
 from jobagent.db import connect_db
-from jobagent.pipeline.matching import Requirements
+from jobagent.pipeline.review_criteria import candidates, classify
+from jobagent.pipeline.titles import words
 
 TARGET = 120
 ANSWERS = ("supported", "partial", "missing")
@@ -16,21 +16,49 @@ def signature(text):
     return sha256(" ".join(text.split()).encode()).hexdigest()
 
 
-def questions(text):
-    """Prefer two substantive qualifications and one duty. Never invent or rewrite a quote."""
-    req = Requirements.extract(text)
-    body = " ".join(text.split())
-    seen, required, duties = set(), [], []
-    for line in [*req.choices.values(), *req.remaining]:
-        quote = " ".join(line.split())
-        if not 12 <= len(quote) <= 650 or quote not in body or quote.casefold() in seen:
-            continue
-        seen.add(quote.casefold())
-        (required if line in req.required else duties).append(quote)
-    # Avoid filling every slot with generic qualification text.
-    duties.sort(key=lambda x: not re.search(r"\b(build|design|analy[sz]e|own|lead|evaluate|develop|measure)\b", x, re.I))
-    pool = required[:2] + duties + required[2:]
-    return [(q, "required" if q in required else "duty") for q in pool[:3]]
+def questions(text, title="", *, exclude=()):
+    rejected = {words(q) for q in exclude}
+    return [(q, kind) for q, kind in candidates(text, title) if words(q) not in rejected][:3]
+
+
+def _unused(db, key, row):
+    post = json.loads(row[0])
+    used = db.execute("""SELECT requirement FROM review_checks WHERE job_id=?1
+                         UNION ALL SELECT requirement FROM retired_review_checks WHERE job_id=?1""", (key,))
+    return questions(post["raw_text"], post["title"], exclude=(r[0] for r in used))
+
+
+def _retire(db, key, positions, reason):
+    """Archive first, keep valid judgments and never attach an old answer to a replacement."""
+    for position in positions:
+        db.execute("""INSERT INTO retired_review_checks
+            SELECT job_id,position,requirement,kind,answer,fact_hash,revision,answered_at,?
+            FROM review_checks WHERE job_id=? AND position=?""", (reason, key, position))
+        db.execute("DELETE FROM review_checks WHERE job_id=? AND position=?", (key, position))
+    kept = db.execute("SELECT position FROM review_checks WHERE job_id=? ORDER BY position", (key,)).fetchall()
+    for i, (old,) in enumerate(kept, 1):
+        if i != old:
+            db.execute("UPDATE review_checks SET position=?,revision=revision+1 WHERE job_id=? AND position=?",
+                       (i, key, old))
+    row = _blind(db, key)
+    if row:
+        fresh = _unused(db, key, row)[:len(positions)]
+        if reason == "upgrade" and not kept and len(positions) >= 2 and len(fresh) < 2:
+            return
+        db.executemany("INSERT INTO review_checks(job_id,position,requirement,kind) VALUES(?,?,?,?)",
+                       [(key, i, q, kind) for i, (q, kind) in enumerate(fresh, len(kept)+1)])
+
+
+def repair_checks(db):
+    """Schema 22 allowed arbitrary headings, pay and perks into the training queue."""
+    invalid = {}
+    for key, position, quote, kind, title in db.execute("""
+            SELECT job_id,position,requirement,kind,json_extract(snapshot,'$.title')
+            FROM review_checks JOIN blind_reviews USING(job_id)"""):
+        if not classify(quote, title, kind):
+            invalid.setdefault(key, []).append(position)
+    for key, positions in invalid.items():
+        _retire(db, key, positions, "upgrade")
 
 
 def _blind(db, key):
@@ -54,7 +82,7 @@ def offer(db, key, total=None):
     row = _blind(db, key)
     if not row:
         return
-    prompts = questions(json.loads(row[0])["raw_text"])
+    prompts = _unused(db, key, row)
     if len(prompts) >= 2 or total is None:
         db.executemany("INSERT INTO review_checks(job_id,position,requirement,kind) VALUES(?,?,?,?)",
                        [(key, i, q, kind) for i, (q, kind) in enumerate(prompts, 1)])
@@ -106,7 +134,7 @@ def options(path, requirement):
 
 
 def answer(path, check, verdict, evidence=None):
-    if verdict not in (*ANSWERS, "skip"):
+    if verdict not in (*ANSWERS, "skip", "irrelevant"):
         raise ValueError("Unknown support judgment.")
     if evidence is not None and (verdict not in ("supported", "partial") or
             evidence not in {h for h, _, _ in options(path, check["requirement"])}):
@@ -116,6 +144,12 @@ def answer(path, check, verdict, evidence=None):
         db.execute("BEGIN IMMEDIATE")
         if not _blind(db, key):
             raise ValueError("This review is no longer blind. Earlier answers are safe.")
+        if verdict == "irrelevant":
+            if not db.execute("""SELECT 1 FROM review_checks WHERE job_id=? AND position=? AND revision=?
+                    AND requirement=?""", (key, check["position"], check["revision"], check["requirement"])).fetchone():
+                raise ValueError("Already updated. Reopen Requirements to edit.")
+            _retire(db, key, [check["position"]], "owner")
+            return
         if not db.execute("""UPDATE review_checks SET answer=?,fact_hash=?,revision=revision+1,
                 answered_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 WHERE job_id=? AND position=? AND revision=? AND requirement=?""",
@@ -128,16 +162,20 @@ def progress(db):
         coalesce(sum(f),0),coalesce(sum(p),0) FROM (
         SELECT job_id,count(nullif(answer,'skip')) n,count(fact_hash) f,sum(answer IS NULL) p
         FROM review_checks JOIN blind_reviews USING(job_id) WHERE independent=1 GROUP BY job_id)""").fetchone()
+    retired = db.execute("SELECT count(*) FROM retired_review_checks").fetchone()[0]
     return (f"Requirements · {jobs}/{TARGET} jobs with 2+ labels · {marked} judgments · "
-            f"{facts} linked facts · {open_count} unanswered")
+            f"{facts} linked facts · {open_count} unanswered · {retired} lines set aside")
 
 
-def frozen(db, job_id, body, facts):
+def frozen(db, job_id, body, facts, *, title=""):
     """Never silently attach a judgment to a changed résumé fact or different posting."""
     by_hash = {signature(text): k for k, text in facts.items()}
     for position, quote, kind, label, fact in db.execute("""SELECT position,requirement,kind,answer,fact_hash
             FROM review_checks WHERE job_id=? AND answer IS NOT NULL AND answer!='skip' ORDER BY position""",
             (job_id,)):
+        # A read-only experiment may run against a pre-upgrade database.
+        if not classify(quote, title, kind):
+            continue
         if quote not in " ".join(body.split()) or (fact and fact not in by_hash):
             raise ValueError(f"Job {job_id} has changed evidence. Check the profile or revisit Requirements.")
         yield {"job_id": job_id, "position": position, "quote": quote, "kind": kind,

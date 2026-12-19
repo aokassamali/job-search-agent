@@ -718,7 +718,7 @@ class RequirementPanel(discord.ui.View):
         return (f"**{_display(c['title'], 100)} · check {c['position']}/{c['total']}**{saved}{proof}\n"
                 f"“{_display(c['requirement'], 1400)}”\n"
                 "How well does your résumé document this? Partial includes transferable experience. "
-                "Missing means no evidence. Skip an unclear or irrelevant line.")
+                "Missing means no evidence. Skip if unsure. Bad line removes an irrelevant prompt.")
 
     async def update(self, interaction, view=None, text=None):
         await interaction.response.edit_message(content=text or view.content(), view=view,
@@ -738,11 +738,13 @@ class RequirementPanel(discord.ui.View):
         except (OSError, sqlite3.Error, ValueError) as exc:
             return await self.update(interaction, text=str(exc) if type(exc) is ValueError else
                                      "Could not update checks. Reopen Requirements on the original card.")
-        if not current and self.check["answer"] and self.check["position"] < self.check["total"]:
+        if not current and verdict != "irrelevant" and self.check["answer"] and self.check["position"] < self.check["total"]:
             current = await asyncio.to_thread(annotations.panel, self.path, self.check["job_id"],
                                               position=self.check["position"] + 1)
         if current:
             await self.update(interaction, RequirementPanel(self.path, self.settings, current))
+        elif verdict == "irrelevant":
+            await self.update(interaction, text="Line set aside. No remaining checks. Your job rating is unchanged.")
         else:
             await self.update(interaction, text="Checks saved. Use Requirements on the card to review or edit.")
 
@@ -761,6 +763,10 @@ class RequirementPanel(discord.ui.View):
     @discord.ui.button(label="Skip", row=0)
     async def skip(self, interaction, button):
         await self.save(interaction, "skip")
+
+    @discord.ui.button(label="Bad line", row=0)
+    async def irrelevant(self, interaction, button):
+        await self.save(interaction, "irrelevant")
 
     @discord.ui.button(label="Show résumé excerpts", row=1)
     async def show(self, interaction, button):

@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -230,7 +230,18 @@ def initialize_db(path: Path) -> None:
         connection.execute("""CREATE TABLE IF NOT EXISTS review_extensions (
             day TEXT PRIMARY KEY
         ) STRICT""")
-        if version in (19, 20, 21):
+        # Preserve rejected questions, including any existing judgments, outside the active queue.
+        connection.execute("""CREATE TABLE IF NOT EXISTS retired_review_checks (
+            job_id INTEGER NOT NULL REFERENCES jobs(id), position INTEGER NOT NULL,
+            requirement TEXT NOT NULL, kind TEXT NOT NULL, answer TEXT, fact_hash TEXT,
+            revision INTEGER NOT NULL, answered_at TEXT,
+            reason TEXT NOT NULL CHECK(reason IN ('upgrade','owner')),
+            PRIMARY KEY(job_id,requirement)
+        ) STRICT""")
+        if version == 22:
+            from jobagent.pipeline.annotations import repair_checks
+            repair_checks(connection)
+        if version in (19, 20, 21, 22):
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (

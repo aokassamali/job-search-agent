@@ -148,3 +148,117 @@ def test_long_resume_menu_is_bounded_and_no_silent_wrong_fact(database, add, con
     with pytest.raises(ValueError, match="no longer matches"):
         checks.answer(database, check, "supported", options[0][0])
     assert checks.panel(database, 1) == check
+
+
+# Synthetic regression case. Some feeds put the entire ad under one heading.
+TITLE = "Lead Data Scientist"
+PAY = "The pay range is $140,000 to $215,000."
+PERKS = "We offer comprehensive health benefits, dental coverage and paid time off."
+SKILL = "Experience with demand forecasting and mathematical optimization."
+TENURE = "4+ years of experience building statistical models."
+TASK = "Lead experiments to estimate incremental demand and quantify uncertainty."
+NOISE = "\n".join(("Required qualifications:", TITLE, PAY, PERKS))
+MIXED = f"{NOISE}\nBenefits\nMedical coverage.\nAbout you:\n• {SKILL}\n• {TENURE}\nWhat you'll do:\n• {TASK}"
+
+
+@pytest.mark.parametrize("text", [MIXED, " ".join(MIXED.split()), MIXED.replace("• ", "* ")])
+def test_no_title_pay_or_benefits_even_when_qualifications_come_last(text):
+    chosen = checks.questions(text, TITLE)
+    assert chosen == [(TENURE, "required"), (SKILL, "required"), (TASK, "duty")]
+    assert all(line in text for line, _ in chosen)
+
+
+def test_no_padding_while_preserving_real_pay_and_benefits_work(database, add, config):
+    assert checks.questions(NOISE) == []
+    assert checks.questions("Lead Applied Data Scientist, Decision Intelligence") == []
+    assert checks.questions("Lead Platform Services for Operations", "Lead Platform Services for Operations") == []
+    assert checks.questions("Requirements\nJoin our amazing team.\nFull time.\nApply now.\n"
+                            "Salary depends on your experience with analytics.\n"
+                            "Build a career with a company that cares about you.\nApply for the position.\n"
+                            "Apply online via our career portal.\nYou must have authorization to work in the US.\n"
+                            "Enjoy employee discounts and paid parental leave.") == []
+    assert checks.questions("Apply mathematical optimization to pricing models.")
+    duty = "Analyze employee benefits utilization and compensation trends with SQL."
+    assert checks.questions(NOISE + "\n" + duty) == [(duty, "duty")]
+    add(1, title=TITLE, raw=NOISE)
+    reviews.batch(database, config, now=NOW)
+    reviews.record(database, 1, 8, 5)
+    assert checks.pending(database) is None
+    with pytest.raises(ValueError, match="No clear"):
+        checks.panel(database, 1, manual=True)
+    assert "1 total" in " ".join(reviews.summary(database))
+
+
+def test_upgrade_quarantines_answers_and_replaces_only_invalid_lines(database, add, config, sample_data):
+    from jobagent.pipeline import pilot, experiment
+    from jobagent.pipeline.triage import load_profile
+
+    profile = sample_data/"master_resume.yaml"
+    facts = load_profile(profile).facts
+    fact = checks.signature(next(iter(facts.values())))
+    for i in range(1, 5):
+        add(i, title=TITLE, raw=(MIXED if i != 3 else NOISE) + f"\nOffice {i}")
+    reviews.batch(database, config, now=NOW)
+    with connect_db(database) as db:
+        db.executescript("DROP TABLE retired_review_checks; PRAGMA user_version=22;")
+        db.execute("UPDATE blind_reviews SET work=9,fit=5,rated_at='yesterday',independent=1,note='prior'")
+        before = db.execute("SELECT * FROM blind_reviews ORDER BY job_id").fetchall()
+        for key in range(1, 5):
+            db.executemany("""INSERT INTO review_checks(job_id,position,requirement,kind,answer,fact_hash,answered_at)
+                VALUES(?,?,?,'required',?,?,?)""", [
+                (key, 1, TITLE, "missing", None, "yesterday"),
+                (key, 2, SKILL if key==2 else PAY, "supported", fact if key==2 else "stale", "yesterday"),
+                (key, 3, PERKS, None if key==2 else "partial", None, None if key==2 else "yesterday")])
+        db.execute("UPDATE jobs SET raw_text='Updated live copy with no qualifications.'")
+        db.execute("INSERT INTO card_ratings VALUES(4,8,8,'now',9,8)")
+        assert not list(checks.frozen(db, 1, MIXED, facts, title=TITLE))
+    initialize_db(database)
+    initialize_db(database)
+    with connect_db(database) as db:
+        assert db.execute("SELECT * FROM blind_reviews ORDER BY job_id").fetchall() == before
+        assert db.execute("SELECT count(*) FROM retired_review_checks").fetchone()[0] == 11
+        assert db.execute("SELECT count(*) FROM review_checks WHERE job_id IN (3,4)").fetchone() == (0,)
+        assert db.execute("""SELECT requirement,answer,fact_hash FROM review_checks WHERE job_id=1
+                           ORDER BY position""").fetchall() == [(line, None, None) for line in (TENURE, SKILL, TASK)]
+        assert db.execute("""SELECT requirement,answer,fact_hash,answered_at FROM review_checks
+            WHERE job_id=2 AND position=1""").fetchone() == (SKILL, "supported", fact, "yesterday")
+    assert "11 lines set aside" in " ".join(reviews.summary(database))
+    assert checks.panel(database, 1)["requirement"] == TENURE
+    assert checks.panel(database, 2)["requirement"] == TENURE
+    assert checks.panel(database, 3) is None and checks.panel(database, 4) is None
+    folder = database.parent/"clean"
+    pilot.prepare(database, config, profile, folder)
+    questions = [q for split in experiment.SPLITS for q in experiment.load(folder, split+"-questions")]
+    assert [r["quote"] for r in questions] == [SKILL]
+    assert sum(experiment.manifest(folder)["counts"].values()) == 4
+
+
+def test_bad_line_button_rotates_only_unused_quotes_and_rejects_stale_replies(database, add, config):
+    extra = "Evaluate retail inventory models and forecast errors."
+    add(1, title=TITLE, raw=MIXED + "\n" + extra)
+    reviews.batch(database, config, now=NOW)
+    reviews.record(database, 1, 9, 5)
+    checks.answer(database, checks.pending(database), "supported")
+    checks.answer(database, checks.pending(database), "missing")
+    original = checks.pending(database)
+    assert original["requirement"] == TASK
+
+    async def run():
+        view = RequirementPanel(database, replace(SETTINGS, review_channel_id=109), original)
+        assert len(view.to_components()[0]["components"]) == 5
+        owner = FakeInteraction(1, FakeMessage(122, None), channel_id=109)
+        owner.edit_message = AsyncMock()
+        await _click(view, "Bad line", owner)
+        assert owner.edit_message.await_args.kwargs["view"].check["requirement"] == extra
+        await _click(view, "Missing", owner)
+        assert "Already updated" in owner.edit_message.await_args.kwargs["content"]
+    asyncio.run(run())
+    assert checks.pending(database)["answer"] is None
+    checks.answer(database, checks.pending(database), "irrelevant")
+    assert checks.pending(database) is None
+    with connect_db(database) as db:
+        assert db.execute("SELECT work,fit FROM blind_reviews").fetchone() == (9,5)
+        assert db.execute("SELECT count(*) FROM retired_review_checks WHERE reason='owner'").fetchone() == (2,)
+        assert db.execute("SELECT answer FROM review_checks ORDER BY position").fetchall() == [
+            ("supported",), ("missing",)]
+    assert checks.panel(database, 1, manual=True)["total"] == 2

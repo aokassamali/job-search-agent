@@ -12,7 +12,7 @@ Use this local command to check inventory, independent ratings, linked facts and
 uv run --offline --no-sync jobagent reviews --inventory
 ```
 
-Check the first 30 ratings for a sensible range, and for ambiguous or boilerplate questions. Use the same résumé version and rating rubric throughout. A changed linked fact blocks preparation until you supply the matching profile or revise the link. Never use a résumé tailored to a specific test job as an input.
+Check the first 30 ratings for a sensible range and use **Bad line** for boilerplate. Archived lines stay out of new experiments. Existing snapshots are immutable, so use a new name after correcting labels. Use the same résumé version and rating rubric throughout. A changed linked fact blocks preparation until you supply the matching profile or revise the link. Never use a résumé tailored to a specific test job as an input.
 
 ## Freeze a private experiment in WSL
 

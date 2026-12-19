@@ -72,7 +72,7 @@ def prepare(db_path, config, profile_path, directory):
             item["tracks"] = list(decision.tracks)
             item["review_day"] = day
             if have_checks:
-                checks[split].extend(annotations.frozen(db, key, item["text"], profile.facts))
+                checks[split].extend(annotations.frozen(db, key, item["text"], profile.facts, title=item["title"]))
             item["work_floor"] = policy.alignment_floor(item["location"], item["text"], None, rules.alignment)
             item["flags"] = _flags(decision.job.posting, profile)
             groups[split].append((item, {"job_id": key, "work": work, "fit": fit}))
