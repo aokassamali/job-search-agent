@@ -222,7 +222,7 @@ def extend(path, day):
         return True
 
 
-def batch(path, config, *, now=None, daily_target=DAILY_TARGET):
+def _queue(path, config, now, daily_target, *, single=False):
     """Extend today's queue atomically only once all current examples are resolved."""
     now = now or datetime.now(UTC)
     policy = load_filter_policy(config)
@@ -231,6 +231,18 @@ def batch(path, config, *, now=None, daily_target=DAILY_TARGET):
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
         total, today, pending, slots = _progress(db, day)
+        if single:
+            # Continue across dates and interfaces. A Discord receipt does not mean rated.
+            # Bypass jobs whose scores were exposed after the original draw.
+            if total >= GOAL:
+                return None
+            row = db.execute("""SELECT * FROM blind_reviews WHERE rated_at IS NULL
+                AND job_id NOT IN (SELECT job_id FROM picks UNION SELECT job_id FROM stretch_picks
+                                   UNION SELECT job_id FROM card_ratings)
+                ORDER BY day,slot LIMIT 1""").fetchone()
+            if row:
+                return _example(row)
+            pending = 0
         target = _target(db, day)
         daily_target = max(target, daily_target)
         # After reaching the initial dataset goal, resume one ordinary set per new day.
@@ -242,9 +254,28 @@ def batch(path, config, *, now=None, daily_target=DAILY_TARGET):
                 limit = min(limit, target - today)
         if not pending and limit > 0:
             _draw(db, day, policy, selection_rules(config), now, slots, limit)
+        if single:
+            row = db.execute("SELECT * FROM blind_reviews WHERE day=? AND slot=?", (day, slots+1)).fetchone()
+            return _example(row) if row else None
         # Additional terminal practice beyond the daily target stays in WSL.
         return [_example(r) for r in db.execute("SELECT * FROM blind_reviews WHERE day=? ORDER BY slot", (day,))
                 if today < daily_target or r["rated_at"]]
+
+
+def batch(path, config, *, now=None, daily_target=DAILY_TARGET):
+    return _queue(path, config, now, daily_target)
+
+
+def next_example(path, config, *, now=None):
+    """One blind rating at a time, with the same sampling groups as Discord."""
+    return _queue(path, config, now, GOAL, single=True)
+
+
+def by_id(path, job_id):
+    with connect_db(path, read_only=True) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute("SELECT * FROM blind_reviews WHERE job_id=?", (job_id,)).fetchone()
+        return _example(row) if row else None
 
 
 def link(path, job_id, message_id):

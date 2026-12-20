@@ -73,6 +73,8 @@ The ratings export excludes the posting body unless you add `--with-posting`. It
 
 ## Blind review setup
 
+For one posting at a time, use the [local review desk](reviews.md#local-review-desk). Web mode keeps the daily Discord channel active and disables separate practice messages. The setup below is for collecting training examples in Discord instead.
+
 1. In your private Discord server create a regular text channel such as `#job-reviews`. Use a separate channel from daily recommendations and run health. Give the same bot View Channel, Read Message History, Send Messages and Embed Links. Enable Developer Mode in Discord settings if needed, then right-click the channel and copy its ID.
 2. In the WSL clone run `nano .env` and add `DISCORD_REVIEW_CHANNEL_ID=123456789012345678` using the actual channel ID. Save with Ctrl+O, Enter, Ctrl+X. Keep the existing owner ID, token and other settings.
 3. Restart the updated service with `systemctl --user restart jobagent.service`. If today's scheduled digest already succeeded, the next service check can send today's reviews. Otherwise expect them after the morning digest. No extra bot, subscription or model server is required.

@@ -57,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--config", type=Path, default=Path("config.yaml"))
     mode = review.add_mutually_exclusive_group()
     mode.add_argument("--practice", action="store_true", help="Rate stored jobs in sets of five until you pause or reach 400")
+    mode.add_argument("--interface", choices=("web", "discord"), help="Select practice delivery for the WSL service")
+    mode.add_argument("--web", action="store_true", help="Run a temporary loopback review page in this terminal")
+    review.add_argument("--port", type=int, help="Local port for --interface web or --web (default 8791)")
     mode.add_argument("--inventory", action="store_true", help="Count eligible unseen examples without drawing new jobs")
     mode.add_argument("--export", choices=("train", "holdout"), help="Write one blind partition as JSONL with job text")
     pilot = commands.add_parser("pilot", help="Run an offline scoring experiment on independent ratings")
@@ -311,6 +314,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "reviews":
             from jobagent.pipeline import reviews
+            if args.port is not None and not (args.web or args.interface == "web"):
+                parser.error("--port requires --web or --interface web")
+            if args.interface or args.web:
+                from jobagent import review_web
+                if args.interface:
+                    review_web.configure(db_path, args.interface, args.port)
+                else:
+                    review_web.foreground(db_path, args.config, args.port)
+                return 0
             if args.export:
                 for example in reviews.export(db_path, args.export):
                     print(json.dumps(example, ensure_ascii=False))

@@ -1,10 +1,10 @@
 # Fine-tuning and evaluating Qwen3.5-4B
 
-## Collect ratings in Discord first
+## Collect independent ratings
 
-Use the [blind review channel](discord.md#requirement-checks). Rate interest in the actual duties and documented résumé fit independently. Read the complete posting. Leave salary, location and the application decision out of the scores. A fascinating job can be a poor fit.
+Use the [local review desk](reviews.md#local-review-desk) or the [blind review channel](discord.md#requirement-checks). Rate interest in the actual duties and documented résumé fit independently. Read the complete posting. Leave salary, location and the application decision out of the scores. A fascinating job can be a poor fit.
 
-The plan is 400 independent ratings. On about 120 jobs, mark two or three exact excerpts as Supported, Partial or Missing. Skip unclear lines. **Show résumé excerpts** optionally lets you link one bullet before answering. This passes the excerpts through Discord. Without a link the support judgment still trains the model. Only explicitly linked examples can evaluate evidence choice. **Pending checks** recovers unfinished questions. Free-text notes, ordinary card ratings, exposed answers, applications and model rationales never become labels.
+The plan is 400 independent ratings. On about 120 jobs, mark two or three exact excerpts as Supported, Partial or Missing. Skip unclear lines. Use **Link a résumé bullet** in the local browser to associate a fact with a judgment. In Discord, **Show résumé excerpts** passes the excerpts through Discord. Without a link the support judgment still trains the model. Only explicitly linked examples can evaluate evidence choice. Open **Checks** in the browser or **Pending checks** in Discord to resume unfinished questions. Free-text notes, ordinary card ratings, exposed answers, applications and model rationales never become labels.
 
 Use this local command to check inventory, independent ratings, linked facts and unanswered checks.
 

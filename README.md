@@ -54,22 +54,19 @@ After you submit an application, click **Applied** on its Discord card. For jobs
 
 ## Collect blind ratings
 
-Use **Full posting** on a Discord practice card to read the saved text even after the job closes. Choose **Work**, **Qualifications** or **Preferred** where available, or **Find** a word anywhere in the posting. **Check live link** separately checks for an employer page on request. Rate from the saved text so your label matches the example the model will see.
-
-Choose **Resume** on any practice card for a private link to the oldest unrated one. Completed cards show **Rated** or **Passed**. To correct a saved score, reopen **Full posting** and choose **Edit rating**.
-
-The application shortlist still has up to three picks. Practice draws **five jobs at a time** with all agent scores and explanations hidden. The next set appears when you finish the current one. At 60 independent ratings a day you can collect 400 in seven days. **Keep going** lets you continue earlier. Aim for two or three [one-tap requirement checks](docs/discord.md#requirement-checks) on 120 jobs. Discord then returns to one set per day. A practice rating never applies, dismisses, reserves or reorders a job.
-
-In WSL, check the number of eligible unseen jobs and start rating with these commands after updating the clone.
+Use the [local review desk](docs/reviews.md#local-review-desk) to label one job at a time. In your updated WSL checkout, switch practice to the browser and keep the daily shortlist, application tracker and contact tools in Discord.
 
 ```sh
-uv run --offline --no-sync jobagent reviews --inventory
-uv run --offline --no-sync jobagent reviews --practice
+uv sync --locked
+uv run --offline --no-sync jobagent reviews --interface web
+systemctl --user restart jobagent.service
 ```
 
-Enter two whole numbers for interest in the work and documented résumé fit, in that order. For example, enter `9 6 Missing production ownership`. The note is optional. Enter `p` if you cannot judge or `q` to pause. Repeating the command resumes the same day's batch. The terminal can continue past 60 in a day until you reach 400 total.
+Open the full private link printed by the command in your Windows browser. Keep the link private. You can bookmark the page once the access code disappears. No terminal needs to stay open.
 
-For automatic delivery, set `DISCORD_REVIEW_CHANNEL_ID` in your WSL environment file to the numeric ID of a separate private text channel and restart the service. The terminal and Discord share the same examples. See [blind review setup](docs/discord.md#blind-review-setup). Run `uv run --offline --no-sync jobagent reviews` to see progress. [Dataset and evaluation guide](docs/reviews.md)
+Read the full saved posting on the left and score on the right. Press **9**, **7**, **Enter** to save work 9 and résumé fit 7. Use **0** for 10. Uncheck **Show qualification checks after saving** to do them later in **Checks**. **History** lets you find and correct your earlier ratings, including blind Discord ratings. No model scores appear in this view.
+
+The goal is 400 independent ratings with two or three qualification judgments on about 120 jobs. Use `uv run --offline --no-sync jobagent reviews --inventory` for progress. Practice uses the same local dataset in the browser, [Discord](docs/discord.md#blind-review-setup) and the [terminal](docs/reviews.md#check-progress-and-export). Practice never applies, dismisses, reserves or reorders a job.
 
 ## Test personalized scores offline
 
