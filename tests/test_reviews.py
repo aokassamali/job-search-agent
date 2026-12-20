@@ -108,7 +108,7 @@ def test_snapshot_and_export_preserve_source_and_keep_evaluation_separate(databa
     assert reviews.batch(database, config, now=NOW) == original
     for i in (1, 2):
         assert "Saved" in reviews.record(database, i, 9, 8, "Relevant experiments")
-    assert "2/2" in reviews.record(database, 1, 8, 8)
+    assert "2/2" in reviews.record(database, 1, 8, 8, editing=reviews.answer(database, 1))
     args = ["--data-dir", str(database.parent), "reviews"]
     assert main(args) == 0
     status = capsys.readouterr().out
@@ -132,6 +132,7 @@ def test_review_pass_and_label_never_change_production_or_mark_applied(database,
         add(i, fit=8)
     reviews.batch(database, config, now=NOW)
     assert "practice only" in reviews.record(database, 1)
+    assert "Already passed" in reviews.record(database, 1, 9, 8)
     assert "Saved" in reviews.record(database, 2, 3, 1)
     assert "unchanged" in reviews.record(database, 2)
     with connect_db(database) as db:
@@ -140,11 +141,28 @@ def test_review_pass_and_label_never_change_production_or_mark_applied(database,
         assert db.execute("SELECT count(*) FROM job_scores WHERE fit=8").fetchone() == (3,)
         assert db.execute("SELECT count(*) FROM picks").fetchone() == (0,)
     assert len(select_daily(database, config, set(), now=NOW).picks) == 3
-    assert "original blind" in reviews.record(database, 2, 10, 10)
+    assert "original blind" in reviews.record(database, 2, 10, 10, editing=reviews.answer(database, 2))
     assert "separately" in reviews.record(database, 3, 8, 7)
     rows = list(reviews.export(database, "train")) + list(reviews.export(database, "holdout"))
     assert len(rows) == 1 and rows[0]["work_alignment"] == 3
     assert "exposed 1" in "\n".join(reviews.summary(database))
+
+
+def test_first_rating_wins_even_if_multiple_forms_submit_together(database, add, config):
+    add(1)
+    reviews.batch(database, config, now=NOW)
+    def submit(n):
+        return reviews.record(database, 1, n, 10-n, f"note {n}")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replies = list(pool.map(submit, range(1, 5)))
+    assert sum("Already rated" in reply for reply in replies) == 3
+    winner, = [i for i, reply in enumerate(replies, 1) if reply.startswith("Saved")]
+    answer = reviews.answer(database, 1)
+    assert answer == (winner, 10-winner, f"note {winner}")
+    assert "Saved" in reviews.record(database, 1, 9, 8, "correction", editing=answer)
+    assert "changed" in reviews.record(database, 1, 3, 3, "stale", editing=answer)
+    assert reviews.answer(database, 1) == (9, 8, "correction")
 
 
 @pytest.mark.parametrize("w,f", [(0, 1), (True, 3), (10, 11), (4, None), (4.5, 9), ("5", 3)])

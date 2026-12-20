@@ -98,6 +98,8 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
         await _tick(pipeline, get_bot, board_enabled)
         if review_enabled:
             await refill()
+            if active is not None:
+                await active.sync_review_cards()
 
     scheduler = AsyncIOScheduler(timezone=pipeline.schedule.zone)
     # Reconcile the due local date immediately and after sleep, clock changes, or a restart.

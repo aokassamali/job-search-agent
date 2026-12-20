@@ -1,7 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -796,7 +796,7 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
         message = channel.posts[0]
         view = ReviewActions(database, settings)
         assert [b.label for b in view.children] == [
-            "Full posting", "Rate", "Requirements", "Pending checks", "Keep going", "Can't judge"]
+            "Full posting", "Rate", "Resume", "Requirements", "Pending checks", "Keep going", "Can't judge"]
         impostor = FakeInteraction(200, message, user_id=700, channel_id=109)
         wrong = FakeInteraction(201, message)
         for denied in (impostor, wrong):
@@ -827,20 +827,159 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
         modal.work._value, modal.fit._value = "12", "6"
         await modal.on_submit(owner)
         assert "whole numbers" in owner.reply
+        assert message.edits == 0 and not message.view.rate.disabled
         modal.work._value, modal.note._value = "9", "Independent project only."
         await modal.on_submit(owner)
         assert "1/5 reviewed" in owner.reply
+        assert message.edits == 1 and message.view.rate.disabled and message.view.rate.label == "Rated"
+        assert message.view.is_persistent() and not message.view.requirements.disabled
+        assert "Rated" in message.embeds[0].description
+        assert all(t not in str(message.embeds[0].to_dict()) for t in ("9/10", "6/10", "Independent project"))
+        assert not channel.posts[1].view.rate.disabled
+        stale = FakeInteraction(206, message, channel_id=109)
+        await _click(view, "Rate", stale)
+        assert stale.modal is None and "Already rated" in stale.reply
+        await _click(pages, "Rate", stale)
+        assert stale.modal is None and "Already reviewed" in stale.reply
+        read.modal.work._value, read.modal.fit._value = "4", "4"
+        await read.modal.on_submit(stale)
+        assert "unchanged" in stale.reply and message.edits == 1
         passed = FakeInteraction(205, channel.posts[-1], channel_id=109)
         await _click(view, "Can't judge", passed)
         assert "2/5 reviewed" in passed.reply
+        assert passed.message.view.rate.disabled and passed.message.view.rate.label == "Passed"
+        assert passed.message.view.requirements.disabled and not passed.message.view.pending_checks.disabled
+        assert "Can't judge" not in {b.label for b in passed.message.view.children}
         assert not _feedback(database)
         assert not save_discord_feedback(database, message_id=str(message.id), interaction_id="208", action="skip")
         exported = [*reviews.export(database, "train"), *reviews.export(database, "holdout")]
         assert len(exported) == 1 and exported[0]["note"] == "Independent project only."
+        assert (exported[0]["work_alignment"], exported[0]["resume_fit"]) == (9, 6)
+
+        # Corrections require an explicit action inside a newly opened owner-only posting.
+        opened = FakeInteraction(207, message, channel_id=109)
+        opened.send_message = AsyncMock()
+        await _click(message.view, "Full posting", opened)
+        private = opened.send_message.await_args.kwargs["view"]
+        await _click(private, "Edit rating", opened)
+        edit = opened.modal
+        assert (edit.work.default, edit.fit.default, edit.note.default) == ("9", "6", "Independent project only.")
+        edit.work._value, edit.fit._value, edit.note._value = "8", "7", "Revised note"
+        await edit.on_submit(opened)
+        assert "2/5 reviewed" in opened.reply
+        assert reviews.answer(database, edit.job_id) == (8, 7, "Revised note")
+    asyncio.run(run())
+
+
+def test_review_restart_marks_existing_ratings_and_resume_finds_oldest_unfinished(database, sample_data, postings):
+    from jobagent.discord_bot import deliver_reviews
+    from jobagent.pipeline import reviews
+
+    settings = replace(SETTINGS, review_channel_id=109)
+    config = sample_data.parent / "config.yaml"
+    for i in range(8):
+        save_jobs(database, [replace(Job(**postings[0]), title=f"Data Analyst {i}", location="Seattle, WA",
+                                    url=f"https://example.org/post/{i}", posted_at=NOW.isoformat(),
+                                    dedupe_key=f"role{i}", raw_text=f"Analyze growth in region {i}.")])
+
+    async def run():
+        channel = FakeChannel()
+        channel.id = 109
+        channel.get_partial_message = lambda mid: SimpleNamespace(jump_url=f"https://discord.com/channels/100/109/{mid}")
+        for day in (NOW, NOW + timedelta(days=1)):
+            items = reviews.batch(database, config, now=day)
+            await deliver_reviews(channel, database, settings, items, BOT_ID)
+        assert len(channel.posts) == 8
+        for msg in channel.posts:
+            # Simulate buttons delivered before the upgrade.
+            msg.view.remove_item(msg.view.resume)
+        def key(i):
+            return reviews.by_message(database, channel.posts[i].id).job_id
+        reviews.record(database, key(0), 7, 8, "owner note")
+        reviews.record(database, key(2))
+        reviews.record(database, key(5), 3, 4)
+
+        async def resume(user_id=101):
+            current = channel.posts[-1]
+            click = FakeInteraction(410, current, user_id=user_id, channel_id=109)
+            click.channel = channel
+            await _click(current.view, "Resume", click)
+            return click.reply
+
+        for _ in range(2):
+            async with JobAgentBot(database, settings) as bot:
+                bot._connection.user = SimpleNamespace(id=BOT_ID)
+                bot.text_channel = AsyncMock(return_value=channel)
+                await bot.on_ready()
+                await bot.sync_review_cards()
+                bot.text_channel.assert_awaited_once_with(109)
+                assert [m.edits for m in channel.posts] == [1]*8
+                assert [m.view.rate.label for m in channel.posts[:4]] == ["Rated", "Rate", "Passed", "Rate"]
+                assert all(m.view.resume in m.view.children and m.view.is_persistent() for m in channel.posts)
+                assert "owner" in await resume(55)
+                assert "5 unrated" in (jump := await resume())
+                assert "Practice #2 · 2026-12-09" in jump and "/109/1001)" in jump
+                assert len(channel.posts) == 8
+
+        # A terminal rating while the bot is running closes the open card as well.
+        async with JobAgentBot(database, settings) as bot:
+            bot._connection.user = SimpleNamespace(id=BOT_ID)
+            bot.text_channel = AsyncMock(return_value=channel)
+            await bot.on_ready()
+            reviews.record(database, key(1), 7, 8)
+            await bot.sync_review_cards()
+            assert channel.posts[1].view.rate.disabled and channel.posts[1].edits == 2
+            assert "/109/1003)" in await resume()
+            for i in (3, 4, 6, 7):
+                reviews.record(database, key(i))
+            assert "All posted cards reviewed" in await resume()
+            assert reviews.answer(database, key(0)) == (7, 8, "owner note")
+
+    asyncio.run(run())
+
+
+def test_failed_completion_marker_keeps_receipt_and_retries_without_duplicate_posts(database, sample_data, postings):
+    from jobagent.discord_bot import deliver_reviews
+    from jobagent.pipeline import reviews
+
+    settings = replace(SETTINGS, review_channel_id=109)
+    save_jobs(database, [replace(Job(**postings[0]), title="Data Scientist", url="https://example.org/job/82",
+                                location="Seattle, WA", posted_at=NOW.isoformat())])
+    batch = reviews.batch(database, sample_data.parent / "config.yaml", now=NOW)
+
+    async def run():
+        channel = FakeChannel()
+        channel.id = 109
+        await deliver_reviews(channel, database, settings, batch, BOT_ID)
+        msg, = channel.posts
+        async with JobAgentBot(database, settings) as bot:
+            bot._connection.user = SimpleNamespace(id=BOT_ID)
+            bot.text_channel = AsyncMock(return_value=channel)
+            bot.review_changed = AsyncMock()
+            await bot.on_ready()
+            edit = msg.edit
+            msg.edit = AsyncMock(side_effect=OSError("offline"))
+            click = FakeInteraction(501, msg, channel_id=109)
+            click.client = bot
+            click.send_message = AsyncMock()
+            await _click(msg.view, "Full posting", click)
+            pages = click.send_message.await_args.kwargs["view"]
+            click.message = FakeMessage(2000, None)
+            await _click(pages, "Rate", click)
+            click.modal.work._value, click.modal.fit._value = "7", "8"
+            await click.modal.on_submit(click)
+            assert "1/1 reviewed" in click.reply and msg.edits == 0
+            assert reviews.answer(database, batch[0].job_id) == (7, 8, "")
+            bot.review_changed.assert_awaited_once()
+            msg.edit = edit
+            await bot.sync_review_cards()
+            assert msg.edits == 1 and msg.view.rate.label == "Rated"
+            assert click.message.edits == 0 and channel.posts == [msg]
     asyncio.run(run())
 
 
 def test_discord_review_buttons_serialize_and_register_on_login(database, sample_data, postings, monkeypatch):
+    import discord
     from jobagent.discord_bot import ReviewActions
     from jobagent.pipeline import reviews
 
@@ -858,20 +997,47 @@ def test_discord_review_buttons_serialize_and_register_on_login(database, sample
             "id": "109", "type": 0, "name": "practice", "guild_id": "120", "position": 0, "permission_overwrites": [],
         }))
         monkeypatch.setattr(bot.http, "logs_from", AsyncMock(return_value=[]))
+        saved = {}
         async def send(channel_id, *, params):
             assert channel_id == 109
             payload = params.payload
             assert payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse": []}
             assert [b["custom_id"] for b in payload["components"][0]["components"]] == [
-                "jobagent:review:read", "jobagent:review:rate", "jobagent:review:pass"]
-            return {"id": "1088", "type": 0, "content": "", "author": author, "embeds": payload["embeds"],
-                    "components": payload["components"]}
+                "jobagent:review:read", "jobagent:review:rate", "jobagent:review:resume", "jobagent:review:pass"]
+            saved.update(id="1088", type=0, content="", author=author, embeds=payload["embeds"],
+                         components=payload["components"])
+            return saved
+        async def edit(channel_id, message_id, *, params):
+            assert (channel_id, message_id) == (109, 1088)
+            payload = params.payload
+            assert payload["allowed_mentions"] == {"parse": []}
+            assert payload["embeds"][0]["footer"] == saved["embeds"][0]["footer"]
+            assert "private answer" not in str(payload) and "Rated" in payload["embeds"][0]["description"]
+            buttons = {b["label"]: b for row in payload["components"] for b in row["components"]}
+            assert buttons["Rated"]["disabled"] and not buttons["Resume"]["disabled"]
+            assert "Rate" not in buttons and "Can't judge" not in buttons
+            return {**saved, **payload}
         monkeypatch.setattr(bot.http, "send_message", send)
+        update = AsyncMock(side_effect=edit)
+        monkeypatch.setattr(bot.http, "edit_message", update)
         async with bot:
             await bot.login(settings.token)
             assert any(isinstance(v, ReviewActions) for v in bot.persistent_views)
             assert await bot.send_reviews(batch) == 1
             assert reviews.by_message(database, 1088).job_id == batch[0].job_id
+            view = ReviewActions(database, settings)
+            channel = await bot.text_channel(109)
+            card = discord.Message(state=bot._connection, channel=channel, data=saved)
+            click = FakeInteraction(500, card, channel_id=109)
+            click.client, click.channel = bot, channel
+            await _click(view, "Resume", click)
+            assert "/120/109/1088)" in click.reply
+            await _click(view, "Rate", click)
+            click.modal.work._value, click.modal.fit._value, click.modal.note._value = "8", "6", "private answer"
+            await click.modal.on_submit(click)
+            update.assert_awaited_once()
+            await bot.sync_review_cards()
+            bot.http.logs_from.assert_awaited_once()
     asyncio.run(run())
 
 

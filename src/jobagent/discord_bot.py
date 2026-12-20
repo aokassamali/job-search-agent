@@ -117,6 +117,8 @@ class JobAgentBot(discord.Client):
         self.db_path = db_path
         self.settings = settings
         self.review_changed = None
+        self._review_synced = {}
+        self._syncing_reviews = asyncio.Lock()
         self.selection = selection
         self.delivered = delivered or {}
 
@@ -152,7 +154,34 @@ class JobAgentBot(discord.Client):
         if not self.settings.review_channel_id or self.user is None:
             raise ValueError("A separate review channel and a logged-in bot are required.")
         channel = await self.text_channel(self.settings.review_channel_id)
-        return await deliver_reviews(channel, self.db_path, self.settings, items, self.user.id)
+        return await deliver_reviews(channel, self.db_path, self.settings, items, self.user.id, synced=self._review_synced)
+
+    async def on_ready(self):
+        # Upgrade existing messages even when the day's set is still unfinished.
+        await self.sync_review_cards()
+
+    async def sync_review_cards(self):
+        if not self.settings.review_channel_id or self.user is None or self._syncing_reviews.locked():
+            return
+        async with self._syncing_reviews:
+            try:
+                cards = await asyncio.to_thread(reviews.linked_cards, self.db_path)
+                changed = {mid for mid, (_, _, done) in cards.items() if self._review_synced.get(mid) != done}
+                if not changed:
+                    return
+                channel = await self.text_channel(self.settings.review_channel_id)
+                async for msg in _history_since_day(channel, min(cards[mid][0] for mid in changed)):
+                    if msg.id not in changed or msg.author.id != self.user.id:
+                        continue
+                    await _refresh_review_card(msg, self.db_path, self.settings, self._review_synced)
+                    changed.remove(msg.id)
+                    if not changed:
+                        break
+                # Deleted messages are never reposted. Avoid polling for them every minute.
+                for mid in changed:
+                    self._review_synced[mid] = cards[mid][2]
+            except (discord.DiscordException, OSError, ValueError, sqlite3.Error) as error:
+                logging.getLogger(__name__).warning("Review markers will retry (%s).", type(error).__name__)
 
     async def send_health(self, day, summary: str, linked: str | None) -> str:
         if self.settings.board_channel_id is None or self.user is None:
@@ -639,7 +668,43 @@ async def _record(
     await interaction.edit_original_response(content=reply)
 
 
-async def deliver_reviews(channel, path, settings, items, bot_id):
+def _review_embed(item):
+    if item.done:
+        color = discord.Color.light_grey() if item.passed else discord.Color.green()
+        description = f"**{item.status}** · Practice #{item.slot}"
+        if item.location.strip():
+            description += f" · {_display(item.location, 180)}"
+    else:
+        color = discord.Color.blurple()
+        preview = role_description(item.raw_text) or item.raw_text
+        description = "\n".join([
+            f"**Practice #{item.slot}** · Unrated · availability unchecked",
+            _display(item.location, 180), "", _display(preview, 950), "",
+            "Read the full posting, including requirements. Rate interest in the work and documented "
+            "résumé fit separately. Ignore pay, location and whether you would apply.",
+            "Some ratings open optional private checks. Use Pending checks to catch up.",
+        ])
+    return discord.Embed(
+        title=f"{_display(item.company, 80)} · {_display(item.title, 170)}", url=item.url,
+        description=description, color=color,
+    ).set_footer(text=f"Job Agent · {item.day} · Blind review {item.job_id}")
+
+
+async def _refresh_review_card(message, path, settings, synced):
+    # Always resolve the original channel receipt, never the private posting or modal reply.
+    item = await asyncio.to_thread(reviews.by_message, path, message.id)
+    if not item or not message.embeds or not message.embeds[0]:
+        return
+    old, new = message.embeds[0], _review_embed(item)
+    if old.footer.text != new.footer.text or old.url != new.url:
+        return
+    controls = {getattr(b, "custom_id", None) for row in message.components for b in getattr(row, "children", ())}
+    if old.description != new.description or "jobagent:review:resume" not in controls:
+        await message.edit(embed=new, view=ReviewActions(path, settings, item=item), allowed_mentions=_NO_MENTIONS)
+    synced[message.id] = item.done
+
+
+async def deliver_reviews(channel, path, settings, items, bot_id, *, synced=None):
     """Reconcile the day's blind cards independently of picks and their receipts."""
     if channel.id != settings.review_channel_id or channel.id in (settings.channel_id, settings.board_channel_id):
         raise ValueError("Use the configured separate review channel.")
@@ -653,32 +718,31 @@ async def deliver_reviews(channel, path, settings, items, bot_id):
 
     sent = 0
     for item in pending:
-        marker = f"Job Agent · {item.day} · Blind review {item.job_id}"
+        embed = _review_embed(item)
+        marker = embed.footer.text
         msg = previous.get(marker)
         if msg is None or msg.embeds[0].url != item.url:
-            preview = role_description(item.raw_text) or item.raw_text
-            embed = discord.Embed(
-                title=f"{_display(item.company, 80)} · {_display(item.title, 170)}", url=item.url,
-                description="\n".join([
-                    f"**Practice #{item.slot}** · Rating only · availability unchecked",
-                    _display(item.location, 180), "", _display(preview, 950), "",
-                    "Read the full posting, including requirements. Rate interest in the work and documented "
-                    "résumé fit separately. Ignore pay, location and whether you would apply.",
-                    "Some ratings open optional private checks. Use Pending checks to catch up.",
-                ]),
-            ).set_footer(text=marker)
             msg = await channel.send(embed=embed, view=ReviewActions(path, settings),
                                      nonce=_nonce(channel.id, marker), allowed_mentions=_NO_MENTIONS)
+            if synced is not None:
+                synced[msg.id] = item.done
             sent += 1
         await asyncio.to_thread(reviews.link, path, item.job_id, msg.id)
     return sent
 
 
-async def _review_reply(interaction, result, view=None):
+async def _review_reply(interaction, result, view=None, *, card=None, path=None, settings=None):
     await interaction.edit_original_response(content=result, allowed_mentions=_NO_MENTIONS, view=view)
+    client = getattr(interaction, "client", None)
+    if card is not None:
+        try:
+            await _refresh_review_card(card, path, settings, getattr(client, "_review_synced", {}))
+        except (discord.DiscordException, OSError, sqlite3.Error) as error:
+            # The SQLite answer is durable. A cosmetic edit must never block the next set.
+            logging.getLogger(__name__).warning("Review marker will retry (%s).", type(error).__name__)
     # In a persistent service reconcile just the review queue immediately. The
     # regular scheduled check still handles restarts and terminal ratings.
-    refill = getattr(getattr(interaction, "client", None), "review_changed", None)
+    refill = getattr(client, "review_changed", None)
     if refill is not None:
         await refill()
 
@@ -803,9 +867,13 @@ class ReviewScore(discord.ui.Modal, title="Rate this example"):
     note = discord.ui.TextInput(label="Decisive evidence or gap (optional)", required=False, max_length=400,
                                 placeholder="One sentence. Leave out private details.")
 
-    def __init__(self, path, settings, job_id):
+    def __init__(self, path, settings, job_id, card, *, editing=None):
         super().__init__(timeout=600)
         self.path, self.settings, self.job_id = path, settings, job_id
+        self.card, self.editing = card, editing
+        if editing is not None:
+            self.title = "Edit saved rating"
+            self.work.default, self.fit.default, self.note.default = map(str, editing)
 
     async def interaction_check(self, interaction):
         return await _owner_only(interaction, self.settings, review=True)
@@ -814,7 +882,8 @@ class ReviewScore(discord.ui.Modal, title="Rate this example"):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             result = await asyncio.to_thread(reviews.record, self.path, self.job_id,
-                                             int(self.work.value), int(self.fit.value), self.note.value)
+                                             int(self.work.value), int(self.fit.value), self.note.value,
+                                             editing=self.editing)
         except ValueError:
             result = "Use two whole numbers from 1 to 10."
         except sqlite3.Error:
@@ -828,15 +897,20 @@ class ReviewScore(discord.ui.Modal, title="Rate this example"):
                     result += "\n\n" + view.content()
             except sqlite3.Error:
                 result += " Reopen Requirements to continue."
-        await _review_reply(interaction, result, view)
+        await _review_reply(interaction, result, view, card=self.card, path=self.path, settings=self.settings)
 
 
 class PostingPages(discord.ui.View):
     """An owner-only copy of the complete stored text even if the original link expires."""
-    def __init__(self, path, item, settings):
+    def __init__(self, path, item, settings, card):
         super().__init__(timeout=600)
         self.path, self.job_id = path, item.job_id
         self.settings = settings
+        self.card, self.done = card, item.done
+        if item.done:
+            self.rate.label = "Passed" if item.passed else "Edit rating"
+            self.rate.disabled = item.passed
+            self.rate.style = discord.ButtonStyle.secondary
         self.title = _display(item.title, 120)
         body = discord.utils.escape_markdown(discord.utils.escape_mentions(item.raw_text), ignore_links=False)
         self.pages = []
@@ -870,13 +944,25 @@ class PostingPages(discord.ui.View):
 
     @discord.ui.button(label="Rate", style=discord.ButtonStyle.primary)
     async def rate(self, interaction, button):
-        await interaction.response.send_modal(ReviewScore(self.path, self.settings, self.job_id))
+        current = await asyncio.to_thread(reviews.answer, self.path, self.job_id)
+        if (current is not None) != self.done or (current is not None and current[0] is None):
+            await interaction.response.send_message("Already reviewed. Reopen Full posting for the latest status.",
+                                                    ephemeral=True)
+            return
+        await interaction.response.send_modal(ReviewScore(self.path, self.settings, self.job_id, self.card,
+                                                          editing=current))
 
 
 class ReviewActions(discord.ui.View):
-    def __init__(self, path, settings):
+    def __init__(self, path, settings, *, item=None):
         super().__init__(timeout=None)
         self.path, self.settings = path, settings
+        if item and item.done:
+            self.rate.disabled = True
+            self.rate.label = item.status
+            self.rate.style = discord.ButtonStyle.secondary if item.passed else discord.ButtonStyle.success
+            self.remove_item(self.pass_review)
+            self.requirements.disabled = item.passed
 
     async def interaction_check(self, interaction):
         if not await _owner_only(interaction, self.settings, review=True):
@@ -895,14 +981,33 @@ class ReviewActions(discord.ui.View):
     @discord.ui.button(label="Full posting", custom_id="jobagent:review:read", row=0)
     async def read(self, interaction, button):
         if item := await self.example(interaction):
-            view = PostingPages(self.path, item, self.settings)
+            view = PostingPages(self.path, item, self.settings, interaction.message)
             await interaction.response.send_message(view.page(), view=view,
                                                      ephemeral=True, allowed_mentions=_NO_MENTIONS)
 
     @discord.ui.button(label="Rate", style=discord.ButtonStyle.primary, custom_id="jobagent:review:rate", row=0)
     async def rate(self, interaction, button):
         if item := await self.example(interaction):
-            await interaction.response.send_modal(ReviewScore(self.path, self.settings, item.job_id))
+            if item.done:
+                reply = "Already passed." if item.passed else "Already rated. Use Full posting to edit."
+                await interaction.response.send_message(reply, ephemeral=True)
+                return
+            await interaction.response.send_modal(ReviewScore(self.path, self.settings, item.job_id,
+                                                              interaction.message))
+
+    @discord.ui.button(label="Resume", custom_id="jobagent:review:resume", row=0)
+    async def resume(self, interaction, button):
+        if not await self.example(interaction):
+            return
+        cards = await asyncio.to_thread(reviews.linked_cards, self.path)
+        pending = [(mid, day, slot) for mid, (day, slot, done) in cards.items() if not done]
+        if pending:
+            mid, day, slot = pending[0]
+            url = interaction.channel.get_partial_message(mid).jump_url
+            reply = f"[Continue at Practice #{slot} · {day}]({url}) · {len(pending)} unrated"
+        else:
+            reply = "All posted cards reviewed. Use Pending checks for optional follow-ups."
+        await interaction.response.send_message(reply, ephemeral=True)
 
     @discord.ui.button(label="Requirements", custom_id="jobagent:review:checks", row=1)
     async def requirements(self, interaction, button):
@@ -950,4 +1055,4 @@ class ReviewActions(discord.ui.View):
                 result = await asyncio.to_thread(reviews.record, self.path, item.job_id)
             except sqlite3.Error:
                 result = "Could not save your response. Please try again."
-            await _review_reply(interaction, result)
+            await _review_reply(interaction, result, card=interaction.message, path=self.path, settings=self.settings)

@@ -79,10 +79,14 @@ The ratings export excludes the posting body unless you add `--with-posting`. It
 
 Only the owner can use these controls in the configured review channel. The selected company, role, posting excerpt and link are visible to everyone permitted to read that channel. Full text and modal responses pass through Discord. Use the terminal instead if you prefer to keep reviews entirely in WSL.
 
-- **Full posting** opens the saved description privately, including any extra qualifications near the bottom. Use Previous and Next to read long postings. Rate works on any page. Openings are sampled for practice without a live availability check.
-- **Rate** saves work alignment and documented résumé fit separately. Add a short reason if it helps, leaving out private details. You can correct scores before the role becomes a recommendation.
-- **Requirements** opens or resumes the private follow-up on a rated card. **Pending checks** finds unfinished questions across days, including after a restart. Only the original owner in the review channel can respond. Older cards keep their existing buttons. Rate still works on them.
-- **Can't judge** leaves the example out of training. This has no effect on the application queue.
+- **Resume** on any practice card gives you a private link to the oldest unrated card and the number left. It works across days and skips cards you finished out of order.
+- **Full posting** opens the saved description privately, including qualifications near the bottom. Use Previous and Next to read long postings. You can rate an open card from any page. Practice does not check live availability.
+- **Rate** saves work alignment and documented résumé fit separately. You can add a short reason. The card shrinks and turns green with a **Rated** label. Only the status appears on the card. Scores and notes stay private.
+- **Can't judge** turns the card gray and marks it **Passed**. It stays out of training and has no effect on the application queue.
+- **Full posting → Edit rating** lets you correct a saved rating before the role becomes a recommendation. Reopen the posting to get this option. Ordinary repeat clicks and outdated forms cannot overwrite your answers.
+- **Requirements** opens or resumes the private follow-up on a rated card. **Pending checks** finds unfinished questions across days, including after a restart. These optional checks are separate from **Resume**.
+
+After a restart the bot uses your local review history to update previously posted cards in place. During the first update the labels may appear gradually. The service also picks up ratings saved from the terminal and retries failed card edits. You can keep rating while it catches up.
 
 Complete or pass every card in the current set to receive up to five more. You can pause by leaving any card unanswered. The bot stops refilling at 60 independent ratings for the local day, at 400 total, or when it runs out of eligible jobs. Passes and ratings exposed to model scores do not count toward either target. After 60, choose **Keep going** on a new card to let Discord continue in sets of five up to the remaining total for this session's local day. At 400 it reverts to a single set on following days. The terminal can also go beyond 60.
 

@@ -156,7 +156,7 @@ class Client:
             {
                 "protocolVersion": _VERSIONS[0],
                 "capabilities": {},
-                "clientInfo": {"name": "jobagent", "version": "0.0.39"},
+                "clientInfo": {"name": "jobagent", "version": "0.0.40"},
             },
         )
         self._rpc("notifications/initialized", {})

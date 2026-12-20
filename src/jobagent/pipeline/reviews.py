@@ -34,11 +34,16 @@ class Example:
     raw_text: str
     receipt: str | None
     done: bool
+    passed: bool
+
+    @property
+    def status(self):
+        return "Passed" if self.passed else "Rated" if self.done else "Unrated"
 
 
 def _example(row):
     return Example(row["job_id"], row["day"], row["slot"], **json.loads(row["snapshot"]),
-                   receipt=row["discord_message_id"], done=bool(row["rated_at"]))
+                   receipt=row["discord_message_id"], done=row["rated_at"] is not None, passed=bool(row["passed"]))
 
 
 def _employer(name):
@@ -237,7 +242,22 @@ def by_message(path, message_id):
         return _example(row) if row else None
 
 
-def record(path, job_id, work=None, fit=None, note=""):
+def linked_cards(path):
+    """Small, ordered view of Discord progress, including unfinished cards from earlier days."""
+    with connect_db(path, read_only=True) as db:
+        return {int(receipt): (day, slot, done) for receipt, day, slot, done in db.execute("""
+            SELECT discord_message_id, day, slot, rated_at IS NOT NULL FROM blind_reviews
+            WHERE discord_message_id IS NOT NULL ORDER BY day, slot""")}
+
+
+def answer(path, job_id):
+    """For the owner's private edit form only. Keep scores off shared cards."""
+    with connect_db(path, read_only=True) as db:
+        return db.execute("""SELECT work,fit,coalesce(note,'') FROM blind_reviews
+            WHERE job_id=? AND rated_at IS NOT NULL""", (job_id,)).fetchone()
+
+
+def record(path, job_id, work=None, fit=None, note="", *, editing=None):
     """An explicit pass is neither a negative example nor a production Skip."""
     passed = work is None and fit is None
     if not passed and any(type(v) is not int or not 1 <= v <= 10 for v in (work, fit)):
@@ -246,24 +266,32 @@ def record(path, job_id, work=None, fit=None, note=""):
         raise ValueError("Keep the optional note to 400 characters.")
     with connect_db(path) as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT day,work,independent FROM blind_reviews WHERE job_id=?", (job_id,)).fetchone()
+        row = db.execute("""SELECT day,independent,rated_at,work,fit,coalesce(note,'')
+                            FROM blind_reviews WHERE job_id=?""", (job_id,)).fetchone()
         if not row:
             return "This job is not in the review queue."
-        day, previous, independent = row
-        if passed and previous is not None:
-            return "Already rated. Your scores are unchanged."
+        day, independent, rated_at = row[:3]
         # A role can become a real pick between the draw and the owner's answer.
         exposed = db.execute("""SELECT 1 FROM picks WHERE job_id=?1
             UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1
             UNION ALL SELECT 1 FROM card_ratings WHERE job_id=?1""", (job_id,)).fetchone()
         if exposed and independent:
             return "Kept your original blind rating because the job has since appeared on the shortlist."
+        # Rate and Can't judge are first-write only, even if two forms were
+        # opened before either saved. Only an explicit, current edit can replace a rating.
+        if rated_at is not None and row[3] is None:
+            return "Already passed. No scores recorded."
+        if editing is not None:
+            if passed or rated_at is None or row[3:] != editing:
+                return "The rating changed. Reopen Full posting to edit the latest version."
+        elif rated_at is not None:
+            return "Already rated. Your scores are unchanged. Use Full posting to edit."
         blind = None if passed else int(not exposed and independent != 0)
         db.execute("""UPDATE blind_reviews SET work=?,fit=?,note=?,passed=?,independent=?,
             rated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE job_id=?""",
                    (work, fit, (note.strip() or None) if not passed else None, passed, blind, job_id))
         total, today, pending, slots = _progress(db, day)
-        if blind:
+        if blind and editing is None:
             from jobagent.pipeline.annotations import offer
             offer(db, job_id, total)
         if passed:
