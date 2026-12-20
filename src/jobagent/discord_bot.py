@@ -37,6 +37,7 @@ _SKIP_REASONS = {
 _ACTION_LABELS = {"applied": "Applied", "skip": "Skipped", "later": "Later"}
 _NO_MENTIONS = discord.AllowedMentions.none()
 _SUPERSEDED_NOTICE = "Removed from today's shortlist after the scoring rules changed."
+_CHECK_CLAIM = "jobagent:check:claimed"
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,30 @@ class JobAgentBot(discord.Client):
     async def on_ready(self):
         # Upgrade existing messages even when the day's set is still unfinished.
         await self.sync_review_cards()
+
+    async def on_interaction(self, interaction):
+        """Give an expired private check a recovery path without replaying its answer."""
+        if (interaction.type is not discord.InteractionType.component or not self.settings.review_channel_id
+                or interaction.channel_id != self.settings.review_channel_id
+                or interaction.user.id != self.settings.owner_id):
+            return
+        message = interaction.message
+        if (not message or not message.flags.ephemeral or not self.user or message.author.id != self.user.id
+                or not message.components):
+            return
+        # Older panels have random component IDs. Recognize only our private verdict row.
+        labels = [getattr(b, "label", None) for b in getattr(message.components[0], "children", ())]
+        if labels != ["Supported", "Partial", "Missing", "Skip", "Bad line"]:
+            return
+        # discord.py dispatches both the view and this event. Give the view first
+        # claim, including while its HTTP acknowledgement is in flight.
+        await asyncio.sleep(0)
+        if interaction.extras.get(_CHECK_CLAIM) or interaction.response.is_done():
+            return
+        interaction.extras[_CHECK_CLAIM] = True
+        await interaction.response.send_message(
+            "This panel expired. Your job rating is saved. Open **Pending checks** on a practice card to resume.",
+            ephemeral=True, allowed_mentions=_NO_MENTIONS)
 
     async def sync_review_cards(self):
         if not self.settings.review_channel_id or self.user is None or self._syncing_reviews.locked():
@@ -773,7 +798,15 @@ class RequirementPanel(discord.ui.View):
             self.remove_item(self.back)
 
     async def interaction_check(self, interaction):
-        return await _owner_only(interaction, self.settings, review=True)
+        if not await _owner_only(interaction, self.settings, review=True):
+            return False
+        if interaction.extras.get(_CHECK_CLAIM):
+            return False
+        interaction.extras[_CHECK_CLAIM] = True
+        # Acknowledge the button before any SQLite or résumé work. A component
+        # defer without thinking=True keeps the original private panel as the target.
+        await interaction.response.defer()
+        return True
 
     def content(self):
         c = self.check
@@ -785,8 +818,8 @@ class RequirementPanel(discord.ui.View):
                 "Missing means no evidence. Skip if unsure. Bad line removes an irrelevant prompt.")
 
     async def update(self, interaction, view=None, text=None):
-        await interaction.response.edit_message(content=text or view.content(), view=view,
-                                                 allowed_mentions=_NO_MENTIONS)
+        await interaction.edit_original_response(content=text or view.content(), view=view,
+                                                  allowed_mentions=_NO_MENTIONS)
 
     def redraw(self, **kwargs):
         return RequirementPanel(self.path, self.settings, self.check, options=self.options, **kwargs)
@@ -799,12 +832,13 @@ class RequirementPanel(discord.ui.View):
             evidence = self.selected if verdict in ("supported", "partial") else None
             await asyncio.to_thread(annotations.answer, self.path, self.check, verdict, evidence)
             current = await asyncio.to_thread(annotations.panel, self.path, self.check["job_id"])
+            if (not current and verdict != "irrelevant" and self.check["answer"]
+                    and self.check["position"] < self.check["total"]):
+                current = await asyncio.to_thread(annotations.panel, self.path, self.check["job_id"],
+                                                  position=self.check["position"] + 1)
         except (OSError, sqlite3.Error, ValueError) as exc:
             return await self.update(interaction, text=str(exc) if type(exc) is ValueError else
-                                     "Could not update checks. Reopen Requirements on the original card.")
-        if not current and verdict != "irrelevant" and self.check["answer"] and self.check["position"] < self.check["total"]:
-            current = await asyncio.to_thread(annotations.panel, self.path, self.check["job_id"],
-                                              position=self.check["position"] + 1)
+                                     "Could not confirm this check. Your job rating is saved. Reopen Pending checks.")
         if current:
             await self.update(interaction, RequirementPanel(self.path, self.settings, current))
         elif verdict == "irrelevant":
@@ -837,8 +871,8 @@ class RequirementPanel(discord.ui.View):
         try:
             options = await asyncio.to_thread(annotations.options, self.path, self.check["requirement"])
         except (ValueError, OSError):
-            await interaction.response.send_message("Check the local résumé file. You can still rate without linking.",
-                                                    ephemeral=True)
+            await self.update(interaction, self.redraw(), text=(
+                "Could not load résumé excerpts. You can still answer without linking.\n" + self.content()))
             return
         await self.update(interaction, RequirementPanel(self.path, self.settings, self.check, options=options))
 
@@ -852,8 +886,11 @@ class RequirementPanel(discord.ui.View):
 
     @discord.ui.button(label="Back", row=1)
     async def back(self, interaction, button):
-        c = await asyncio.to_thread(annotations.panel, self.path, self.check["job_id"],
-                                    position=self.check["position"]-1)
+        try:
+            c = await asyncio.to_thread(annotations.panel, self.path, self.check["job_id"],
+                                        position=self.check["position"]-1)
+        except sqlite3.Error:
+            c = None
         if c:
             await self.update(interaction, RequirementPanel(self.path, self.settings, c))
         else:
@@ -969,13 +1006,21 @@ class ReviewActions(discord.ui.View):
             return False
         return interaction.message is not None
 
-    async def example(self, interaction):
+    async def example(self, interaction, *, defer=False):
+        if defer:
+            await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             item = await asyncio.to_thread(reviews.by_message, self.path, interaction.message.id)
         except sqlite3.Error:
+            error = "Could not open this example. Please retry in a moment."
             item = None
+        else:
+            error = "This example is not linked yet. Please retry later."
         if not item:
-            await interaction.response.send_message("This example is not linked yet. Please retry later.", ephemeral=True)
+            if defer:
+                await interaction.edit_original_response(content=error)
+            else:
+                await interaction.response.send_message(error, ephemeral=True)
         return item
 
     @discord.ui.button(label="Full posting", custom_id="jobagent:review:read", row=0)
@@ -1009,37 +1054,38 @@ class ReviewActions(discord.ui.View):
             reply = "All posted cards reviewed. Use Pending checks for optional follow-ups."
         await interaction.response.send_message(reply, ephemeral=True)
 
-    @discord.ui.button(label="Requirements", custom_id="jobagent:review:checks", row=1)
-    async def requirements(self, interaction, button):
-        if item := await self.example(interaction):
-            try:
-                check = await asyncio.to_thread(annotations.panel, self.path, item.job_id, manual=True)
-            except (ValueError, sqlite3.Error) as exc:
-                await interaction.response.send_message(str(exc) if isinstance(exc, ValueError) else
-                                                        "Could not open the checks. Try again.", ephemeral=True)
-                return
-            view = RequirementPanel(self.path, self.settings, check)
-            await interaction.response.send_message(view.content(), view=view, ephemeral=True,
-                                                    allowed_mentions=_NO_MENTIONS)
-
-    @discord.ui.button(label="Pending checks", custom_id="jobagent:review:pending", row=1)
-    async def pending_checks(self, interaction, button):
-        if not await self.example(interaction):
+    async def open_checks(self, interaction, *, pending):
+        item = await self.example(interaction, defer=True)
+        if not item:
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        check = await asyncio.to_thread(annotations.pending, self.path)
+        try:
+            if pending:
+                check = await asyncio.to_thread(annotations.pending, self.path)
+            else:
+                check = await asyncio.to_thread(annotations.panel, self.path, item.job_id, manual=True)
+        except (ValueError, sqlite3.Error) as exc:
+            error = str(exc) if isinstance(exc, ValueError) else "Could not open checks. Please try again."
+            await interaction.edit_original_response(content=error, allowed_mentions=_NO_MENTIONS)
+            return
         if check:
             view = RequirementPanel(self.path, self.settings, check)
             await interaction.edit_original_response(content=view.content(), view=view, allowed_mentions=_NO_MENTIONS)
         else:
             await interaction.edit_original_response(content="No outstanding checks. Use Requirements to edit a card.")
 
+    @discord.ui.button(label="Requirements", custom_id="jobagent:review:checks", row=1)
+    async def requirements(self, interaction, button):
+        await self.open_checks(interaction, pending=False)
+
+    @discord.ui.button(label="Pending checks", custom_id="jobagent:review:pending", row=1)
+    async def pending_checks(self, interaction, button):
+        await self.open_checks(interaction, pending=True)
+
     @discord.ui.button(label="Keep going", custom_id="jobagent:review:more", row=1)
     async def extend_today(self, interaction, button):
-        if not await self.example(interaction):
+        if not await self.example(interaction, defer=True):
             return
         day = datetime.now(self.settings.zone).date().isoformat()
-        await interaction.response.defer(ephemeral=True, thinking=True)
         if await asyncio.to_thread(reviews.extend, self.path, day):
             await _review_reply(interaction, "More sets enabled for today. Finish the current five to continue.")
         else:
@@ -1049,8 +1095,7 @@ class ReviewActions(discord.ui.View):
 
     @discord.ui.button(label="Can't judge", custom_id="jobagent:review:pass", row=0)
     async def pass_review(self, interaction, button):
-        if item := await self.example(interaction):
-            await interaction.response.defer(ephemeral=True, thinking=True)
+        if item := await self.example(interaction, defer=True):
             try:
                 result = await asyncio.to_thread(reviews.record, self.path, item.job_id)
             except sqlite3.Error:

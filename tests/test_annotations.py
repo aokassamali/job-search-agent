@@ -1,13 +1,16 @@
 import asyncio
 from dataclasses import replace
 import json
+import sqlite3
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import discord
 import pytest
 
 from jobagent.db import connect_db, initialize_db, SCHEMA_VERSION
 from jobagent.pipeline import annotations as checks, reviews
-from jobagent.discord_bot import ReviewActions, RequirementPanel
+from jobagent.discord_bot import JobAgentBot, ReviewActions, RequirementPanel
 from test_reviews import NOW, add, config
 from test_discord_bot import FakeInteraction, FakeMessage, SETTINGS, _click
 
@@ -20,6 +23,18 @@ Three years of experience building demand forecasts.
 Master's degree in operations research required.
 Preferred qualifications
 Strong leadership skills."""
+
+
+class CheckClick(FakeInteraction):
+    """Each private panel click acknowledges an update to the same message."""
+
+    def __init__(self):
+        super().__init__(42, FakeMessage(999, None), channel_id=109)
+        self.extras = {}
+
+    async def defer(self):
+        assert not self.deferred
+        self.deferred = True
 
 
 def test_annotation_pace_exact_quotes_skip_replacement_and_extension(database, add, config):
@@ -95,27 +110,25 @@ def test_discord_private_checks_buttons_resume_and_link(database, add, config, s
         assert isinstance(panel, RequirementPanel)
         assert not await panel.interaction_check(FakeInteraction(4, message, user_id=77, channel_id=109))
         assert not await panel.interaction_check(FakeInteraction(5, message))
-        owner.edit_message = AsyncMock()
-        await _click(panel, "Partial", owner)
-        assert owner.edit_message.await_args.kwargs["view"].check["position"] == 2
+        partial = CheckClick()
+        await _click(panel, "Partial", partial)
+        assert partial.view.check["position"] == 2
         recovered = FakeInteraction(34, message, channel_id=109)
         await _click(ReviewActions(database, settings), "Pending checks", recovered)
         assert recovered.view.check["position"] == 2
-        owner.send_message = AsyncMock()
-        await _click(ReviewActions(database, settings), "Requirements", owner)
-        payload = owner.send_message.await_args.kwargs
-        assert payload["ephemeral"] and payload["allowed_mentions"].to_dict() == {"parse": []}
-        assert payload["view"].check["position"] == 2
-        await _click(payload["view"], "Missing", owner)
-        panel = owner.edit_message.await_args.kwargs["view"]
-        await _click(panel, "Show résumé excerpts", owner)
-        chooser = owner.edit_message.await_args.kwargs["view"]
+        reopened = FakeInteraction(35, message, channel_id=109)
+        await _click(ReviewActions(database, settings), "Requirements", reopened)
+        assert reopened.deferred and reopened.view.check["position"] == 2
+        missing, show, link, supported = (CheckClick() for _ in range(4))
+        await _click(reopened.view, "Missing", missing)
+        await _click(missing.view, "Show résumé excerpts", show)
+        chooser = show.view
         assert len(chooser.picker.options) == 2 and chooser.to_components()
         chooser.picker._values = [chooser.picker.options[0].value]
-        await chooser.picker.callback(owner)
-        selection = owner.edit_message.await_args.kwargs["view"]
-        await _click(selection, "Supported", owner)
-        assert "Checks saved" in owner.edit_message.await_args.kwargs["content"]
+        assert await chooser.interaction_check(link)
+        await chooser.picker.callback(link)
+        await _click(link.view, "Supported", supported)
+        assert "Checks saved" in supported.reply
         assert checks.panel(database, 1) is None
         assert checks.pending(database) is None
         with connect_db(database) as db:
@@ -128,6 +141,166 @@ def test_discord_private_checks_buttons_resume_and_link(database, add, config, s
             with pytest.raises(ValueError, match="changed evidence"):
                 list(checks.frozen(db, 1, POST.format(1), {"x": "Another fact"}))
         assert checks.panel(database, 1, manual=True)["answer"] == "partial"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("label", ["Supported", "Partial", "Missing", "Skip", "Bad line"])
+def test_acknowledge_before_requirement_write_and_preserve_first_click(database, add, config, monkeypatch, label):
+    add(1, raw=POST.format(1))
+    reviews.batch(database, config, now=NOW)
+    reviews.record(database, 1, 9, 6)
+    original = checks.pending(database)
+    answer = checks.answer
+
+    async def run():
+        owner = CheckClick()
+        started, release = asyncio.Event(), asyncio.Event()
+        to_thread = asyncio.to_thread
+
+        async def wait_for_storage(func, *args, **kwargs):
+            if func is answer:
+                started.set()
+                await release.wait()
+            return await to_thread(func, *args, **kwargs)
+
+        settings = replace(SETTINGS, review_channel_id=109)
+        panel = RequirementPanel(database, settings, original)
+        monkeypatch.setattr(asyncio, "to_thread", wait_for_storage)
+        task = asyncio.create_task(_click(panel, label, owner))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            assert owner.deferred and owner.reply is None
+            assert checks.pending(database) == original
+        finally:
+            release.set()
+            await task
+        assert owner.view.check["requirement"] != original["requirement"]
+        retry = CheckClick()
+        await _click(RequirementPanel(database, settings, original), "Missing", retry)
+        assert "Already updated" in retry.reply
+        assert checks.pending(database) == owner.view.check
+        assert reviews.answer(database, 1) == (9, 6, "")
+        if label != "Bad line":
+            saved = checks.panel(database, 1, position=1)
+            assert saved["answer"] == label.lower() and saved["revision"] == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("button", ["Requirements", "Pending checks"])
+def test_reopen_acknowledges_before_lookup_and_handles_busy_storage(database, add, config, monkeypatch, button):
+    add(1, raw=POST.format(1))
+    reviews.batch(database, config, now=NOW)
+    reviews.link(database, 1, 910)
+    reviews.record(database, 1, 9, 6)
+    settings = replace(SETTINGS, review_channel_id=109)
+    message = FakeMessage(910, None)
+
+    async def run():
+        view = ReviewActions(database, settings)
+        owner = FakeInteraction(45, message, channel_id=109)
+        calls = []
+
+        def busy(*args):
+            assert owner.deferred
+            calls.append(args)
+            raise sqlite3.OperationalError("private database path")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(reviews, "by_message", busy)
+            other = FakeInteraction(46, message, channel_id=109, user_id=77)
+            await _click(view, button, other)
+            assert not other.deferred and not calls
+            await _click(view, button, owner)
+        assert len(calls) == 1 and "retry" in owner.reply and "private database" not in owner.reply
+        retry = FakeInteraction(47, message, channel_id=109)
+        await _click(view, button, retry)
+        assert retry.deferred and retry.view.check == checks.pending(database)
+        with monkeypatch.context() as patch:
+            patch.setattr(checks, "answer", busy)
+            click = CheckClick()
+            await _click(retry.view, "Supported", click)
+            assert click.deferred and "Pending checks" in click.reply
+            assert "private database" not in click.reply
+        assert checks.pending(database) == retry.view.check
+        assert reviews.answer(database, 1) == (9, 6, "")
+
+    asyncio.run(run())
+
+
+def test_expired_private_panel_gives_recovery_without_answering_or_racing_live_click(database, add, config):
+    add(1, raw=POST.format(1))
+    reviews.batch(database, config, now=NOW)
+    reviews.record(database, 1, 9, 6)
+    original = checks.pending(database)
+    settings = replace(SETTINGS, review_channel_id=109)
+
+    async def run():
+        async with JobAgentBot(database, settings) as bot:
+            panel = RequirementPanel(database, settings, original)
+            bot._connection.user = SimpleNamespace(id=103)
+
+            def press():
+                click = CheckClick()
+                click.type = discord.InteractionType.component
+                click.message = SimpleNamespace(author=SimpleNamespace(id=103), flags=SimpleNamespace(ephemeral=True),
+                                                components=[SimpleNamespace(children=[b for b in panel.children if b.row == 0])])
+                click.is_done = lambda: click.deferred
+                click.send_message = AsyncMock()
+                return click
+
+            old = press()
+            await bot.on_interaction(old)
+            assert "Pending checks" in old.send_message.await_args.args[0]
+            assert old.send_message.await_args.kwargs["ephemeral"]
+            # An expired button never applies its verdict, even if a callback arrives late.
+            await _click(panel, "Missing", old)
+            assert not old.deferred and checks.pending(database) == original
+            stranger, wrong, public, other_bot, other_view = (press() for _ in range(5))
+            stranger.user.id = 999
+            wrong.channel_id = 999
+            public.message.flags.ephemeral = False
+            other_bot.message.author.id = 999
+            other_view.message.components = [SimpleNamespace(children=ReviewActions(database, settings).children)]
+            for ignored in (stranger, wrong, public, other_bot, other_view):
+                await bot.on_interaction(ignored)
+                ignored.send_message.assert_not_awaited()
+
+            live = press()
+            release = asyncio.Event()
+
+            async def slow_ack():
+                await release.wait()
+                live.deferred = True
+
+            live.defer = slow_ack
+            fallback = asyncio.create_task(bot.on_interaction(live))
+            routed = asyncio.create_task(_click(panel, "Supported", live))
+            await fallback
+            release.set()
+            await routed
+            live.send_message.assert_not_awaited()
+            assert live.deferred and checks.panel(database, 1, position=1)["answer"] == "supported"
+    asyncio.run(run())
+
+
+def test_check_navigation_and_unavailable_resume_keep_the_current_question(database, add, config):
+    add(1, raw=POST.format(1))
+    reviews.batch(database, config, now=NOW)
+    reviews.record(database, 1, 8, 6)
+    settings = replace(SETTINGS, review_channel_id=109)
+    first = checks.pending(database)
+
+    async def run():
+        show, answer, back = CheckClick(), CheckClick(), CheckClick()
+        await _click(RequirementPanel(database, settings, first), "Show résumé excerpts", show)
+        assert "without linking" in show.reply and show.view.check == first
+        await _click(show.view, "Partial", answer)
+        assert answer.view.check["position"] == 2
+        await _click(answer.view, "Back", back)
+        assert back.view.check["position"] == 1 and "saved partial" in back.reply
+        assert checks.pending(database)["position"] == 2
+
     asyncio.run(run())
 
 
@@ -246,12 +419,11 @@ def test_bad_line_button_rotates_only_unused_quotes_and_rejects_stale_replies(da
     async def run():
         view = RequirementPanel(database, replace(SETTINGS, review_channel_id=109), original)
         assert len(view.to_components()[0]["components"]) == 5
-        owner = FakeInteraction(1, FakeMessage(122, None), channel_id=109)
-        owner.edit_message = AsyncMock()
+        owner, stale = CheckClick(), CheckClick()
         await _click(view, "Bad line", owner)
-        assert owner.edit_message.await_args.kwargs["view"].check["requirement"] == extra
-        await _click(view, "Missing", owner)
-        assert "Already updated" in owner.edit_message.await_args.kwargs["content"]
+        assert owner.view.check["requirement"] == extra
+        await _click(view, "Missing", stale)
+        assert "Already updated" in stale.reply
     asyncio.run(run())
     assert checks.pending(database)["answer"] is None
     checks.answer(database, checks.pending(database), "irrelevant")

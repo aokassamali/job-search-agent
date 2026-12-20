@@ -228,7 +228,7 @@ class HiringCafeClient:
     def _call(self, name: str, arguments: dict) -> dict:
         if not self.ready:
             result = self._rpc("initialize", {"protocolVersion": _VERSION, "capabilities": {},
-                                              "clientInfo": {"name": "jobagent", "version": "0.0.40"}})
+                                              "clientInfo": {"name": "jobagent", "version": "0.0.41"}})
             version = result.get("protocolVersion")
             if version not in (_VERSION, "2025-03-26"):
                 raise BoardFetchError("Unsupported MCP version from HiringCafe")

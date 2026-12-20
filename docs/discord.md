@@ -94,6 +94,10 @@ Complete or pass every card in the current set to receive up to five more. You c
 
 After about three in ten independent ratings, the private confirmation shows two or three lines taken directly from the frozen posting. Your scores have already saved. The next set of cards can arrive while you finish these. No extra model calls are needed.
 
+If a button times out, leave the old panel and choose **Pending checks** on any practice card. It opens the oldest unanswered check. A click may have saved before Discord displayed the next question. Use **Requirements** on the original card to check that job specifically. You can keep rating other jobs and come back to checks later. Reserve **Skip** for genuine uncertainty. You do not need to rate the job again.
+
+Private panels expire after 15 minutes of inactivity or a service restart. The bot acknowledges a live click immediately and then updates the same private message when the database is ready. A click on an expired panel gives recovery instructions without applying an answer.
+
 - **Supported** means the résumé demonstrates the entire requirement, including any stated scope.
 - **Partial** means there is relevant experience but something important is missing. One optimization project only partially supports a requirement for three years of optimization work.
 - **Missing** means there is no documented evidence. It says nothing about what you could learn.

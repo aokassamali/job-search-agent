@@ -538,3 +538,11 @@ Version 0.0.40 marks existing and new blind reviews as Unrated, Rated or Passed 
 The first submission wins in a transaction. An intentional correction through Full posting and Edit rating checks that the saved answer is still current and respects the existing protection for ratings later exposed to recommendations. Daily picks and stretch ratings are unchanged.
 
 All 859 offline tests passed with one dependency deprecation warning. The lockfile check and wheel build passed. Tests cover an existing two-day queue, out-of-order answers, concurrent submissions, stale posting pages, corrections, terminal ratings, failed edits and retries, no duplicate posts after reconnect, and Discord message serialization with mocked HTTP. No live Discord messages or owner data were accessed. After updating WSL, check that an older rated card turns green, Resume links to the first unfinished card and optional checks still open privately.
+
+## 9D · Discord requirement button timeouts
+
+Version 0.0.41 acknowledges private requirement interactions before accessing SQLite or résumé files. After the work finishes, it updates the same private panel. Requirements and Pending checks acknowledge before looking up the original card. Old panels left open across a restart or beyond the view timeout now give the owner private recovery instructions. The recovery handler never records an answer. The existing requirement revision checks still reject stale submissions.
+
+All 868 offline tests passed with one dependency deprecation warning. Lockfile validation and wheel packaging passed. A separate exercise used discord.py dispatch, mocked Discord HTTP and a temporary SQLite database. With the writer lock held for 3.25 seconds the button acknowledgement reached the mock in under a millisecond. The panel advanced after the lock cleared. Three answers each had one revision and the two job scores stayed intact. A new bot receiving a stale button returned the private recovery message and left the question open.
+
+The live WSL cause is unconfirmed. After restarting the updated service, open Pending checks on a practice card. Verify that one answer advances to the next question or shows completion. No owner data, cloud training or live Discord messages were used during testing.
