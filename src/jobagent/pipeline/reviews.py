@@ -10,6 +10,7 @@ import sqlite3
 
 from jobagent.applications import public_link
 from jobagent.db import SCORE_REVISION, connect_db
+from jobagent.pipeline import availability
 from jobagent.pipeline.filters import filter_session, load_filter_policy
 from jobagent.pipeline.selection import _passes_filters, selection_rules
 from jobagent.pipeline.titles import words
@@ -49,6 +50,25 @@ def _example(row):
 def _employer(name):
     key = words(name)
     return re.sub(r" (inc|incorporated|llc|corporation|corp|ltd|limited)$", "", key)
+
+
+def employer_page(path, item):
+    """One explicit, read-only lookup. Prefer a direct page already associated with this job."""
+    with connect_db(path, read_only=True) as db:
+        urls = [item.url]
+        urls.extend("https://" + key[8:] for key, in db.execute(
+            "SELECT alias FROM job_aliases WHERE job_id=? AND alias GLOB 'tracker:*'", (item.job_id,)))
+    candidates = list(dict.fromkeys(url for value in urls if (url := availability.review_url(value))))
+    direct = [url for url in candidates if not availability.review_board(url)]
+    # Don't choose between unrelated requisitions by title or invent URLs from company names.
+    if len(direct) == 1:
+        target = direct[0]
+    else:
+        target = availability.review_url(item.url)
+    if not target:
+        return None
+    return availability.probe(target, item.title, datetime.now(UTC).timestamp(),
+                              review_company=_employer(item.company))
 
 
 def _split(company):

@@ -26,12 +26,12 @@ def annotated(run_data):
     sample = json.loads(Path(opts[-1]).read_text())
     with connect_db(db) as conn:
         for key, post in conn.execute("SELECT job_id,snapshot FROM blind_reviews"):
-            quote = json.loads(post)["raw_text"].splitlines()[0]
+            quote = json.loads(post)["raw_text"].splitlines()[-1]
             conn.execute("""INSERT INTO review_checks(job_id,position,requirement,kind,answer,fact_hash)
-                VALUES (?,1,?,'duty','supported',?)""",
+                VALUES (?,1,?,'preferred','supported',?)""",
                 (key, quote, annotations.signature(sample["bullets"][0]["text"])))
             conn.execute("""INSERT INTO review_checks(job_id,position,requirement,kind,answer)
-                VALUES (?,2,?,'duty','skip')""", (key, f"Measure impact for team {key}."))
+                VALUES (?,2,?,'required','skip')""", (key, "Experience with statistical modeling."))
     return folder, [*args[:-1], "qlora"], name, opts
 
 

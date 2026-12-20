@@ -54,7 +54,9 @@ After you submit an application, click **Applied** on its Discord card. For jobs
 
 ## Collect blind ratings
 
-Choose **Resume** on any Discord practice card for a private link to the oldest unrated one. Completed cards show **Rated** or **Passed**. To correct a saved score, reopen **Full posting** and choose **Edit rating**.
+Use **Full posting** on a Discord practice card to read the saved text even after the job closes. Choose **Work**, **Qualifications** or **Preferred** where available, or **Find** a word anywhere in the posting. **Check live link** separately checks for an employer page on request. Rate from the saved text so your label matches the example the model will see.
+
+Choose **Resume** on any practice card for a private link to the oldest unrated one. Completed cards show **Rated** or **Passed**. To correct a saved score, reopen **Full posting** and choose **Edit rating**.
 
 The application shortlist still has up to three picks. Practice draws **five jobs at a time** with all agent scores and explanations hidden. The next set appears when you finish the current one. At 60 independent ratings a day you can collect 400 in seven days. **Keep going** lets you continue earlier. Aim for two or three [one-tap requirement checks](docs/discord.md#requirement-checks) on 120 jobs. Discord then returns to one set per day. A practice rating never applies, dismisses, reserves or reorders a job.
 

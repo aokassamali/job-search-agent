@@ -22,7 +22,8 @@ Requirements
 Three years of experience building demand forecasts.
 Master's degree in operations research required.
 Preferred qualifications
-Strong leadership skills."""
+Strong leadership skills.
+Experience with statistical modeling in Python."""
 
 
 class CheckClick(FakeInteraction):
@@ -53,7 +54,7 @@ def test_annotation_pace_exact_quotes_skip_replacement_and_extension(database, a
                 checks.answer(database, c, verdict)
                 got.append(c["kind"])
             if got:
-                assert got == ["required", "required", "duty"]
+                assert got == ["required", "required", "preferred"]
                 seen.append(r.job_id)
     assert len(seen) == 19
     assert "18/120 jobs with 2+ labels · 54 judgments" in " ".join(reviews.summary(database))
@@ -337,11 +338,75 @@ MIXED = f"{NOISE}\nBenefits\nMedical coverage.\nAbout you:\n• {SKILL}\n• {TE
 @pytest.mark.parametrize("text", [MIXED, " ".join(MIXED.split()), MIXED.replace("• ", "* ")])
 def test_no_title_pay_or_benefits_even_when_qualifications_come_last(text):
     chosen = checks.questions(text, TITLE)
-    assert chosen == [(TENURE, "required"), (SKILL, "required"), (TASK, "duty")]
+    assert chosen == [(TENURE, "required"), (SKILL, "required")]
     assert all(line in text for line, _ in chosen)
 
 
-def test_no_padding_while_preserving_real_pay_and_benefits_work(database, add, config):
+@pytest.mark.parametrize("heading,bonus", [
+    ("**Required Qualifications:**", "**Preferred Qualifications:**"),
+    ("Education & Experience", "Nice to have"),
+    ("What you’ll bring", "Bonus points if you"),
+    ("Basic Qualifications", "Preferred Skills"),
+])
+def test_only_section_backed_requirements_and_preferences(heading, bonus):
+    preferred = "Familiarity with distributed model training."
+    text = "\n".join(("Responsibilities", "Experience with deployment.", TASK, heading, SKILL, TENURE, TASK,
+                     bonus, preferred, "Job duties", "Proficiency in Python.", "Benefits", "Experience with Java."))
+    assert checks.questions(text, TITLE) == [
+        (TENURE, "required"), (SKILL, "required"), (preferred, "preferred")]
+
+
+def test_flattened_sections_preferred_and_no_duty_padding():
+    text = ("Responsibilities: Experience with reporting. Qualifications: Experience in Python. "
+            "Experience with Go preferred. Preferred qualifications: Proficiency in statistics. "
+            "What you'll do: Experience in pricing. Benefits: Experience with databases.")
+    assert dict(checks.questions(text)) == {
+        "Experience in Python.": "required", "Experience with Go preferred.": "preferred",
+        "Proficiency in statistics.": "preferred"}
+    assert checks.questions("Qualifications\n" + SKILL + "\nResponsibilities\n" + TASK) == [(SKILL, "required")]
+
+
+def test_upgrade_v23_preserves_answers_and_keeps_duties_out_of_new_training(database, add, config):
+    for key in (1, 2):
+        add(key, raw=POST.format(key))
+    reviews.batch(database, config, now=NOW)
+    fact = checks.signature("Evidence")
+    first = "Three years of experience building demand forecasts."
+    duty = "Design product experiments to measure growth."
+    with connect_db(database) as db:
+        db.executescript("""
+            DROP TABLE review_checks;
+            CREATE TABLE review_checks (
+                job_id INTEGER, position INTEGER, requirement TEXT, kind TEXT CHECK(kind IN ('required','duty')),
+                answer TEXT, fact_hash TEXT, revision INTEGER, answered_at TEXT, PRIMARY KEY(job_id,position));
+            PRAGMA user_version=23;
+            UPDATE blind_reviews SET work=8,fit=7,rated_at='before',independent=1;
+        """)
+        for key in (1, 2):
+            db.execute("INSERT INTO review_checks VALUES (?,1,?,'required','supported',?,1,'before')",
+                       (key, first, fact))
+            db.execute("INSERT INTO review_checks VALUES (?,2,?,'duty',?,NULL,0,?)",
+                       (key, duty, "partial" if key == 1 else None, "before" if key == 1 else None))
+        before = db.execute("SELECT * FROM blind_reviews ORDER BY job_id").fetchall()
+        assert [q["quote"] for q in checks.frozen(db, 1, POST.format(1), {"a": "Evidence"})] == [first]
+    stale = checks.pending(database)
+    initialize_db(database)
+    initialize_db(database)
+    with connect_db(database) as db:
+        assert db.execute("SELECT * FROM blind_reviews ORDER BY job_id").fetchall() == before
+        assert db.execute("""SELECT requirement,answer,answered_at FROM retired_review_checks
+            ORDER BY job_id""").fetchall() == [(duty,"partial","before"), (duty,None,None)]
+        assert db.execute("SELECT fact_hash FROM review_checks WHERE job_id=1").fetchall() == [(fact,)]
+        assert [q["quote"] for q in checks.frozen(db, 1, POST.format(1), {"a": "Evidence"})] == [first]
+    assert checks.panel(database, 1) is None
+    replacement = checks.pending(database)
+    assert replacement["job_id"] == 2 and replacement["kind"] == "required"
+    assert replacement["answer"] is None and replacement["requirement"] != duty
+    with pytest.raises(ValueError, match="Already updated"):
+        checks.answer(database, stale, "missing")
+
+
+def test_no_padding_with_duties_or_unheaded_qualifications(database, add, config):
     assert checks.questions(NOISE) == []
     assert checks.questions("Lead Applied Data Scientist, Decision Intelligence") == []
     assert checks.questions("Lead Platform Services for Operations", "Lead Platform Services for Operations") == []
@@ -350,9 +415,11 @@ def test_no_padding_while_preserving_real_pay_and_benefits_work(database, add, c
                             "Build a career with a company that cares about you.\nApply for the position.\n"
                             "Apply online via our career portal.\nYou must have authorization to work in the US.\n"
                             "Enjoy employee discounts and paid parental leave.") == []
-    assert checks.questions("Apply mathematical optimization to pricing models.")
+    assert not checks.questions("Apply mathematical optimization to pricing models.")
     duty = "Analyze employee benefits utilization and compensation trends with SQL."
-    assert checks.questions(NOISE + "\n" + duty) == [(duty, "duty")]
+    assert not checks.questions(NOISE + "\n" + duty)
+    assert not checks.questions(TENURE + "\n" + SKILL)
+    assert not checks.questions("Responsibilities\n" + TENURE + "\n" + SKILL)
     add(1, title=TITLE, raw=NOISE)
     reviews.batch(database, config, now=NOW)
     reviews.record(database, 1, 8, 5)
@@ -392,7 +459,7 @@ def test_upgrade_quarantines_answers_and_replaces_only_invalid_lines(database, a
         assert db.execute("SELECT count(*) FROM retired_review_checks").fetchone()[0] == 11
         assert db.execute("SELECT count(*) FROM review_checks WHERE job_id IN (3,4)").fetchone() == (0,)
         assert db.execute("""SELECT requirement,answer,fact_hash FROM review_checks WHERE job_id=1
-                           ORDER BY position""").fetchall() == [(line, None, None) for line in (TENURE, SKILL, TASK)]
+                           ORDER BY position""").fetchall() == [(line, None, None) for line in (TENURE, SKILL)]
         assert db.execute("""SELECT requirement,answer,fact_hash,answered_at FROM review_checks
             WHERE job_id=2 AND position=1""").fetchone() == (SKILL, "supported", fact, "yesterday")
     assert "11 lines set aside" in " ".join(reviews.summary(database))
@@ -407,14 +474,15 @@ def test_upgrade_quarantines_answers_and_replaces_only_invalid_lines(database, a
 
 
 def test_bad_line_button_rotates_only_unused_quotes_and_rejects_stale_replies(database, add, config):
-    extra = "Evaluate retail inventory models and forecast errors."
-    add(1, title=TITLE, raw=MIXED + "\n" + extra)
+    preferred = "Experience with causal inference in Python."
+    extra = "Familiarity with retail inventory management."
+    add(1, title=TITLE, raw=MIXED + "\nNice to have\n" + preferred + "\n" + extra)
     reviews.batch(database, config, now=NOW)
     reviews.record(database, 1, 9, 5)
     checks.answer(database, checks.pending(database), "supported")
     checks.answer(database, checks.pending(database), "missing")
     original = checks.pending(database)
-    assert original["requirement"] == TASK
+    assert original["requirement"] == preferred and original["kind"] == "preferred"
 
     async def run():
         view = RequirementPanel(database, replace(SETTINGS, review_channel_id=109), original)

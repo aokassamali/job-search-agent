@@ -117,8 +117,11 @@ class FakeInteraction:
         assert ephemeral and thinking
         self.deferred = True
 
-    async def edit_original_response(self, *, content, view=None, allowed_mentions=None):
+    async def edit_original_response(self, *, content=None, embed=None, view=None, allowed_mentions=None):
         assert self.deferred
+        if embed is not None:
+            assert allowed_mentions.to_dict() == {"parse": []}
+            self.embed = embed
         self.view = view
         self.reply = content
 
@@ -796,7 +799,8 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
         message = channel.posts[0]
         view = ReviewActions(database, settings)
         assert [b.label for b in view.children] == [
-            "Full posting", "Rate", "Resume", "Requirements", "Pending checks", "Keep going", "Can't judge"]
+            "Full posting", "Check live link", "Rate", "Resume", "Requirements", "Pending checks", "Keep going",
+            "Can't judge"]
         impostor = FakeInteraction(200, message, user_id=700, channel_id=109)
         wrong = FakeInteraction(201, message)
         for denied in (impostor, wrong):
@@ -806,16 +810,14 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
         await _click(view, "Rate", unknown)
         assert unknown.modal is None and "not linked" in unknown.reply
         read = FakeInteraction(203, message, channel_id=109)
-        read.send_message = AsyncMock()
         await _click(view, "Full posting", read)
-        args = read.send_message.await_args.kwargs
-        assert args["ephemeral"] and args["allowed_mentions"].to_dict() == {"parse": []}
-        pages = args["view"]
+        assert read.deferred and "Saved posting" in read.embed.footer.text
+        pages = read.view
         assert len(pages.pages) > 1 and "Final details" in pages.pages[-1]
         assert not await pages.interaction_check(impostor)
         read.edit_message = AsyncMock()
         await _click(pages, "Next", read)
-        assert pages.index == 1 and len(read.edit_message.await_args.kwargs["content"]) <= 2000
+        assert pages.index == 1 and len(read.edit_message.await_args.kwargs["embed"].description) <= 4096
         await _click(pages, "Rate", read)
         assert read.modal.job_id == reviews.by_message(database, message.id).job_id
 
@@ -858,9 +860,8 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
 
         # Corrections require an explicit action inside a newly opened owner-only posting.
         opened = FakeInteraction(207, message, channel_id=109)
-        opened.send_message = AsyncMock()
         await _click(message.view, "Full posting", opened)
-        private = opened.send_message.await_args.kwargs["view"]
+        private = opened.view
         await _click(private, "Edit rating", opened)
         edit = opened.modal
         assert (edit.work.default, edit.fit.default, edit.note.default) == ("9", "6", "Independent project only.")
@@ -961,9 +962,8 @@ def test_failed_completion_marker_keeps_receipt_and_retries_without_duplicate_po
             msg.edit = AsyncMock(side_effect=OSError("offline"))
             click = FakeInteraction(501, msg, channel_id=109)
             click.client = bot
-            click.send_message = AsyncMock()
             await _click(msg.view, "Full posting", click)
-            pages = click.send_message.await_args.kwargs["view"]
+            pages = click.view
             click.message = FakeMessage(2000, None)
             await _click(pages, "Rate", click)
             click.modal.work._value, click.modal.fit._value = "7", "8"
@@ -1004,6 +1004,7 @@ def test_discord_review_buttons_serialize_and_register_on_login(database, sample
             assert payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse": []}
             assert [b["custom_id"] for b in payload["components"][0]["components"]] == [
                 "jobagent:review:read", "jobagent:review:rate", "jobagent:review:resume", "jobagent:review:pass"]
+            assert "jobagent:review:live" in [b["custom_id"] for b in payload["components"][1]["components"]]
             saved.update(id="1088", type=0, content="", author=author, embeds=payload["embeds"],
                          components=payload["components"])
             return saved

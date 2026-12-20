@@ -15,6 +15,14 @@ A typical draw includes two jobs a point or two below the fit cutoff, a differen
 
 SQLite freezes the text and the available agent scores at draw time. It deduplicates normalized employer and title pairs and identical descriptions. An unscored job can still get owner labels. If the agent assigned the other track and skipped résumé scoring, its placeholder fit value is excluded from comparisons.
 
+## Reading a practice job
+
+**Full posting** reads the frozen text locally. An expired link does not invalidate a useful rating. Rate what was saved even if a live page has changed. Use **Can't judge** if the saved posting is too incomplete. Card titles omit unchecked redirects and the bot updates existing linked cards in place on restart.
+
+Only **Check live link** requests a public page. It prefers an unambiguous direct address already associated with that job ID. It can follow HTTP redirects or one distinct Apply link on an intermediary such as Dice, with at most six requests in a chain. It checks the actual browser destination for a matching title, employer, description and open posting signal. A successful check can be reused for up to ten minutes and an unsuccessful one for one minute in the running bot. The reader falls back to saved text after ten seconds. This never reserves a job, changes availability for the shortlist or spends a discovery request.
+
+Himalayas confirms its own listing and [requires its supplied link for applications](https://himalayas.app/docs/remote-jobs-api). A Himalayas-only practice job uses the saved description with source credit. An independently recorded employer URL for the same job can still be checked for reading. Application links on the daily shortlist are unchanged.
+
 ## Check progress and export
 
 The collection target is 400 independent jobs including held-out employers. Six days at 60 plus another 40 would finish in seven days. Discord’s **Keep going** can extend the current day. Aim for two or three [requirement judgments](discord.md#requirement-checks) on 120 jobs. Each set has up to five jobs. Skips and exposed ratings leave room for replacements. There is no extra search or model call just to refill the queue.

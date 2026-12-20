@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from jobagent.db import connect_db
-from jobagent.pipeline.review_criteria import candidates, classify
+from jobagent.pipeline.review_criteria import candidates
 from jobagent.pipeline.titles import words
 
 TARGET = 120
@@ -28,13 +28,12 @@ def _unused(db, key, row):
     return questions(post["raw_text"], post["title"], exclude=(r[0] for r in used))
 
 
-def _retire(db, key, positions, reason):
+def _retire(db, key, position):
     """Archive first, keep valid judgments and never attach an old answer to a replacement."""
-    for position in positions:
-        db.execute("""INSERT INTO retired_review_checks
-            SELECT job_id,position,requirement,kind,answer,fact_hash,revision,answered_at,?
-            FROM review_checks WHERE job_id=? AND position=?""", (reason, key, position))
-        db.execute("DELETE FROM review_checks WHERE job_id=? AND position=?", (key, position))
+    db.execute("""INSERT INTO retired_review_checks
+        SELECT job_id,position,requirement,kind,answer,fact_hash,revision,answered_at,'owner'
+        FROM review_checks WHERE job_id=? AND position=?""", (key, position))
+    db.execute("DELETE FROM review_checks WHERE job_id=? AND position=?", (key, position))
     kept = db.execute("SELECT position FROM review_checks WHERE job_id=? ORDER BY position", (key,)).fetchall()
     for i, (old,) in enumerate(kept, 1):
         if i != old:
@@ -42,23 +41,37 @@ def _retire(db, key, positions, reason):
                        (i, key, old))
     row = _blind(db, key)
     if row:
-        fresh = _unused(db, key, row)[:len(positions)]
-        if reason == "upgrade" and not kept and len(positions) >= 2 and len(fresh) < 2:
-            return
+        fresh = _unused(db, key, row)[:1]
         db.executemany("INSERT INTO review_checks(job_id,position,requirement,kind) VALUES(?,?,?,?)",
                        [(key, i, q, kind) for i, (q, kind) in enumerate(fresh, len(kept)+1)])
 
 
-def repair_checks(db):
-    """Schema 22 allowed arbitrary headings, pay and perks into the training queue."""
-    invalid = {}
-    for key, position, quote, kind, title in db.execute("""
-            SELECT job_id,position,requirement,kind,json_extract(snapshot,'$.title')
-            FROM review_checks JOIN blind_reviews USING(job_id)"""):
-        if not classify(quote, title, kind):
-            invalid.setdefault(key, []).append(position)
-    for key, positions in invalid.items():
-        _retire(db, key, positions, "upgrade")
+def repair_checks(db, version):
+    """Rebuild only the check queue from the original snapshot in the migration transaction."""
+    for key, raw in db.execute("""SELECT job_id,snapshot FROM blind_reviews
+            WHERE job_id IN (SELECT job_id FROM old_review_checks)"""):
+        post = json.loads(raw)
+        valid = dict(candidates(post["raw_text"], post["title"]))
+        kept = replace = 0
+        for position, quote, kind, answer in db.execute("""SELECT position,requirement,kind,answer
+                FROM old_review_checks WHERE job_id=? ORDER BY position""", (key,)):
+            if kind != "duty" and quote in valid:
+                kept += 1
+                db.execute("""INSERT INTO review_checks
+                    SELECT job_id,?,requirement,?,answer,fact_hash,revision+1,answered_at
+                    FROM old_review_checks WHERE job_id=? AND position=?""", (kept, valid[quote], key, position))
+            else:
+                db.execute("""INSERT INTO retired_review_checks
+                    SELECT *,'upgrade' FROM old_review_checks WHERE job_id=? AND position=?""", (key, position))
+                # Retain v22's repair of junk prompts. Don't reopen finished v23 cards.
+                if answer is None or version == 22:
+                    replace += 1
+        if replace and (row := _blind(db, key)):
+            fresh = _unused(db, key, row)[:replace]
+            if not kept and replace >= 2 and len(fresh) < 2:
+                continue
+            db.executemany("INSERT INTO review_checks(job_id,position,requirement,kind) VALUES(?,?,?,?)",
+                           [(key, i, q, kind) for i, (q, kind) in enumerate(fresh, kept+1)])
 
 
 def _blind(db, key):
@@ -148,7 +161,7 @@ def answer(path, check, verdict, evidence=None):
             if not db.execute("""SELECT 1 FROM review_checks WHERE job_id=? AND position=? AND revision=?
                     AND requirement=?""", (key, check["position"], check["revision"], check["requirement"])).fetchone():
                 raise ValueError("Already updated. Reopen Requirements to edit.")
-            _retire(db, key, [check["position"]], "owner")
+            _retire(db, key, check["position"])
             return
         if not db.execute("""UPDATE review_checks SET answer=?,fact_hash=?,revision=revision+1,
                 answered_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -170,13 +183,16 @@ def progress(db):
 def frozen(db, job_id, body, facts, *, title=""):
     """Never silently attach a judgment to a changed résumé fact or different posting."""
     by_hash = {signature(text): k for k, text in facts.items()}
+    valid = None
     for position, quote, kind, label, fact in db.execute("""SELECT position,requirement,kind,answer,fact_hash
             FROM review_checks WHERE job_id=? AND answer IS NOT NULL AND answer!='skip' ORDER BY position""",
             (job_id,)):
         # A read-only experiment may run against a pre-upgrade database.
-        if not classify(quote, title, kind):
+        if valid is None:
+            valid = dict(candidates(body, title))
+        if kind == "duty" or quote not in valid:
             continue
         if quote not in " ".join(body.split()) or (fact and fact not in by_hash):
             raise ValueError(f"Job {job_id} has changed evidence. Check the profile or revisit Requirements.")
-        yield {"job_id": job_id, "position": position, "quote": quote, "kind": kind,
+        yield {"job_id": job_id, "position": position, "quote": quote, "kind": valid[quote],
                "answer": label, "fact": by_hash.get(fact)}

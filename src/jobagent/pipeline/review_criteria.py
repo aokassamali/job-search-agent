@@ -3,6 +3,7 @@
 import re
 
 from jobagent.pipeline import descriptions as jd
+from jobagent.pipeline.review_sections import sections
 from jobagent.pipeline.titles import words
 
 
@@ -45,78 +46,55 @@ _TOPIC = re.compile(
     r"\b(?:sql|python|tableau|power bi|spark|pytorch|excel|data science|analytics|machine learning|"
     r"models?|modeling|predict\w*|metrics|pipelines?|statistic\w*|experiments?|experimentation|"
     r"forecast\w*|optimization|causal|pricing|revenue|production|deploy\w*|a/b test\w*)\b", re.I)
-_REQUIRED = re.compile(r"^(?:about you|who you are|your qualifications|what you bring to the team|"
-                       r"skills required|what we need from you|what you have)$", re.I)
-_DUTIES = re.compile(r"^(?:your impact|your responsibilities|key duties|what you'll own|in this role|"
-                     r"what you will work on|day to day|the opportunity)$", re.I)
 
 
-def _heading(line):
-    text = line.strip(" *#:\t")
-    if jd._REQUIRED_HEADING.fullmatch(text) or _REQUIRED.fullmatch(text):
-        return "required"
-    if jd._ROLE_HEADING.fullmatch(text) or _DUTIES.fullmatch(text):
-        return "duty"
-    if jd._PREFERRED_HEADING.fullmatch(text):
-        return "optional"
-    if jd._END_HEADING.match(text) or jd._AFTER_QUALIFICATIONS.match(text):
-        return "other"
-
-
-def classify(line, title="", section="other"):
-    """Require affirmative evidence of a skill, credential, tenure or candidate action."""
+def classify(line, title, section):
+    """A duty or a stray skill mention is insufficient, even inside a qualifications list."""
+    if section not in {"required", "preferred"}:
+        return
     if not 12 <= len(line) <= 650 or _METADATA.search(line) or _ROLE_NAME.match(line):
         return
-    if not jd._criterion(line) or jd._GENERIC.match(line) or jd._OPTIONAL_CRITERION.search(line):
+    if not jd._criterion(line) or jd._GENERIC.match(line):
         return
-    normalized = words(line)
-    if title and (normalized+" ").startswith(words(title)+" "):
+    if title and (words(line) + " ").startswith(words(title) + " "):
         return
-    duty = jd._DUTY.search(line) or jd._ACTION.match(line) or _ACTION.match(line)
-    if duty and len(normalized.split()) >= 4:
-        return "duty"
+    if jd._DUTY.search(line) or jd._ACTION.match(line) or _ACTION.match(line):
+        return
+    if jd._OPTIONAL_CRITERION.search(line):
+        section = "preferred"
     if _QUALIFICATION.search(line) or jd._EXPERIENCE_MINIMUM.match(line) or jd.degree_requirement(line):
-        return "required"
-    if section == "required" and _TOPIC.search(line) and re.search(
-            r"\b(?:proficiency|skills?|experience|expertise|knowledge|fluen\w*|required)\b", line, re.I):
-        return "required"
+        return section
+    if _TOPIC.search(line) and re.search(
+            r"\b(?:proficiency|skills?|experience|expertise|knowledge|fluen\w*|required|preferred)\b", line, re.I):
+        return section
 
 
 def candidates(text, title=""):
-    """Scan the complete posting for short verbatim checks, retaining useful distinctions."""
+    """Ask about explicit qualifications only. Leave unused slots empty."""
     body = " ".join(text.split())
-    section = "other"
     seen = set()
-    required, duties = [], []
-    for segment in _BOUNDARY.split(text):
-        line = jd._clean(" ".join(segment.split()))
-        if not line:
+    required, preferred = [], []
+    for section in sections(text):
+        if section.kind not in {"required", "preferred"}:
             continue
-        label, colon, rest = line.partition(":")
-        heading = _heading(label if colon else line)
-        if heading:
-            section = heading
-            if not colon or not rest.strip():
-                continue
-            line = jd._clean(rest)
-        if section == "optional" or _METADATA.search(line):
-            continue
-        for piece in jd.candidate_parts(line):
-            quote = jd._criterion(piece)
-            if not quote or quote not in body:
-                continue
-            kind = classify(quote, title, section)
-            if not kind or words(quote) in seen:
-                continue
-            seen.add(words(quote))
-            (required if kind == "required" else duties).append((quote, kind))
+        for line in section.lines:
+            for piece in _BOUNDARY.split(line):
+                if _METADATA.search(piece):
+                    continue
+                quote = jd._criterion(piece)
+                if not quote or quote not in body:
+                    continue
+                kind = classify(quote, title, section.kind)
+                if not kind or words(quote) in seen:
+                    continue
+                seen.add(words(quote))
+                (required if kind == "required" else preferred).append((quote, kind))
 
-    # Prefer specific work over generic introductions. Preserve source order on ties.
     def priority(item):
         q = item[0]
         return (bool(jd._EXPERIENCE_MINIMUM.match(q)), bool(_TOPIC.search(q)),
                 bool(jd.degree_requirement(q)))
 
     required.sort(key=priority, reverse=True)
-    duties.sort(key=priority, reverse=True)
-    return required[:2] + duties + required[2:]
+    preferred.sort(key=priority, reverse=True)
+    return required[:2] + preferred + required[2:]

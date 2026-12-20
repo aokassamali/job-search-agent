@@ -1,4 +1,4 @@
-"""Read public job-specific application destinations only for qualified finalists."""
+"""Read public destinations for qualified finalists and owner-requested practice links."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import httpx
 
-from jobagent.applications import index_link
+from jobagent.applications import index_link, public_link
 from jobagent.pipeline.identity import generic_link, safe_url
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.titles import words
@@ -145,8 +145,9 @@ def _download(client, request, headers, extensions, hostname):
 
 
 class _Page(HTMLParser):
-    def __init__(self):
+    def __init__(self, *, review=False):
         super().__init__()
+        self.review = review
         self.text = []
         self.structured = []
         self.script = None
@@ -210,7 +211,8 @@ class _Page(HTMLParser):
             if re.fullmatch(
                 r"apply(?: now| for (?:this|the) (?:job|role|position))?|submit (?:an |your )?application",
                 label,
-            ):
+            ) or (self.review and re.fullmatch(
+                    r"(?:view job|apply)(?: now)? (?:on|at) (?:the )?(?:company|employer)(?: s)? (?:site|website)", label)):
                 self.apply = True
                 if self.href:
                     self.links.append(self.href)
@@ -440,12 +442,80 @@ def _himalayas_status(get, guid, title, now):
                         valid_until=listing.expires_at, listing=listing)
 
 
-def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
+_BOARDS = ("dice.com", "freehire.me", "hiring.cafe", "hiringcafe.com", "nextplay.so",
+           "indeed.com", "linkedin.com", "ziprecruiter.com", "glassdoor.com", "builtin.com",
+           "wellfound.com", "monster.com", "jobright.ai", "headcountlabs.com", "simplyhired.com")
+
+
+def review_board(url):
+    host = urlsplit(url).hostname or ""
+    return any(host == domain or host.endswith("." + domain) for domain in _BOARDS)
+
+
+def review_url(value):
+    """Only navigate to public details. Never present a board homepage or an application form."""
+    url = public_link(value)
+    if not url or not url.startswith("https://") or _general_destination(url):
+        return None
+    p = urlsplit(url)
+    if p.hostname == "himalayas.app" or p.hostname.endswith(".himalayas.app"):
+        # The API confirms its own record and requires its own Apply link.
+        return None
+    if re.fullmatch(r"(?:/[a-z]{2}(?:-[a-z]{2})?)?/(?:home|index(?:\.html)?|(?:careers/)?(?:jobs|openings)|careers)",
+                    p.path, re.I) and not any(
+            k.casefold() in {"jobid", "job_id", "gh_jid", "requisitionid"} for k in parse_qs(p.query)):
+        return None
+    if p.path.endswith("/apply") and (_ats_endpoint(url) or p.hostname.endswith(".myworkdayjobs.com")):
+        return public_link(p._replace(path=p.path[:-6]).geturl())
+    if re.search(r"/(?:apply|application|applications)(?:/|$)", p.path, re.I) and not review_board(url):
+        return None
+    # Keep a server's explicit slash redirect on custom employer domains.
+    if urlsplit(value).path == p.path + "/" and p.path:
+        return p._replace(path=p.path + "/").geturl()
+    return url
+
+
+def _matches_employer(page, url, company, title):
+    """Require readable job details and employer identity, even for a matching title."""
+    name = words(company)
+    if not name:
+        return False
+    nodes = [node for obj in page.structured for node in _job_nodes(obj)]
+    details = " ".join(page.text)
+    structured = str(nodes[0].get("description") or "") if nodes else ""
+    if not (len(structured.split()) >= 20 or len(details.split()) >= 20 and re.search(
+            r"\b(?:responsibilities|duties|qualifications|requirements|about (?:this|the) role|"
+            r"experience|you(?: will|['’]ll)|job description|what we(?:['’]re| are) looking for)\b", details, re.I)):
+        return False
+    if nodes:
+        if words(str(nodes[0].get("title", ""))) != words(title):
+            return False
+        org = nodes[0].get("hiringOrganization")
+        if isinstance(org, dict) and org.get("name"):
+            return f" {name} " in f" {words(str(org['name']))} "
+    p = urlsplit(url)
+    keys = p.hostname.split(".")[:-1]
+    if p.hostname in {"boards.greenhouse.io", "job-boards.greenhouse.io",
+                      "jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"}:
+        keys = [p.path.strip("/").split("/")[0]]
+    if any(words(part).replace(" ", "") == name.replace(" ", "") for part in keys):
+        return True
+    return any(f" {name} " in f" {words(line)} " for line in page.headings)
+
+
+def probe(url: str, title: str, now: float, *, fetch=None, review_company=None) -> Availability:
     current, seen = url, set()
+    review = review_company is not None
+    stop = time.monotonic() + 9
     try:
         with httpx.Client(timeout=6, trust_env=False, follow_redirects=False) as client:
             get = fetch or (lambda u: _get(client, u))
             for _ in range(6):
+                if review:
+                    target = review_url(current)
+                    if not target or time.monotonic() >= stop:
+                        break
+                    current = target
                 if not safe_url(current) or current in seen:
                     break
                 seen.add(current)
@@ -454,7 +524,9 @@ def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
                     if not guid:
                         return Availability("unverified", "Himalayas listing unconfirmed", current)
                     return _himalayas_status(get, guid, title, now)
-                ats = _ats_endpoint(current)
+                # For a reader, test the actual browser route, including redirects.
+                # An open requisition in an ATS API alone can't prove that route works.
+                ats = None if review else _ats_endpoint(current)
                 endpoint = ats[1] if ats else current
                 code, headers, body = get(endpoint)
                 if code in (301, 302, 303, 307, 308) and not ats:
@@ -469,16 +541,20 @@ def probe(url: str, title: str, now: float, *, fetch=None) -> Availability:
                     return Availability("unverified", f"HTTP {code}", current, retry)
                 if ats:
                     return _ats_status(ats[0], body, current, ats[2], now)
-                page = _Page()
+                page = _Page(review=review)
                 page.feed(body)
                 result = _page_status(body, current, title, now, page)
-                if result.status == "active" and urlsplit(current).hostname in {
+                if review and result.status == "active" and not review_board(current):
+                    if not _matches_employer(page, current, review_company, title):
+                        return Availability("unverified", "employer or posting not confirmed", current)
+                    return result
+                if result.status == "active" and (review or urlsplit(current).hostname in {
                     "freehire.me",
                     "hiring.cafe",
                     "hiringcafe.com",
                     "nextplay.so",
                     "www.nextplay.so",
-                }:
+                }):
                     links = list(dict.fromkeys(urljoin(current, link) for link in page.links))
                     if len(links) != 1:
                         return Availability(

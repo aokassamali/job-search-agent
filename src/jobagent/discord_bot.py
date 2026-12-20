@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 from hashlib import blake2s
 import logging
 import os
@@ -18,9 +19,9 @@ from jobagent.db import (
     link_pick_message, link_stretch_message, save_discord_feedback, stretch_receipts, superseded_pick_deliveries,
 )
 from jobagent.pipeline import annotations, contacts, reviews
-from jobagent.pipeline.descriptions import role_description
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
+from jobagent.review_reader import escape, posting_pages, posting_preview
 from jobagent.scheduler import deferred_scores, discovery_summary, read_stages, scoring_summary
 
 
@@ -119,6 +120,7 @@ class JobAgentBot(discord.Client):
         self.settings = settings
         self.review_changed = None
         self._review_synced = {}
+        self._review_links = {}
         self._syncing_reviews = asyncio.Lock()
         self.selection = selection
         self.delivered = delivered or {}
@@ -693,6 +695,12 @@ async def _record(
     await interaction.edit_original_response(content=reply)
 
 
+def _review_source(item):
+    if urlsplit(item.url).hostname == "himalayas.app":
+        return "Source · [Himalayas](https://himalayas.app)"
+    return ""
+
+
 def _review_embed(item):
     if item.done:
         color = discord.Color.light_grey() if item.passed else discord.Color.green()
@@ -701,16 +709,16 @@ def _review_embed(item):
             description += f" · {_display(item.location, 180)}"
     else:
         color = discord.Color.blurple()
-        preview = role_description(item.raw_text) or item.raw_text
         description = "\n".join([
-            f"**Practice #{item.slot}** · Unrated · availability unchecked",
-            _display(item.location, 180), "", _display(preview, 950), "",
-            "Read the full posting, including requirements. Rate interest in the work and documented "
-            "résumé fit separately. Ignore pay, location and whether you would apply.",
-            "Some ratings open optional private checks. Use Pending checks to catch up.",
+            f"**Practice #{item.slot}** · Unrated",
+            _display(item.location, 180), "", posting_preview(item.raw_text), "",
+            "**Full posting** opens the saved description here, even if the job closed.",
+            "Rate the work and résumé fit separately. Ignore pay, location and whether you would apply.",
         ])
+    if source := _review_source(item):
+        description += "\n" + source
     return discord.Embed(
-        title=f"{_display(item.company, 80)} · {_display(item.title, 170)}", url=item.url,
+        title=f"{_display(item.company, 80)} · {_display(item.title, 170)}",
         description=description, color=color,
     ).set_footer(text=f"Job Agent · {item.day} · Blind review {item.job_id}")
 
@@ -721,10 +729,11 @@ async def _refresh_review_card(message, path, settings, synced):
     if not item or not message.embeds or not message.embeds[0]:
         return
     old, new = message.embeds[0], _review_embed(item)
-    if old.footer.text != new.footer.text or old.url != new.url:
+    if old.footer.text != new.footer.text or old.url not in (None, item.url):
         return
     controls = {getattr(b, "custom_id", None) for row in message.components for b in getattr(row, "children", ())}
-    if old.description != new.description or "jobagent:review:resume" not in controls:
+    if (old.url or old.description != new.description
+            or not {"jobagent:review:live", "jobagent:review:resume"}.issubset(controls)):
         await message.edit(embed=new, view=ReviewActions(path, settings, item=item), allowed_mentions=_NO_MENTIONS)
     synced[message.id] = item.done
 
@@ -746,13 +755,15 @@ async def deliver_reviews(channel, path, settings, items, bot_id, *, synced=None
         embed = _review_embed(item)
         marker = embed.footer.text
         msg = previous.get(marker)
-        if msg is None or msg.embeds[0].url != item.url:
+        if msg is None or msg.embeds[0].url not in (None, item.url):
             msg = await channel.send(embed=embed, view=ReviewActions(path, settings),
                                      nonce=_nonce(channel.id, marker), allowed_mentions=_NO_MENTIONS)
             if synced is not None:
                 synced[msg.id] = item.done
             sent += 1
         await asyncio.to_thread(reviews.link, path, item.job_id, msg.id)
+        if msg.embeds[0].url:
+            await _refresh_review_card(msg, path, settings, synced if synced is not None else {})
     return sent
 
 
@@ -812,7 +823,7 @@ class RequirementPanel(discord.ui.View):
         c = self.check
         saved = f" · saved {c['answer']}" if c["answer"] else ""
         proof = " · bullet selected" if self.selected else ""
-        return (f"**{_display(c['title'], 100)} · check {c['position']}/{c['total']}**{saved}{proof}\n"
+        return (f"**{_display(c['title'], 100)} · {c['kind'].title()} · check {c['position']}/{c['total']}**{saved}{proof}\n"
                 f"“{_display(c['requirement'], 1400)}”\n"
                 "How well does your résumé document this? Partial includes transferable experience. "
                 "Missing means no evidence. Skip if unsure. Bad line removes an irrelevant prompt.")
@@ -937,10 +948,31 @@ class ReviewScore(discord.ui.Modal, title="Rate this example"):
         await _review_reply(interaction, result, view, card=self.card, path=self.path, settings=self.settings)
 
 
+class FindPosting(discord.ui.Modal, title="Find in saved posting"):
+    term = discord.ui.TextInput(label="Word or phrase", placeholder="e.g. Python", max_length=80)
+
+    def __init__(self, reader):
+        super().__init__(timeout=300)
+        self.reader = reader
+
+    async def interaction_check(self, interaction):
+        return await self.reader.interaction_check(interaction)
+
+    async def on_submit(self, interaction):
+        term = escape(self.term.value.strip())
+        if term:
+            for i, page in enumerate(self.reader.tabs["All"]):
+                match = re.search(re.escape(term), page, re.I)
+                if match:
+                    await self.reader.show(interaction, i, tab="All", match=match)
+                    return
+        await interaction.response.send_message("No match in the saved text. Try a shorter word.", ephemeral=True)
+
+
 class PostingPages(discord.ui.View):
     """An owner-only copy of the complete stored text even if the original link expires."""
-    def __init__(self, path, item, settings, card):
-        super().__init__(timeout=600)
+    def __init__(self, path, item, settings, card, *, notice="", destination=None):
+        super().__init__(timeout=900)
         self.path, self.job_id = path, item.job_id
         self.settings = settings
         self.card, self.done = card, item.done
@@ -948,38 +980,59 @@ class PostingPages(discord.ui.View):
             self.rate.label = "Passed" if item.passed else "Edit rating"
             self.rate.disabled = item.passed
             self.rate.style = discord.ButtonStyle.secondary
-        self.title = _display(item.title, 120)
-        body = discord.utils.escape_markdown(discord.utils.escape_mentions(item.raw_text), ignore_links=False)
-        self.pages = []
-        while body:
-            end = len(body) if len(body) <= 1700 else max(body.rfind(" ", 1100, 1700), body.rfind("\n", 1100, 1700))
-            if end <= 0:
-                end = 1700
-            self.pages.append(body[:end])
-            body = body[end:]
+        self.title = f"{_display(item.company, 80)} · {_display(item.title, 170)}"
+        self.source, self.notice = _review_source(item), notice
+        self.pages, sections = posting_pages(item.raw_text)
+        self.tabs = {"All": self.pages, **sections}
+        self.tab = "All"
         self.index = 0
+        if len(self.pages) == 1:
+            self.remove_item(self.back)
+            self.remove_item(self.forward)
+        if sections:
+            for name in self.tabs:
+                button = discord.ui.Button(label=name, row=0)
+                button.callback = partial(self.show, index=0, tab=name)
+                self.add_item(button)
+        if destination:
+            self.add_item(discord.ui.Button(label="Open employer posting", url=destination, row=1))
 
     async def interaction_check(self, interaction):
         return await _owner_only(interaction, self.settings, review=True)
 
-    def page(self):
+    def page(self, match=None):
         self.back.disabled = self.index == 0
         self.forward.disabled = self.index == len(self.pages) - 1
-        return f"**{self.title} · {self.index + 1}/{len(self.pages)}**\n{self.pages[self.index]}"
+        for button in self.children:
+            if button.label in self.tabs:
+                button.style = (discord.ButtonStyle.primary if button.label == self.tab
+                                else discord.ButtonStyle.secondary)
+        body = self.pages[self.index]
+        if match:
+            body = body[:match.start()] + "**" + match.group() + "**" + body[match.end():]
+        text = "\n\n".join(s for s in (self.notice, body, self.source) if s)
+        return discord.Embed(title=self.title, description=text, color=discord.Color.blurple()).set_footer(
+            text=f"Saved posting · {self.tab} · Page {self.index + 1} of {len(self.pages)}")
 
-    async def move(self, interaction, delta):
-        self.index = min(max(0, self.index + delta), len(self.pages) - 1)
-        await interaction.response.edit_message(content=self.page(), view=self, allowed_mentions=_NO_MENTIONS)
+    async def show(self, interaction, index, *, tab=None, match=None):
+        if tab:
+            self.tab, self.pages = tab, self.tabs[tab]
+        self.index = min(max(0, index), len(self.pages) - 1)
+        await interaction.response.edit_message(embed=self.page(match), view=self, allowed_mentions=_NO_MENTIONS)
 
-    @discord.ui.button(label="Previous")
+    @discord.ui.button(label="Find", row=0)
+    async def find(self, interaction, button):
+        await interaction.response.send_modal(FindPosting(self))
+
+    @discord.ui.button(label="Previous", row=1)
     async def back(self, interaction, button):
-        await self.move(interaction, -1)
+        await self.show(interaction, self.index - 1)
 
-    @discord.ui.button(label="Next")
+    @discord.ui.button(label="Next", row=1)
     async def forward(self, interaction, button):
-        await self.move(interaction, 1)
+        await self.show(interaction, self.index + 1)
 
-    @discord.ui.button(label="Rate", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Rate", style=discord.ButtonStyle.primary, row=1)
     async def rate(self, interaction, button):
         current = await asyncio.to_thread(reviews.answer, self.path, self.job_id)
         if (current is not None) != self.done or (current is not None and current[0] is None):
@@ -1023,12 +1076,39 @@ class ReviewActions(discord.ui.View):
                 await interaction.response.send_message(error, ephemeral=True)
         return item
 
-    @discord.ui.button(label="Full posting", custom_id="jobagent:review:read", row=0)
+    @discord.ui.button(label="Full posting", style=discord.ButtonStyle.primary, custom_id="jobagent:review:read", row=0)
     async def read(self, interaction, button):
-        if item := await self.example(interaction):
+        if item := await self.example(interaction, defer=True):
             view = PostingPages(self.path, item, self.settings, interaction.message)
-            await interaction.response.send_message(view.page(), view=view,
-                                                     ephemeral=True, allowed_mentions=_NO_MENTIONS)
+            await interaction.edit_original_response(embed=view.page(), view=view, allowed_mentions=_NO_MENTIONS)
+
+    @discord.ui.button(label="Check live link", custom_id="jobagent:review:live", row=1)
+    async def live(self, interaction, button):
+        if not (item := await self.example(interaction, defer=True)):
+            return
+        cache = getattr(getattr(interaction, "client", None), "_review_links", {})
+        now = datetime.now(UTC).timestamp()
+        until, result = cache.get(item.job_id, (0, None))
+        if until <= now:
+            try:
+                result = await asyncio.wait_for(asyncio.to_thread(reviews.employer_page, self.path, item), timeout=10)
+            except (sqlite3.Error, OSError, ValueError):
+                result = None
+            until = now + (600 if result and result.status == "active" else 60)
+            if result and result.valid_until is not None:
+                until = min(until, result.valid_until)
+            cache[item.job_id] = until, result
+        destination = None
+        if result and result.status == "active" and until > datetime.now(UTC).timestamp():
+            destination = result.destination
+            notice = "Matching live page found. The text below is the saved copy for rating."
+        elif result and result.status == "closed":
+            notice = "The posting appears closed. You can still rate this saved copy."
+        else:
+            notice = "Couldn’t verify an employer page. You can rate this saved copy."
+        view = PostingPages(self.path, item, self.settings, interaction.message,
+                            notice=notice, destination=destination)
+        await interaction.edit_original_response(embed=view.page(), view=view, allowed_mentions=_NO_MENTIONS)
 
     @discord.ui.button(label="Rate", style=discord.ButtonStyle.primary, custom_id="jobagent:review:rate", row=0)
     async def rate(self, interaction, button):
