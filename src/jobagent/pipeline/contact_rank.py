@@ -1,0 +1,227 @@
+"""Person-level validation takes precedence over the configurable ordering heuristic."""
+from dataclasses import asdict, dataclass, field, replace
+import os
+import re
+
+from jobagent.pipeline.professional import (BAIN, BERKELEY, areas, company, contains, opening,
+                                            position, profile, rows, text, topics)
+from jobagent.providers.contacts import EMAIL, PROFILE, SEARCH
+
+WEIGHTS = {"team": 30, "function": 20, "hiring": 15, "shared": 15, "evidence": 10, "question": 10}
+LEAD = re.compile(r"\b(head|manager|director|lead|leader|vp|vice president|chief)\b", re.I)
+RECRUIT = re.compile(r"\b(recruit\w*|talent acquisition|talent partner)\b", re.I)
+EXEC = re.compile(r"\b(founder|cofounder|ceo|chief executive|president|owner)\b", re.I)
+
+
+@dataclass(frozen=True)
+class Contact:
+    note: str
+    profile: str = ""
+    name: str = ""
+    role: str = ""
+    email: str = ""
+    angle: str = ""
+    sources: str = ""
+    issues: str = ""
+    diagnostics: str = ""
+    category: str = ""
+    employer: str = ""
+    shared: list = field(default_factory=list)
+    evidence: list = field(default_factory=list)
+    breakdown: dict = field(default_factory=dict)
+    alternatives: list = field(default_factory=list)
+
+    def choices(self):
+        return [replace(self, alternatives=[]), *(Contact(**x) for x in self.alternatives)] if self.profile else []
+
+
+def work_email(output, url, employer):
+    for item in rows(output):
+        if any(k in item for k in ("url", "linkedin", "linkedinUrl", "linkedin_url", "profileUrl",
+                                    "profile_url", "linkedinProfileUrl")) and profile(item) != url:
+            continue
+        addr = text(item, "workEmail", "work_email")
+        if not addr and text(item, "emailType", "email_type").lower() in ("professional", "work", "business"):
+            addr = text(item, "email")
+        flags = [item[k] for k in ("verified", "emailVerified", "email_verified") if k in item]
+        status = text(item, "emailStatus", "email_status", "status").lower()
+        if any(x is not True for x in flags) or status not in ("", "verified") or not (flags or status):
+            continue
+        org = text(item, "company", "companyName", "currentCompany")
+        match = re.fullmatch(r"[a-z0-9][a-z0-9.+_-]{0,63}@([a-z0-9-]+)\.[a-z]{2,12}", addr.lower())
+        if (match and (not org or company(org) == company(employer))
+                and company(match[1]) == company(employer)
+                and match[1] not in {"gmail", "icloud", "proton", "protonmail", "hotmail", "outlook",
+                                     "aol", "live", "yahoo", "mail", "fastmail", "gmx"}):
+            return addr
+    return ""
+
+
+def points(**fractions):
+    result = {}
+    for key, value in fractions.items():
+        raw = os.getenv("JOBAGENT_RANK_" + key.upper(), "")
+        weight = int(raw) if re.fullmatch(r"\d{1,2}", raw) else WEIGHTS[key]
+        result[key] = round(value * weight)
+    return result
+
+
+def evaluate(url, positions, context, affiliations, stamp, opening_url):
+    """Never combine a name, employer and job from different incomplete records."""
+    family = context["discipline"]
+    names = {p.name.casefold() for p in positions if p.name}
+    if len(names) > 1:
+        return None, "conflicting identities"
+    for p in positions:
+        if p.reason:
+            return None, p.reason
+        if p.employer and company(p.employer) != company(context["company"]):
+            return None, "employer mismatch"
+    complete = [p for p in positions if " " in p.name and p.employer and p.role]
+    if not complete:
+        return None, "missing current employment evidence"
+    best = max(complete, key=lambda x: (x.explicit, bool(x.team), len(x.role)))
+    role, name = best.role, best.name
+    manager = name.casefold() == context["manager"].casefold()
+    recruiter = bool(RECRUIT.search(role))
+    leader = bool(LEAD.search(role))
+    if any(bool(RECRUIT.search(p.role)) != recruiter for p in complete) or (manager and recruiter):
+        return None, "conflicting current roles"
+    if EXEC.search(role) and not context["small"] and not manager:
+        return None, "executive without opening evidence"
+    focus = context["focus"]
+    detail = " ".join(f"{p.role} {p.team}" for p in complete)
+    precise = contains(detail, focus) or bool(focus == "experimentation" and focus in topics(detail))
+    relevant = bool(family and family in areas(detail))
+    specified = context["team"] or context["product"]
+    if any(areas(p.role) and family not in areas(p.role) and not contains(p.team, family)
+           and not (recruiter and precise) for p in complete):
+        return None, "irrelevant function"
+    if specified and not precise and any(p.team or topics(p.role) for p in complete):
+        return None, "different team"
+    if manager:
+        category, hiring = "confirmed hiring manager", 1
+    elif recruiter:
+        specialist = relevant or precise or name.casefold() == context["recruiter"].casefold()
+        category = "specialist recruiter" if specialist else "general recruiter"
+        hiring = .8 if specialist else .35
+    elif not relevant:
+        return None, "irrelevant function"
+    elif leader:
+        if specified and not precise or re.search(r"\b(VP|chief)\b", role, re.I) and not precise:
+            return None, "insufficient team evidence"
+        category, hiring = "likely direct manager", .8
+    elif precise:
+        category, hiring = "relevant team member", .25
+    else:
+        return None, "insufficient team evidence"
+
+    def evidence(kind, link, excerpt):
+        return dict(kind=kind, url=link, at=stamp, excerpt=excerpt)
+
+    evidence_rows = [evidence("current role", url, " · ".join(filter(None, (p.role, p.employer, p.team))))
+                     for p in complete]
+    for p in complete:
+        if p.publication:
+            evidence_rows.append(evidence("byline", *p.publication))
+            break
+    if context["title"]:
+        evidence_rows.append(evidence("opening", opening_url, context["title"]))
+    if manager:
+        evidence_rows.append(evidence("opening", opening_url, "Hiring manager: " + context["manager"]))
+    shared = [x for x in affiliations if x in {v for p in complete for v in p.affiliations}]
+    shared.sort(key=lambda s: (s not in (BERKELEY, BAIN), s))
+    for x in shared:
+        evidence_rows.append(evidence("degree" if x == BERKELEY else "past employer", url, x))
+    score = points(team=1 if precise or manager else .4 if relevant else 0,
+                   function=1 if relevant else .45 if precise else 0,
+                   hiring=hiring, shared=1 if {BERKELEY, BAIN}.intersection(shared) else .7 if shared else 0,
+                   evidence=1 if len({p.source for p in complete}) > 1 else .8 if best.explicit else .55,
+                   question=1 if precise else .6 if relevant else .25)
+    why = ("Named in the opening" if manager else f"Profile overlaps {focus}" if precise else
+           f"Current {family} role" if relevant else "Recruiting contact at the employer")
+    note = f"{category.capitalize()} · {why}" + ("" if manager else " · hiring responsibility unconfirmed")
+    topic = next(iter(context["topics"]), family) or "the role"
+    angle = f"Ask which {topic} problem the new hire would tackle first."
+    return Contact(note, url, name, role, angle=angle, category=category, employer=context["company"],
+                   sources=" + ".join(dict.fromkeys(p.source for p in complete)),
+                   shared=shared, evidence=evidence_rows, breakdown=score), ""
+
+
+def research(directory, row, blocked):
+    ctx = opening(row)
+    employer, family = ctx["company"], ctx["discipline"]
+    if not company(employer) or not re.fullmatch(r"[\w .,&'’()+-]{2,90}", employer):
+        return Contact("Could not identify the employer.")
+    if not family:
+        return Contact("Could not establish the discipline.")
+    # Avoid sending posting prose or owner details. Keep the SFT title filter broad.
+    extras = [t for t in ctx["topics"] if t != family]
+    query = " ".join([family, *extras[:2]])
+    reasons, candidates = set(), {}
+    stamp = directory.clock().isoformat()
+    affiliations = getattr(directory, "affiliations", [])
+    for source, result in (("Monid", directory.read(SEARCH, company=employer, topic=family)),
+                           ("Exa", directory.read("exa", employer, query))):
+        if not result or (isinstance(result, dict) and not rows(result)):
+            reasons.add("no search results")
+        elif not rows(result):
+            reasons.add("unsupported provider schema")
+        for person in rows(result):
+            url = profile(person)
+            if not url:
+                reasons.add("unsupported provider schema")
+                continue
+            if url in blocked or url in candidates:
+                reasons.add("duplicate or previously contacted")
+            if url not in blocked:
+                candidates.setdefault(url, []).append(position(person, source))
+
+    def assess(url):
+        return evaluate(url, candidates[url], ctx, affiliations, stamp, dict(row).get("url", ""))
+
+    possible = []
+    for url in candidates:
+        choice, reason = assess(url)
+        if reason == "missing current employment evidence" and not any(x.reason for x in candidates[url]):
+            strength = max((family in areas(x.role), bool(x.employer), bool(x.name)) for x in candidates[url])
+            if url.startswith("https://www.linkedin.com/in/"):
+                possible.append((strength, url))
+        # One promising search-only peer can benefit from employment & education verification.
+        if (choice and choice.category in ("relevant team member", "likely direct manager")
+                and not choice.shared and affiliations and len(candidates[url]) == 1
+                and not candidates[url][0].explicit and url.startswith("https://www.linkedin.com/in/")):
+            possible.append(((True, True, True), url))
+    for _, url in sorted(possible, reverse=True)[:2]:
+        found = rows(directory.read(PROFILE, url=url))
+        if len(found) == 1:
+            person = found[0]
+            identified = any(k in person for k in ("url", "profileUrl", "linkedinUrl", "linkedin_url", "linkedin"))
+            if not identified or profile(person) == url:
+                candidates[url].append(position(person, "Monid profile"))
+            else:
+                reasons.add("conflicting identities")
+                del candidates[url]
+    ranked = []
+    for url in candidates:
+        choice, reason = assess(url)
+        if choice:
+            ranked.append(choice)
+        else:
+            reasons.add(reason)
+    ranked.sort(key=lambda c: (c.category == "general recruiter", -sum(c.breakdown.values()), c.profile))
+    if not ranked:
+        reasons.add("no sufficiently supported contact")
+        return Contact("No sufficiently supported current contact.", diagnostics=" · ".join(sorted(reasons)))
+    primary = ranked[0]
+    alternatives = [p for p in ranked[1:] if p.name.casefold() != primary.name.casefold()
+                    and p.category != "general recruiter"
+                    and (primary.category != p.category or set(p.shared) - set(primary.shared))]
+    output = directory.read(EMAIL, url=primary.profile) if primary.profile.startswith("https://www.linkedin.com/in/") else []
+    email = work_email(output, primary.profile, employer)
+    reasons.add("verified contact found")
+    reasons.add("verified professional email found" if email else
+                "email found but unverified" if any(text(x, "email", "workEmail", "work_email") for x in rows(output))
+                else "email unavailable")
+    return replace(primary, email=email, diagnostics=" · ".join(sorted(reasons)),
+                   alternatives=[asdict(p) for p in alternatives[:1]])
