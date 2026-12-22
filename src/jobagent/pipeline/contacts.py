@@ -12,7 +12,7 @@ import httpx
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
 from jobagent.pipeline import availability
 from jobagent.pipeline.freshness import row_age
-from jobagent.providers.contacts import Directory, EMAIL, LIMITS, PROFILE, SEARCH, configured
+from jobagent.providers.contacts import Directory, EMAIL, LIMITS, PROFILE, SEARCH, configured, limit
 
 
 _AREAS = {
@@ -44,6 +44,7 @@ class Contact:
     angle: str = ""
     sources: str = ""
     issues: str = ""
+    diagnostics: str = ""
 
 
 def _areas(text):
@@ -144,10 +145,17 @@ def _research(directory, row, blocked):
     title_topics = _areas(row["title"]) or [_DEFAULT[row["track"]]]
     query = title_topics[0]
     by_profile = {}
+    reasons = set()
     for source, result in (("Monid", directory.read(SEARCH, company=company, topic=query)),
                            ("Exa", directory.read("exa", company, " ".join(title_topics[:2])))):
+        if not result:
+            reasons.add("no search results")
+        if result and not any(_profile(p) for p in _rows(result)):
+            reasons.add("unsupported provider schema")
         for candidate in _rows(result):
             url = _profile(candidate)
+            if url in blocked or url in by_profile:
+                reasons.add("duplicate or previously contacted")
             if url and url not in blocked:
                 by_profile.setdefault(url, {})[source] = _position(candidate)
 
@@ -161,6 +169,13 @@ def _research(directory, row, blocked):
 
     def compatible(url):
         positions = by_profile[url].values()
+        for _, org, role in positions:
+            if not org or org == "(no current employer)":
+                reasons.add("missing current employment evidence")
+            elif _company(org) != _company(company):
+                reasons.add("employer mismatch")
+            elif role and not relevant(role):
+                reasons.add("irrelevant function")
         if len({name.casefold() for name, _, _ in positions if name}) > 1:
             return False
         return all((not org or _company(org) == _company(company))
@@ -189,15 +204,21 @@ def _research(directory, row, blocked):
                 break
     choices = [match for url in by_profile if (match := rank(url))]
     if not choices:
-        return Contact("No current team lead or specialist recruiter could be supported by the available profiles.")
+        return Contact("No current team lead or specialist recruiter could be supported by the available profiles.",
+                       diagnostics=" · ".join(sorted(reasons | {"no sufficiently supported contact"})))
     (leader, _, _), url, name, role, area = max(choices)
-    email = _work_email(directory.read(EMAIL, url=url), url, company)
+    output = directory.read(EMAIL, url=url)
+    email = _work_email(output, url, company)
+    reasons.add("verified contact found")
+    reasons.add("verified professional email found" if email else
+                "email found but unverified" if any(_text(x, "email", "workEmail", "work_email") for x in _rows(output))
+                else "email unavailable")
     focus = next((t for t in _areas(row["raw_text"]) if t not in title_topics), None)
     angle = (f"Ask how the {area} team approaches {focus} in this role." if focus
              else f"Ask what the first project in {area} would look like.")
     kind = "team lead" if leader else "recruiter"
     return Contact(f"Possible {kind} · hiring responsibility unconfirmed", url, name, role, email,
-                   angle, " + ".join(by_profile[url]))
+                   angle, " + ".join(by_profile[url]), diagnostics=" · ".join(sorted(reasons)))
 
 
 def _eligible(db, message_id, now, zone, *, refresh=False):
@@ -292,10 +313,10 @@ def status(path):
     day = datetime.now(UTC).date().isoformat()
     with connect_db(path, read_only=True) as db:
         counts = dict(db.execute("SELECT operation,calls FROM contact_usage WHERE day=?", (day,)))
-        yield f"{day} UTC · " + " · ".join(f"{op} {counts.get(op, 0)}/{cap}" for op, cap in LIMITS.items())
+        yield f"{day} UTC · " + " · ".join(f"{op} {counts.get(op, 0)}/{limit(op)}" for op in LIMITS)
         for job_id, raw, marked in db.execute(
             "SELECT job_id,result,contacted_at FROM contact_cache ORDER BY checked_at DESC, job_id DESC LIMIT 3"
         ):
             record = Contact(**json.loads(raw))
-            label = "contacted" if marked else record.note
+            label = "contacted" if marked else record.diagnostics or record.note
             yield f"#{job_id} · {label}" + (f" · {record.issues}" if record.issues else "")

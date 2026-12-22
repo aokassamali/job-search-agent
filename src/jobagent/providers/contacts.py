@@ -25,28 +25,73 @@ class Unavailable(Exception):
     """Only fixed diagnostic messages, never provider text or credentials."""
 
 
+def limit(operation):
+    """Local settings can only reduce the previous per-UTC-day caps."""
+    maximum = LIMITS[operation]
+    try:
+        return max(0, min(maximum, int(os.getenv("JOBAGENT_CONTACT_" + operation.upper(), maximum))))
+    except ValueError:
+        return 0
+
+
 def _reserve(path, day, operation):
+    cap = limit(operation)
+    if not cap:
+        raise Unavailable("daily limit")
     with connect_db(path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if operation == "exa":
+            # Optional smaller share of an independently checked monthly allowance.
+            used = db.execute("SELECT coalesce(sum(calls),0) FROM contact_usage "
+                              "WHERE operation='exa' AND substr(day,1,7)=?", (day[:7],)).fetchone()[0]
+            monthly = os.getenv("JOBAGENT_EXA_MONTHLY_SEARCHES", "93")
+            if not re.fullmatch(r"[0-9]{1,3}", monthly) or used >= min(93, int(monthly)):
+                raise Unavailable("monthly limit")
         changed = db.execute("""
             INSERT INTO contact_usage VALUES (?, ?, 1)
             ON CONFLICT(day, operation) DO UPDATE SET calls=calls+1 WHERE calls < ?
-        """, (day, operation, LIMITS[operation])).rowcount
+        """, (day, operation, cap)).rowcount
         if not changed:
             raise Unavailable("daily limit")
 
 
-def _zero(amount):
-    return (isinstance(amount, dict) and amount.get("currency") == "USD"
-            and type(amount.get("value")) in (float, int) and amount["value"] == 0)
-
-
 def _free(price):
-    return (isinstance(price, dict) and price.get("type") in ("PER_RESULT", "PER_CALL", "FREE")
-            and _zero(price.get("amount")) and (price.get("flatFee") is None or _zero(price["flatFee"])))
+    """Accept documented numeric and catalog Money encodings, never infer a currency."""
+    if not isinstance(price, dict) or price.get("type") not in ("PER_RESULT", "PER_CALL", "FREE"):
+        return False
+    if price.keys() - {"type", "amount", "currency", "flatFee", "notes"} or price.get("notes"):
+        return False
+    if price.get("currency", "USD") != "USD":
+        return False
+
+    def zero(amount):
+        if isinstance(amount, dict):
+            if set(amount) != {"value", "currency"} or amount["currency"] != "USD":
+                return False
+            amount = amount["value"]
+        elif price.get("currency") != "USD":
+            return False
+        return type(amount) in (int, float) and amount == 0
+
+    return zero(price.get("amount")) and (price.get("flatFee") is None or zero(price["flatFee"]))
+
+
+def _priced(item):
+    return (_free(item.get("price")) and not any(
+        re.search(r"fee|surcharge|additional.?cost|minimum.?charge|pricing", key, re.I)
+        and item[key] is not None for key in item if key != "price"))
+
+
+def _error(status):
+    reason = {401: "authentication failure", 403: "authentication failure", 402: "credits unavailable",
+              429: "provider rate limit"}.get(status, "provider failure")
+    return f"HTTP {status} {reason}"
 
 
 def _params(contract, company, topic, url):
     """Adapt field spelling and scalar/list fields, rejecting unknown required input."""
+    if "properties" in contract:
+        contract = {"body": contract}
     values, required = {}, set()
     for section in ("body", "queryParams", "pathParams"):
         schema = contract.get(section) or {}
@@ -85,6 +130,8 @@ class Directory:
         self.contracts = {}
         self.disabled = {}
         self.notes = []
+        self._batch = {}
+        self.manual = False
 
     def _request(self, operation, path, body):
         exa = operation == "exa"
@@ -99,20 +146,25 @@ class Directory:
         response = self.client.request("GET" if body is None else "POST", host + path, headers=headers,
                                        json=body, follow_redirects=False, timeout=6)
         if response.status_code not in (200, 202):
-            error = f"HTTP {response.status_code}"
+            error = _error(response.status_code)
             if response.status_code in (401, 402, 403, 429):
                 self.disabled[name] = error
             raise Unavailable(error)
         result = response.json()
         if not isinstance(result, dict):
-            raise Unavailable("unexpected response")
+            raise Unavailable("unsupported provider schema")
         return result
 
     def exa(self, company, topic):
-        return self._request("exa", "/search", {
-            "query": f"Managers, team leads and recruiters in {topic} currently working at {company}",
+        if self.manual:
+            raise Unavailable("manual search disabled")
+        response = self._request("exa", "/search", {
+            "query": f"People currently working at {company} on {topic}, including practitioners, leads and specialist recruiters",
             "type": "lite", "category": "people", "numResults": 8,
-        })["results"]
+        })
+        if not isinstance(response.get("results"), list):
+            raise Unavailable("unsupported provider schema")
+        return response["results"]
 
     def _contract(self, endpoint):
         if endpoint not in (SEARCH, PROFILE, EMAIL):
@@ -121,17 +173,25 @@ class Directory:
             results = self._request("catalog", "/discover", {
                 "query": "free linkedin people search profile work email enrich", "limit": 40,
             })["results"]
-            self.catalog = {r["endpoint"]: r["provider"] for r in results
-                            if (r.get("endpoint") == EMAIL or (r.get("provider") == "sft"
-                                and r.get("endpoint") in (SEARCH, PROFILE))) and _free(r.get("price"))}
+            if not isinstance(results, list):
+                raise Unavailable("unsupported provider schema")
+            self.catalog = {}
+            for key in (SEARCH, PROFILE, EMAIL):
+                matches = [r for r in results if isinstance(r, dict) and r.get("endpoint") == key
+                           and r.get("provider") == "sft"]
+                if matches and all(_priced(r) for r in matches):
+                    self.catalog[key] = "sft"
         if endpoint not in self.catalog:
             raise Unavailable("free endpoint unavailable")
         if endpoint not in self.contracts:
             target = {"provider": self.catalog[endpoint], "endpoint": endpoint}
             details = self._request("inspect", "/inspect", target)
-            if any(details.get(k) != v for k, v in target.items()) or not _free(details.get("price")):
+            if any(details.get(k) != v for k, v in target.items()) or not _priced(details):
                 raise Unavailable("free price unconfirmed")
-            self.contracts[endpoint] = target, details["input"]
+            schema = details.get("input") or details.get("inputSchema")
+            if not isinstance(schema, dict):
+                raise Unavailable("unsupported provider schema")
+            self.contracts[endpoint] = target, schema
         return self.contracts[endpoint]
 
     def monid(self, endpoint, *, company="", topic="", url=""):
@@ -149,6 +209,18 @@ class Directory:
             result = self._request("poll", "/runs/" + run, None)
         if result.get("status") != "COMPLETED" or any(result.get(k, v) != v for k, v in target.items()):
             raise Unavailable("incomplete response")
+        if "price" in result and not _priced(result):
+            self.disabled["Monid"] = "free price unconfirmed"
+            raise Unavailable("free price unconfirmed")
+        status = (result.get("providerResponse") or {}).get("httpStatus", 200)
+        if type(status) is not int:
+            raise Unavailable("unsupported provider schema")
+        if status == 404:
+            return []
+        if status != 200:
+            if status in (401, 402, 403, 429):
+                self.disabled["Monid"] = _error(status)
+            raise Unavailable(_error(status))
         return result["output"]
 
     def read(self, operation, *args, **kwargs):
@@ -157,9 +229,14 @@ class Directory:
             return []
         label = "Exa" if name == "Exa" else "Monid " + {SEARCH: "search", PROFILE: "profile", EMAIL: "email"}[operation]
         try:
-            return self.exa(*args) if name == "Exa" else self.monid(operation, **kwargs)
+            key = operation, args, tuple(sorted(kwargs.items()))
+            if key not in self._batch:
+                self._batch[key] = self.exa(*args) if name == "Exa" else self.monid(operation, **kwargs)
+            return self._batch[key]
         except Unavailable as exc:
             self.notes.append(f"{label} {exc}")
-        except (httpx.HTTPError, KeyError, AttributeError, ValueError, TypeError):
-            self.notes.append(f"{label} request or schema error")
+        except httpx.HTTPError:
+            self.notes.append(f"{label} network failure")
+        except (KeyError, AttributeError, ValueError, TypeError, IndexError, RecursionError):
+            self.notes.append(f"{label} unsupported provider schema")
         return []
