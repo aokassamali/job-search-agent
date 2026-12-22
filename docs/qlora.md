@@ -1,5 +1,7 @@
 # Fine-tuning and evaluating Qwen3.5-4B
 
+See the [development research summary](scoring-research.md) for the recorded QLoRA results, frozen-model comparisons and advancement decisions.
+
 ## Collect independent ratings
 
 Use the [local review desk](reviews.md#local-review-desk) or the [blind review channel](discord.md#requirement-checks). Rate interest in the actual duties and documented résumé fit independently. Read the complete posting. Leave salary, location and the application decision out of the scores. A fascinating job can be a poor fit.

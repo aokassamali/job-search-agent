@@ -575,3 +575,11 @@ Version 0.0.44 adds a [private application board and operator guide](outreach.md
 - 10D extended the existing application history through schema 26. Verified reversible migration failure, link resolution, unique outcome counts, durable reminders, concurrent actions and access controls. A private inbox replaces repeated notifications.
 
 The final RunPod CPU run passed 965 offline tests, lockfile validation and a wheel-content comparison. Chrome loaded the fictional loopback board at 390×844 and 1440×900. The [preview](outreach-preview.png) uses fictional data. The temporary worker was terminated. Live service rollout, actual provider access, résumé structure and private Discord hand checks remain for deployment. Follow the [backup and rollback procedure](outreach.md#deployment-and-recovery). No private artifacts or live service changes were included.
+
+## Research archive · Personalized scoring
+
+The [development summary](scoring-research.md) records aggregate results for Qwen, the frozen-model comparison, synthetic compatibility checks, internal Nemotron LoRA and runtime replay. No fine-tuned family met the advancement criteria. The frozen Nemotron candidate still needs independent blinded evaluation. The final holdout remains sealed and live scoring is unchanged.
+
+The [sanitized research harness](../training/sweep/README.md) uses an explicit experiment directory, a separately supplied manifest pin and a generic work rubric. The replay tools print only aggregate results. Full records, personalized settings, checkpoints and original source copies remain private. The worker change invalidates historical inference caches for this version.
+
+Archive checks cover Git exclusions, the staged file list, whitespace and manual review for sensitive content. Added synthetic cases for snapshot checks, replay output and unlinked qualification judgments. The updated tests await an authorized remote run.

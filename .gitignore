@@ -20,3 +20,17 @@ qlora-dev*.json
 qlora-holdout*.json
 dev-results.json
 holdout-results.json
+/.stage-a/
+/research-summary-v2.md
+/.sweep/
+/freehire_test.json
+
+# Keep model tensors and checkpoints out of Git even after manual export.
+*.gguf
+*.gguf.part
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+adapter_model.bin
+pytorch_model*.bin

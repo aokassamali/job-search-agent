@@ -124,6 +124,22 @@ def test_counterfactual_link_detects_dependency_and_evidence_errors():
     assert metric["macro_f1"] == pytest.approx(5/9, abs=.0001)
 
 
+def test_unlinked_judgments_score_support_but_cannot_measure_evidence(annotated, run_data):
+    folder, cli, name, opts = annotated
+    with connect_db(run_data[0]) as conn:
+        conn.execute("UPDATE review_checks SET fact_hash = NULL")
+    assert main([*cli, "prepare", name, *opts]) == 0
+    request = xp.read(folder / "qlora-dev.json")
+    assert {r["task"] for r in request["train"]} == {"work", "fit", "support"}
+    assert sum(r["task"] == "evidence" for r in request["eval"]) == 3
+    report = qlora.compare(folder, "dev", None, worker(request))
+    for method in qlora.WORKERS:
+        support = report["methods"][method]["support"]
+        assert support["classes"]["supported"]["n"] == report["requirements"] == 3
+        assert support["links"] == 0 and support["evidence_accuracy"] is None
+        assert support["deletion"] == {"n": 0, "support_weakened": 0, "control_changed": 0}
+
+
 def test_ranking_only_on_judged_pools_with_competition_and_qualified_jobs():
     cases = [{"review_day": "A", "job_id": i, "work_floor": 8} for i in range(4)]
     labels = [{"fit": 8, "work": n} for n in [8, 7, 6, 5]]
