@@ -14,11 +14,11 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from jobagent import applications
+from jobagent import applications, outreach
 from jobagent.db import (
     link_pick_message, link_stretch_message, save_discord_feedback, stretch_receipts, superseded_pick_deliveries,
 )
-from jobagent.pipeline import annotations, contacts, reviews
+from jobagent.pipeline import annotations, contacts, drafts, reviews
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
 from jobagent.review_reader import escape, posting_pages, posting_preview
@@ -554,49 +554,127 @@ class TrackerActions(discord.ui.View):
                                                  allowed_mentions=_NO_MENTIONS)
 
 
+def _contact_text(lead, index=0):
+    if not lead.profile:
+        return (lead.note + ("\n" + lead.issues if lead.issues else ""))[:1900]
+    lines = [f"**{'Alternative' if index else 'Primary'} · {_display(lead.name, 85)}**",
+             _display(" · ".join(filter(None, (lead.role, lead.employer))), 250),
+             _display(lead.note, 210), f"Profile ({lead.sources}) · <{lead.profile}>",
+             f"Provider-verified work email · {lead.email}" if lead.email else "No verified work email."]
+    if lead.shared:
+        lines.append("Shared background · " + _display(", ".join(lead.shared), 120))
+    for item in lead.evidence:
+        if item["kind"] == "byline":
+            lines.append(f"Byline · {_display(item['excerpt'], 95)} · <{item['url']}>")
+            break
+    lines.extend([_display(lead.angle, 180), "Awaiting outreach · check the profile and send any message yourself."])
+    if lead.issues:
+        lines.append(lead.issues[:220])
+    return "\n".join(lines)[:1950]
+
+
 class ContactReceipt(discord.ui.View):
-    def __init__(self, db_path, settings, message_id, profile):
+    """Short-lived private controls. The persistent daily Contact button reopens saved state."""
+
+    def __init__(self, db_path, settings, message_id, lead, index=0):
         super().__init__(timeout=600)
-        self.db_path, self.settings, self.message_id, self.profile = db_path, settings, message_id, profile
+        self.db_path, self.settings, self.message_id = db_path, settings, message_id
+        self.lead, self.index = lead, index
+        self.profile = lead.choices()[index].profile
+        if not lead.alternatives:
+            self.remove_item(self.switch)
+        elif index:
+            self.switch.label = "Primary"
+        menu = discord.ui.Select(placeholder="Correct, dismiss or give feedback", row=2,
+                                 options=[discord.SelectOption(label=v.capitalize(), value=v) for v in outreach.FEEDBACK])
+        menu.callback = self.feedback
+        self.menu = menu
+        self.add_item(menu)
 
     async def interaction_check(self, interaction):
         return await _owner_only(interaction, self.settings)
 
-    @discord.ui.button(label="Mark contacted", style=discord.ButtonStyle.success)
+    async def finish(self, interaction, text, view=None):
+        await interaction.edit_original_response(content=text[:1950], view=view, allowed_mentions=_NO_MENTIONS)
+
+    @discord.ui.button(label="Mark contacted", style=discord.ButtonStyle.success, row=0)
     async def record(self, interaction, button):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             saved = await asyncio.to_thread(contacts.mark_contacted, self.db_path, self.message_id, self.profile)
             note = "Contact recorded. No message was sent." if saved else "Already marked or the suggestion changed."
-        except OSError:
-            note = "Could not lock the local database."
-        except sqlite3.Error:
+        except (OSError, sqlite3.Error):
             note = "Could not save this contact."
-        await interaction.edit_original_response(content=note, allowed_mentions=_NO_MENTIONS)
+        await self.finish(interaction, note)
+
+    @discord.ui.button(label="Alternative", row=0)
+    async def switch(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await _open_contact(interaction, self.db_path, self.settings, self.message_id,
+                            self.lead.choices()[1-self.index].profile)
+
+    async def feedback(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        choice = self.menu.values[0]
+        try:
+            saved = await asyncio.to_thread(outreach.record, self.db_path, self.message_id, self.profile,
+                                            choice, str(interaction.id))
+            note = "Contact feedback saved." if saved else "Already saved or the suggestion changed."
+            if saved and choice in outreach.REMOVE:
+                note += " Open Contact again to check for a replacement."
+        except (OSError, sqlite3.Error, ValueError):
+            note = "Could not save contact feedback."
+        await self.finish(interaction, note)
+
+    async def draft(self, interaction, channel):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            data = await asyncio.to_thread(drafts.prepare, self.db_path, self.message_id, self.profile, self.settings.zone)
+            subject = data["subject"] + "\n\n" if channel == "email" else ""
+            fact = f" · résumé fact {_display(data['fact'], 64)}" if data["fact"] else ""
+            body = _display(data[channel], 1500) if channel == "connection" else "\n".join(
+                _display(line, 1200) for line in data[channel].splitlines())
+            content = f"**Copy and edit · {data['status']}{fact}**\n{_display(subject, 80)}\n{body}"
+        except (OSError, sqlite3.Error, ValueError):
+            content = "No current draft available. Reopen Contact on the job card."
+        await self.finish(interaction, content)
+
+    @discord.ui.button(label="Connection", row=1)
+    async def connection(self, interaction, button):
+        await self.draft(interaction, "connection")
+
+    @discord.ui.button(label="LinkedIn DM", row=1)
+    async def message(self, interaction, button):
+        await self.draft(interaction, "message")
+
+    @discord.ui.button(label="Email draft", row=1)
+    async def email(self, interaction, button):
+        await self.draft(interaction, "email")
+
+
+async def _open_contact(interaction, path, settings, mid, preferred=None):
+    view = None
+    try:
+        lead, = await asyncio.to_thread(contacts.research, path, [mid], settings.zone)
+        index = next((i for i, p in enumerate(lead.choices()) if p.profile == preferred), 0)
+        if lead.profile:
+            view = ContactReceipt(path, settings, mid, lead, index)
+            person = lead.choices()[index]
+            if person.category:
+                await asyncio.to_thread(outreach.record, path, mid, person.profile, "reviewed", str(interaction.id))
+            content = _contact_text(person, index)
+        else:
+            content = _contact_text(lead)
+    except Exception:
+        content, view = "Contact research unavailable. Your job and application status are unchanged.", None
+    await interaction.edit_original_response(content=content, view=view, allowed_mentions=_NO_MENTIONS)
 
 
 class PickActions(TrackerActions):
     @discord.ui.button(label="Contact", custom_id="jobagent:contact", row=1)
     async def contact(self, interaction, button):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        mid = interaction.message.id
-        view = None
-        try:
-            lead, = await asyncio.to_thread(contacts.research, self.db_path, [mid], self.settings.zone)
-            parts = [lead.note]
-            if lead.profile:
-                parts.extend([f"**{_display(lead.name, 85)}** · {_display(lead.role, 150)}",
-                              f"Profile ({lead.sources}) · <{lead.profile}>",
-                              f"Provider-verified work email · {lead.email}" if lead.email else "No verified work email.",
-                              lead.angle, "Review the profile before contacting. You send any message yourself."])
-                view = ContactReceipt(self.db_path, self.settings, mid, lead.profile)
-            if lead.issues:
-                parts.append(lead.issues)
-            content = "\n".join(parts)
-        except Exception:
-            content = "Contact research unavailable. Your job and application status are unchanged."
-        await interaction.edit_original_response(content=content, view=view, allowed_mentions=_NO_MENTIONS)
-
+        await _open_contact(interaction, self.db_path, self.settings, interaction.message.id)
 
     @discord.ui.button(label="Applied", style=discord.ButtonStyle.success, custom_id="jobagent:applied", row=0)
     async def applied(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

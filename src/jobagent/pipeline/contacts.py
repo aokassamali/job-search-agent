@@ -8,6 +8,7 @@ import sqlite3
 
 import httpx
 
+from jobagent import outreach
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
 from jobagent.pipeline import availability
 from jobagent.pipeline.freshness import row_age
@@ -16,7 +17,7 @@ from jobagent.pipeline.contact_rank import Contact, research as _research, work_
 from jobagent.pipeline.professional import resume
 
 
-def _eligible(db, message_id, now, zone, *, refresh=False):
+def _eligible(db, message_id, now, zone, *, refresh=False, manual=False):
     db.row_factory = sqlite3.Row
     row = db.execute("""
         SELECT j.*,p.track,a.status,a.retry_after
@@ -40,11 +41,18 @@ def _lookup(path, message_id, directory, zone):
             return Contact("Contact research requires an active main pick posted within the last seven days.")
         saved = db.execute("SELECT * FROM contact_cache WHERE job_id=?", (row["id"],)).fetchone()
         contacted = {r[0] for r in db.execute("SELECT profile FROM contact_cache WHERE contacted_at IS NOT NULL")}
+        suppressed = contacted | outreach.excluded(db, row["id"])
         if saved and saved["profile"] in contacted:
             return Contact("You already marked this person as contacted.")
         if saved and now.timestamp() < saved["retry_after"]:
-            return Contact(**json.loads(saved["result"]))
-        blocked = {r[0] for r in db.execute("""
+            prior = Contact(**json.loads(saved["result"]))
+            choices = [p for p in prior.choices() if p.profile not in suppressed]
+            if not prior.profile:
+                return prior
+            if choices:
+                return replace(choices[0], alternatives=[asdict(p) for p in choices[1:]])
+            return Contact("You already reviewed or contacted these people.")
+        blocked = suppressed | {r[0] for r in db.execute("""
             SELECT profile FROM contact_cache WHERE job_id!=? AND (contacted_at IS NOT NULL OR retry_after>?)
         """, (row["id"], now.timestamp()))}
         for raw, in db.execute("SELECT result FROM contact_cache WHERE job_id!=? AND retry_after>?",
@@ -70,6 +78,8 @@ def _lookup(path, message_id, directory, zone):
             ON CONFLICT(job_id) DO UPDATE SET checked_at=excluded.checked_at,retry_after=excluded.retry_after,
                 result=excluded.result,profile=excluded.profile WHERE contacted_at IS NULL""",
                    (row["id"], int(now.timestamp()), int(now.timestamp()) + ttl, json.dumps(asdict(result)), result.profile or None))
+        for p in result.choices():
+            outreach.suggest(db, row["id"], p.profile, p.category, p.shared, int(now.timestamp()))
     return result
 
 
@@ -87,6 +97,7 @@ def research(path, message_ids, zone, *, client=None, clock=lambda: datetime.now
 def warm(path, picks, zone):
     ids = [p.job_id for p in picks if p.outreach][:3]
     with connect_db(path) as db:
+        outreach.prune(db)
         # Keep the contacted receipt for duplicate suppression, not old contact details.
         db.execute("""DELETE FROM contact_cache WHERE checked_at < unixepoch('now','-7 days') AND contacted_at IS NULL""")
         db.execute("""UPDATE contact_cache SET result='{"note":"Contact recorded."}'
@@ -99,12 +110,7 @@ def warm(path, picks, zone):
 
 
 def mark_contacted(path, message_id, profile):
-    with stage_lock(path, "contacts"), connect_db(path) as db:
-        return bool(db.execute("""
-            UPDATE contact_cache SET contacted_at=unixepoch()
-            WHERE profile=? AND contacted_at IS NULL AND job_id=(
-                SELECT job_id FROM picks WHERE discord_message_id=?)
-        """, (profile, str(message_id))).rowcount)
+    return outreach.record(path, message_id, profile, "contacted")
 
 
 def status(path):
@@ -117,5 +123,7 @@ def status(path):
             "SELECT job_id,result,contacted_at FROM contact_cache ORDER BY checked_at DESC, job_id DESC LIMIT 3"
         ):
             record = Contact(**json.loads(raw))
-            label = "contacted" if marked else record.diagnostics or record.note
+            sent = db.execute("SELECT 1 FROM contact_openings o JOIN contact_events e ON e.link=o.id "
+                              "WHERE o.job_id=? AND e.action='contacted'", (job_id,)).fetchone()
+            label = "contacted" if marked or sent else record.diagnostics or record.note
             yield f"#{job_id} · {label}" + (f" · {record.issues}" if record.issues else "")

@@ -6,14 +6,14 @@ import json
 from pathlib import Path
 import sqlite3
 
-from jobagent import applications
+from jobagent import applications, outreach
 from jobagent.pipeline.identity import posting_aliases, url_aliases
 from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -189,6 +189,11 @@ def serialized_stage(function):
     return run
 
 
+def _finish_upgrade(connection):
+    outreach.upgrade(connection)
+    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
 def initialize_db(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with connect_db(path) as connection:
@@ -244,8 +249,8 @@ def initialize_db(path: Path) -> None:
             from jobagent.pipeline.annotations import repair_checks
             repair_checks(connection, version)
             connection.execute("DROP TABLE old_review_checks")
-        if version in (19, 20, 21, 22, 23):
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        if version in (19, 20, 21, 22, 23, 24):
+            _finish_upgrade(connection)
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (
             day TEXT NOT NULL, operation TEXT NOT NULL, calls INTEGER NOT NULL CHECK (calls >= 0),
@@ -258,7 +263,7 @@ def initialize_db(path: Path) -> None:
         ) STRICT""")
         connection.execute("CREATE INDEX IF NOT EXISTS contact_profile ON contact_cache(profile)")
         if version == 18:
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            _finish_upgrade(connection)
             return
         connection.execute(_REVIEW_SCHEMA)
         if not any(r[1] == "verify_ids" for r in connection.execute("PRAGMA table_info(shortlist_reviews)")):
@@ -302,7 +307,7 @@ def initialize_db(path: Path) -> None:
         ) STRICT""")
         if 11 <= version <= 17:
             applications.upgrade(connection)
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            _finish_upgrade(connection)
             return
         if version == 0:
             for statement in _SCHEMA:
@@ -357,7 +362,7 @@ def initialize_db(path: Path) -> None:
                     EXISTS(SELECT 1 FROM picks WHERE job_id=j.id) DESC,
                     EXISTS(SELECT 1 FROM feedback WHERE job_id=j.id) DESC, j.id"""):
                 _remember_aliases(connection, job_id, url_aliases(url, company))
-        connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        _finish_upgrade(connection)
 
 
 def upgrade_db_if_needed(path: Path) -> None:
