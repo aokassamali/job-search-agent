@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Job Agent · Outreach</title>
+<link rel="stylesheet" href="/desk.css">
+<script defer src="/desk.js"></script>
+</head>
+<body>
+<header><div class="shell bar"><div class="brand"><span class="mark">↗</span> Job Agent <small id="scope">Local workspace</small></div>
+<div class="tools"><span id="time"></span><button id="refresh">Refresh</button><button class="primary" id="new">+ Log application</button></div></div></header>
+<main class="shell">
+<div class="top"><div><div class="eyebrow" id="day">Private tracker</div><h1>Applications &amp; outreach</h1></div>
+<nav aria-label="Workspace"><button class="current" id="work">Activity</button><button id="insights">Outcomes</button></nav></div>
+<p role="status" id="status">Opening your private workspace…</p>
+<section class="metrics" id="summary" aria-label="Current activity"></section>
+<section id="board">
+<div class="filter"><input id="query" type="search" placeholder="Search roles, people or companies" aria-label="Search">
+<select id="filter" aria-label="Filter jobs"></select><span id="count"></span></div>
+<div class="split"><aside id="list" aria-label="Jobs"></aside><article id="detail"></article></div>
+</section>
+<section id="report" hidden></section>
+<dialog id="entry"><h2>Log completed applications</h2><p>Paste one public job URL per line. Known links are matched locally. No rating needed.</p>
+<textarea rows="5" id="links" aria-label="Public job links" placeholder="https://example.org/jobs/123"></textarea>
+<div class="actions"><button id="cancel">Cancel</button><button class="primary" id="save">Save applications</button></div></dialog>
+<dialog id="compose"><div class="bar"><h2>Review &amp; edit</h2><button id="close">Close</button></div>
+<p id="grounding"></p><select id="medium" aria-label="Draft format"><option value="connection">Connection</option><option value="message">Direct message</option><option value="email">Email</option></select>
+<textarea rows="12" id="copy" aria-label="Draft text"></textarea><div class="bar"><span id="length"></span><button class="primary" id="clipboard">Copy text</button></div>
+<p>Edits stay in this window. Check every claim and send the message yourself.</p></dialog>
+</main>
+</body></html>

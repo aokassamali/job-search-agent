@@ -116,7 +116,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "Invalid request length."})
         try:
             request = json.loads(self.rfile.read(int(length)))
-            result = respond(self.server.db, self.server.config, request)
+            result = self.server.respond(self.server.db, self.server.config, request)
         except (json.JSONDecodeError, UnicodeError, RecursionError):
             return self._send(400, {"error": "Invalid request."})
         except ValueError as exc:
@@ -130,9 +130,13 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class DeskServer(ThreadingHTTPServer):
-    def __init__(self, db, config, grant):
+    def __init__(self, db, config, grant, *, outreach=False):
         self.db, self.config, self.token = db, config, grant.token
-        root = files("jobagent").joinpath("desk")
+        self.respond = respond
+        if outreach:
+            from jobagent.outreach_board import respond as board
+            self.respond = board
+        root = files("jobagent").joinpath("outreach_desk" if outreach else "desk")
         self.assets = {name: root.joinpath(name).read_bytes() for name, _ in _ASSETS.values()}
         super().__init__(("127.0.0.1", grant.port), _Handler)
 
@@ -165,10 +169,10 @@ def service_desk(db, config, *, once):
             thread.join()
 
 
-def foreground(db, config, port):
+def foreground(db, config, port, *, outreach=False):
     temporary = Access(_port(port if port is not None else DEFAULT_PORT), secrets.token_urlsafe(32))
-    with DeskServer(db, config, temporary) as server:
-        print("Temporary private review link. Press Ctrl+C to stop.", flush=True)
+    with DeskServer(db, config, temporary, outreach=outreach) as server:
+        print("Temporary private " + ("outreach" if outreach else "review") + " link. Press Ctrl+C to stop.", flush=True)
         print(temporary.address(), flush=True)
         try:
             server.serve_forever()

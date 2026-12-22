@@ -132,6 +132,7 @@ class Directory:
         self.notes = []
         self._batch = {}
         self.manual = False
+        self.replacement = False
 
     def _request(self, operation, path, body):
         exa = operation == "exa"
@@ -156,6 +157,8 @@ class Directory:
         return result
 
     def exa(self, company, topic):
+        if self.replacement:
+            raise Unavailable("replacement search disabled")
         if self.manual:
             raise Unavailable("manual search disabled")
         response = self._request("exa", "/search", {
@@ -225,7 +228,7 @@ class Directory:
 
     def read(self, operation, *args, **kwargs):
         name = "Exa" if operation == "exa" else "Monid"
-        if name not in configured():
+        if name not in configured() or (name == "Exa" and self.replacement):
             return []
         label = "Exa" if name == "Exa" else "Monid " + {SEARCH: "search", PROFILE: "profile", EMAIL: "email"}[operation]
         try:
@@ -240,3 +243,28 @@ class Directory:
         except (KeyError, AttributeError, ValueError, TypeError, IndexError, RecursionError):
             self.notes.append(f"{label} unsupported provider schema")
         return []
+
+def contract_report(path, *, client=None, clock=None):
+    """Optional operator check. No /run, people data, Exa requests or raw provider text."""
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+
+    yield "Exa · remaining free allowance unknown · no request made"
+    if "Monid" not in configured():
+        yield "Monid · not configured"
+        return
+    with (nullcontext(client) if client else httpx.Client(trust_env=False)) as http:
+        directory = Directory(path, http, clock or (lambda: datetime.now(UTC)))
+        for label, endpoint in (("search", SEARCH), ("profile", PROFILE), ("email", EMAIL)):
+            try:
+                _, schema = directory._contract(endpoint)
+                # Validate the input mapping without executing a tool or sending a profile.
+                _params(schema, "Example", "analytics", "" if endpoint == SEARCH else "https://example.org/person")
+                status = "zero USD confirmed · supported input"
+            except Unavailable as error:
+                status = str(error)
+            except httpx.HTTPError:
+                status = "network failure"
+            except (KeyError, AttributeError, ValueError, IndexError, TypeError, RecursionError):
+                status = "unsupported provider schema"
+            yield f"Monid {label} · {status}"

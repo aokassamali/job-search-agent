@@ -5,7 +5,7 @@ import re
 
 from jobagent import outreach
 from jobagent.db import connect_db
-from jobagent.pipeline.contact_rank import Contact
+from jobagent.pipeline.contact_rank import Contact, opening_key
 from jobagent.pipeline.professional import (BAIN, BERKELEY, clean, contains, opening, resume, text, topics)
 
 
@@ -13,7 +13,7 @@ def _fact(bullets, ctx):
     """Copy a complete supported sentence, preserving qualifiers and project context."""
     for item in bullets:
         sentence = clean(text(item, "text"), 155)
-        if not sentence or not text(item, "id") or not re.fullmatch(
+        if not sentence or not clean(text(item, "id"), 64) or not re.fullmatch(
                 r"(?:Analyzed|Built|Designed|Developed|Evaluated|Compared|Modeled|Tested|Studied|Researched) [^.]+\.?",
                 sentence):
             continue
@@ -21,15 +21,17 @@ def _fact(bullets, ctx):
                 any(contains(sentence, t) for t in ctx["technologies"] if t != "R")):
             continue
         kind = " ".join(text(item, k) for k in ("kind", "section", "provenance", "role")).lower()
-        project = any(x in kind for x in ("project", "independent", "personal"))
-        prefix = "In an independent project, I " if project else "I "
+        if "independent" in kind or "personal" in kind:
+            prefix = "In an independent project, I "
+        else:
+            prefix = "In a project, I " if "project" in kind else "I "
         return prefix + sentence[0].lower() + sentence[1:].rstrip(".") + ".", text(item, "id")
     return "", ""
 
 
 def compose(lead, row, applied, approved, bullets):
     ctx = opening(row)
-    if (not lead.category or not lead.evidence or ctx["company"] != lead.employer or not ctx["title"]
+    if (not lead.category or lead.opening_key != opening_key(row) or not lead.evidence or ctx["company"] != lead.employer or not ctx["title"]
             or not any(x["kind"] == "current role" and x["url"] == lead.profile for x in lead.evidence)
             or not any(x["kind"] == "opening" and x["url"] == row["url"] and x["excerpt"] == ctx["title"]
                        for x in lead.evidence)):
@@ -37,7 +39,7 @@ def compose(lead, row, applied, approved, bullets):
     first = lead.name.split()[0][:25]
     title, company = ctx["title"], ctx["company"]
     shared = next((s for s in lead.shared if s in approved and any(
-        x["kind"] in ("past employer", "degree") and x["excerpt"] == s for x in lead.evidence)), "")
+        x["kind"] in ("past employer", "degree") and x.get("institution") == s and x["url"] == lead.profile for x in lead.evidence)), "")
     intro = ""
     if shared:
         if shared == BERKELEY:

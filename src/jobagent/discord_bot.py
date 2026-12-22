@@ -300,6 +300,10 @@ async def deliver_daily(
             if marker in keys:
                 recent.setdefault(marker, message)
 
+    try:
+        due = bool(await asyncio.to_thread(outreach.inbox, db_path))
+    except (sqlite3.Error, OSError):
+        due = False
     sent = 0
     for marker, pick in current.items():
         linked = delivered.get(pick.job_id)
@@ -307,6 +311,8 @@ async def deliver_daily(
         embed = _pick_embed(pick, marker, stretch=marker in stretches)
         show_contact = bool(pick.outreach and marker not in stretches and contacts.configured())
         view = PickActions(db_path, settings)
+        if due:
+            view.history.style = discord.ButtonStyle.primary
         if not show_contact:
             view.remove_item(view.contact)
         if message is None:
@@ -352,12 +358,15 @@ async def deliver_daily(
         title=f"Daily shortlist · {selection.date}",
         description=summary_text,
     ).set_footer(text=summary_key)
+    tracker = TrackerActions(db_path, settings)
+    if due:
+        tracker.history.style = discord.ButtonStyle.primary
     previous_summary = recent.get(summary_key)
     if previous_summary is not None:
         if previous_summary.embeds[0].description != summary.description or _needs_tracker(previous_summary):
-            await previous_summary.edit(embed=summary, view=TrackerActions(db_path, settings), allowed_mentions=_NO_MENTIONS)
+            await previous_summary.edit(embed=summary, view=tracker, allowed_mentions=_NO_MENTIONS)
     elif not count:
-        await channel.send(embed=summary, view=TrackerActions(db_path, settings),
+        await channel.send(embed=summary, view=tracker,
                            nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
     return sent
 
@@ -520,6 +529,39 @@ class ApplicationHistory(discord.ui.View):
         await interaction.response.edit_message(content=self.page(), view=self)
 
 
+class FollowUps(discord.ui.View):
+    def __init__(self, path, settings, due):
+        super().__init__(timeout=600)
+        self.path, self.settings, self.due = path, settings, due
+        select = discord.ui.Select(placeholder="Update the first follow-up",
+            options=[discord.SelectOption(label=name.capitalize(), value=name) for name in
+                     ("snooze", "follow-up sent", "replied", "positive reply", "dismiss reminder", "closed")])
+        select.callback = self.handle
+        self.menu = select
+        self.add_item(select)
+
+    async def interaction_check(self, interaction):
+        return await _owner_only(interaction, self.settings)
+
+    def content(self):
+        item = self.due[0]
+        return (f"**Follow-ups due · {len(self.due)}**\n"
+                f"{_display(item['company'], 80)} · {_display(item['title'], 100)}\n"
+                f"<{item['profile']}>\nYou decide whether to send a follow-up.")
+
+    async def handle(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        item = self.due[0]
+        try:
+            saved = await asyncio.to_thread(outreach.update, self.path, item["id"], item["version"],
+                                            self.menu.values[0], str(interaction.id), zone=self.settings.zone,
+                                            reminder=True)
+            note = "Updated. No message was sent." if saved else "Already changed. Reopen History."
+        except (OSError, ValueError, sqlite3.Error):
+            note = "Could not update the reminder. Reopen History."
+        await interaction.edit_original_response(content=note, allowed_mentions=_NO_MENTIONS)
+
+
 class TrackerActions(discord.ui.View):
     def __init__(self, db_path: Path, settings: DiscordSettings) -> None:
         super().__init__(timeout=None)
@@ -545,6 +587,22 @@ class TrackerActions(discord.ui.View):
             entries = await asyncio.to_thread(applications.history, self.db_path)
         except sqlite3.Error:
             await interaction.edit_original_response(content="Could not load your application history.")
+            return
+        try:
+            due = await asyncio.to_thread(outreach.inbox, self.db_path)
+        except (sqlite3.Error, OSError):
+            due = []
+        if due:
+            reminders = FollowUps(self.db_path, self.settings, due)
+            if entries:
+                history = ApplicationHistory(self.settings, entries)
+                await interaction.edit_original_response(content=history.page(), view=history if len(entries) > 5 else None,
+                                                         allowed_mentions=_NO_MENTIONS)
+                await interaction.followup.send(reminders.content(), ephemeral=True, view=reminders,
+                                                allowed_mentions=_NO_MENTIONS)
+            else:
+                await interaction.edit_original_response(content=reminders.content(), view=reminders,
+                                                         allowed_mentions=_NO_MENTIONS)
             return
         if not entries:
             await interaction.edit_original_response(content="No applications yet. Use Applied or Log links after applying.")

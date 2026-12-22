@@ -1,5 +1,6 @@
 """Person-level validation takes precedence over the configurable ordering heuristic."""
 from dataclasses import asdict, dataclass, field, replace
+from hashlib import sha256
 import os
 import re
 
@@ -30,13 +31,23 @@ class Contact:
     evidence: list = field(default_factory=list)
     breakdown: dict = field(default_factory=dict)
     alternatives: list = field(default_factory=list)
+    opening_key: str = ""
 
     def choices(self):
         return [replace(self, alternatives=[]), *(Contact(**x) for x in self.alternatives)] if self.profile else []
 
 
+def opening_key(row):
+    data = dict(row)
+    return sha256("\0".join(str(data.get(key) or "") for key in
+                             ("url", "company", "title", "raw_text", "posted_at")).encode()).hexdigest()
+
+
 def work_email(output, url, employer):
-    for item in rows(output):
+    records = rows(output)
+    for item in records:
+        if len(records) > 1 and profile(item) != url:
+            continue
         if any(k in item for k in ("url", "linkedin", "linkedinUrl", "linkedin_url", "profileUrl",
                                     "profile_url", "linkedinProfileUrl")) and profile(item) != url:
             continue
@@ -48,6 +59,8 @@ def work_email(output, url, employer):
         if any(x is not True for x in flags) or status not in ("", "verified") or not (flags or status):
             continue
         org = text(item, "company", "companyName", "currentCompany")
+        if text(item, "emailType", "email_type").lower() in ("personal", "private"):
+            continue
         match = re.fullmatch(r"[a-z0-9][a-z0-9.+_-]{0,63}@([a-z0-9-]+)\.[a-z]{2,12}", addr.lower())
         if (match and (not org or company(org) == company(employer))
                 and company(match[1]) == company(employer)
@@ -97,7 +110,8 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     if any(areas(p.role) and family not in areas(p.role) and not contains(p.team, family)
            and not (recruiter and precise) for p in complete):
         return None, "irrelevant function"
-    if specified and not precise and any(p.team or topics(p.role) for p in complete):
+    if specified and any((p.team or topics(p.role)) and not contains(p.role+" "+p.team, focus)
+                         and focus not in topics(p.role+" "+p.team) for p in complete):
         return None, "different team"
     if manager:
         category, hiring = "confirmed hiring manager", 1
@@ -108,7 +122,7 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     elif not relevant:
         return None, "irrelevant function"
     elif leader:
-        if specified and not precise or re.search(r"\b(VP|chief)\b", role, re.I) and not precise:
+        if not precise and (specified or re.search(r"\b(VP|chief)\b", role, re.I)):
             return None, "insufficient team evidence"
         category, hiring = "likely direct manager", .8
     elif precise:
@@ -132,7 +146,9 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     shared = [x for x in affiliations if x in {v for p in complete for v in p.affiliations}]
     shared.sort(key=lambda s: (s not in (BERKELEY, BAIN), s))
     for x in shared:
-        evidence_rows.append(evidence("degree" if x == BERKELEY else "past employer", url, x))
+        excerpt = next(quote for p in complete for key, quote in p.excerpts if key == x)
+        evidence_rows.append(dict(evidence("degree" if x == BERKELEY else "past employer", url, excerpt),
+                                  institution=x))
     score = points(team=1 if precise or manager else .4 if relevant else 0,
                    function=1 if relevant else .45 if precise else 0,
                    hiring=hiring, shared=1 if {BERKELEY, BAIN}.intersection(shared) else .7 if shared else 0,
@@ -156,7 +172,8 @@ def research(directory, row, blocked):
     if not family:
         return Contact("Could not establish the discipline.")
     # Avoid sending posting prose or owner details. Keep the SFT title filter broad.
-    extras = [t for t in ctx["topics"] if t != family]
+    extras = [t for t in ctx["topics"] if t != family and not any(
+        t != other and contains(other, t) for other in ctx["topics"])]
     query = " ".join([family, *extras[:2]])
     reasons, candidates = set(), {}
     stamp = directory.clock().isoformat()
@@ -206,7 +223,7 @@ def research(directory, row, blocked):
     for url in candidates:
         choice, reason = assess(url)
         if choice:
-            ranked.append(choice)
+            ranked.append(replace(choice, opening_key=opening_key(row)))
         else:
             reasons.add(reason)
     ranked.sort(key=lambda c: (c.category == "general recruiter", -sum(c.breakdown.values()), c.profile))

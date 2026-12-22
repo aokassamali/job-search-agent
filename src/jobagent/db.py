@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -249,7 +249,7 @@ def initialize_db(path: Path) -> None:
             from jobagent.pipeline.annotations import repair_checks
             repair_checks(connection, version)
             connection.execute("DROP TABLE old_review_checks")
-        if version in (19, 20, 21, 22, 23, 24):
+        if version in (19, 20, 21, 22, 23, 24, 25):
             _finish_upgrade(connection)
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (

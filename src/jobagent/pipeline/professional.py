@@ -154,11 +154,15 @@ def profile(row):
 
 
 def school(item):
+    if item.get("completed") is False or item.get("isCurrent") is True or re.search(
+            "extension|certificate|course|in progress|expected|visiting|incomplete",
+            text(item, "program", "status", "type"), re.I):
+        return ""
     institution = text(item, "school", "institution", "university", "schoolName", "organization")
     degree = text(item, "degree", "degreeName", "qualification")
-    if (re.fullmatch(r"(?:university of california,? |u\.?c\.? |uc[- ])berkeley|ucb \(berkeley\)",
+    if (re.fullmatch(r"(?:university of california,? |u\.?c\.? |uc[- ])berkeley(?: \(uc berkeley\))?|ucb \(berkeley\)",
                      institution, re.I)
-            and re.search(r"\b(?:ba|bs|ma|ms|mba|phd|bachelor\w*|master\w*|doctor\w*|bsc|msc)\b",
+            and re.search(r"\b(?:ba|bs|ma|ms|mba|phd|bachelor(?:s)?|master(?:s)?|doctor(?:ate)?|bsc|msc)\b",
                           degree.replace(".", ""), re.I)
             and not re.search("extension|course|certificate|candidate|expected|visiting|incomplete", degree, re.I)):
         return BERKELEY
@@ -166,7 +170,10 @@ def school(item):
 
 
 def workplace(org):
-    if re.fullmatch(r"bain (?:&|and) (?:company|co\.?)", org, re.I):
+    # A campus job is not proof of a degree, even with the very same label.
+    if re.search("berkeley", org, re.I):
+        return ""
+    if re.fullmatch(r"bain (?:&|and) (?:company|co\.?)(?:,? inc\.?)?", org, re.I):
         return BAIN
     return {"falconx": "FalconX", "key.ai": "Key.ai"}.get(org.casefold(), clean(org, 60))
 
@@ -207,6 +214,7 @@ class Position:
     reason: str
     explicit: bool
     publication: tuple | None = None
+    excerpts: tuple = ()
 
 
 def position(row, source):
@@ -221,8 +229,9 @@ def position(row, source):
     history = next((person[k] for k in ("workHistory", "work_history", "experience", "experiences", "positions")
                     if person.get(k)), [])
     schools = items(person.get("education") or person.get("educationHistory") or person.get("schools"))
-    affiliations = {school(x) for x in schools}
-    active, ended = [], set()
+    excerpts = {school(x): clean(text(x, "school", "institution", "university", "schoolName", "organization")
+                   + " · " + text(x, "degree", "degreeName", "qualification"), 150) for x in schools if school(x)}
+    active = []
     reason = ""
     for entry in items(history):
         for post in items(entry.get("positions")) or [entry]:
@@ -235,8 +244,10 @@ def position(row, source):
             title = text(job, "title", "position", "jobTitle", "role")
             present = str(end).lower() in ("present", "current", "now")
             if flag is False or (end is not None and not present):
-                if title and employer and flag is not True:
-                    ended.add(workplace(employer))
+                if (title and employer and flag is not True and not present
+                        and not re.search("advisory|advisor|volunteer|client|student", title, re.I)
+                        and (flag is False or re.match(r"^(?:19|20)\d\d(?:[-/]|$)", str(end)))):
+                    excerpts[workplace(employer)] = clean(title + " · " + employer, 150)
                 continue
             # A start alone is not evidence of current employment.
             open_range = ("end" in dates or "end_date" in job or "endDate" in job) and (
@@ -265,5 +276,6 @@ def position(row, source):
         reason = "unsupported provider schema"
     if name and (not re.fullmatch(r"[\w.'’ -]{2,85}", name) or not clean(name)):
         reason = "unsupported provider schema"
-    return Position(source, name, clean(org), clean(role, 150), clean(team), tuple(sorted((affiliations | ended) - {""})),
-                    reason, bool(active), publication(person, name))
+    facts = tuple((key, excerpt) for key, excerpt in excerpts.items() if key and excerpt)
+    return Position(source, name, clean(org), clean(role, 150), clean(team), tuple(key for key, _ in facts),
+                    reason, bool(active), publication(person, name), facts)

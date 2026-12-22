@@ -46,7 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
     commands.add_parser("status", help="Show the local database and its row counts")
-    commands.add_parser("contacts", help="Show contact lookup configuration, usage and outcomes without personal details")
+    contacts = commands.add_parser("contacts", help="Show contact configuration and non-personal outcome codes")
+    contacts.add_argument("--contracts", action="store_true", help="Check Monid metadata only within existing caps")
+    board = commands.add_parser("outreach", help="Open the private loopback application and outreach dashboard")
+    board.add_argument("--port", type=int, default=8792)
+    board.add_argument("--config", type=Path, default=Path("config.yaml"))
     applied = commands.add_parser("applied", help="Log completed applications by public posting URL or paste one per line")
     applied.add_argument("urls", nargs="*", metavar="URL")
     history = commands.add_parser("applications", help="List application history from pasted links and Discord")
@@ -240,6 +244,11 @@ def main(argv: list[str] | None = None) -> int:
             initialize_db(db_path)
             print(f"Database schema v{SCHEMA_VERSION} ready at {db_path}")
             return 0
+        if args.command == "outreach":
+            from jobagent import review_web
+            initialize_db(db_path)
+            review_web.foreground(db_path, load_filter_policy(args.config).timezone, args.port, outreach=True)
+            return 0
         if args.command == "applied":
             raw = "\n".join(args.urls)
             if not args.urls:
@@ -296,6 +305,11 @@ def main(argv: list[str] | None = None) -> int:
         upgrade_db_if_needed(db_path)
         if args.command == "contacts":
             from jobagent.pipeline.contacts import status
+            if args.contracts:
+                from jobagent.providers.contacts import contract_report
+                for line in contract_report(db_path):
+                    print(line)
+                return 0
             for line in status(db_path):
                 print(line)
             return 0

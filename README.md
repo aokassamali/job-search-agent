@@ -52,6 +52,18 @@ After you submit an application, click **Applied** on its Discord card. For jobs
 
 **Rate** is optional. Give separate scores for how much you want the work and how well your résumé supports the requirements. Applying or skipping never fills in these scores. See [application history and ratings](docs/discord.md#application-history-and-ratings) for the WSL alternative, local exports and privacy details.
 
+### Private application and outreach dashboard
+
+Version 0.0.44 upgrades the local database to schema 26. Follow the [backup and deployment steps](docs/outreach.md#deployment-and-recovery) before opening an existing database. Once deployed, run the following in WSL.
+
+```sh
+uv run --offline --no-sync --env-file .env jobagent outreach
+```
+
+Open the private 127.0.0.1 link it prints. **Log application** accepts public links. Search by company, role or person. Open **Check contacts** on a recent main pick or **Check & research** on an eligible linked application. Check the evidence, edit a draft and send it yourself. Record the channel and later outcomes separately. **Follow-ups due** shows the private reminder queue. **Outcomes** includes counts, rates and sample sizes. No application or message is sent from this dashboard. Press Ctrl+C in WSL to close it.
+
+See the [fictional dashboard](docs/outreach-preview.png), [outreach guide and evaluation](docs/outreach.md) and [private Discord workflow](docs/discord.md#private-contact-research). The browser review desk and outreach dashboard have separate links and ports.
+
 ## Collect blind ratings
 
 Use the [local review desk](docs/reviews.md#local-review-desk) to label one job at a time. In your updated WSL checkout, switch practice to the browser and keep the daily shortlist, application tracker and contact tools in Discord.

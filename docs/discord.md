@@ -124,21 +124,23 @@ MONID_API_KEY=
 EXA_API_KEY=
 ~~~
 
-After updating the clone, restart the service and check local settings.
+Follow the [backup and deployment guide](outreach.md#deployment-and-recovery) before the first restart. After deployment, check local settings.
 
 ~~~sh
-systemctl --user restart jobagent.service
 uv run --offline --no-sync --env-file .env jobagent contacts
+uv run --offline --no-sync --env-file .env jobagent contacts --contracts
 ~~~
 
-The check shows which keys are present in that process, UTC counts and up to three recent lookup outcomes. It makes no provider calls and prints no names, addresses or keys. The service uses the same environment file. To refresh today's eligible cards immediately, use the existing one-time post command. It can also deliver previously unsent picks.
+The first command shows configured providers, UTC counts and up to three recent outcomes without provider calls or personal details. The optional second command spends only capped Monid discovery and inspection requests. It validates the current free price and input shape without running a search, looking up a person or calling Exa. The service uses the same environment file. To refresh today's eligible cards immediately, use the existing one-time post command. It can also deliver previously unsent picks.
 
-- The bot saves the cards first and then looks for one potential team lead or specialist recruiter per qualifying main pick. It skips stretches, undated jobs and jobs older than seven days. A failed lookup leaves the job in place.
+- The bot saves the cards first and then looks for a primary contact and, when justified, one alternative with a different reason. It skips stretches, undated jobs and jobs older than seven days. A failed lookup leaves the job in place.
 - Click **Contact** for a private Discord reply. Verify the current employer and function on the linked profile. A title match alone cannot establish who owns the opening. The suggested question draws on posting topics. Send your own outreach separately.
+- Use **Alternative**, **Connection**, **LinkedIn DM** or **Email draft**. Check the claims and edit the copy in your own composer. A private reply can include one approved résumé sentence. Use the dashboard for locally editable drafts. The correction menu records person, department, employer, alumni and draft feedback separately. Reopen **Contact** after a correction or private-panel expiry.
 - After reaching out, click **Mark contacted** in the private reply. That profile will be suppressed across jobs. This records a receipt locally and does not mark an application, score the job or send a message.
+- **History** also opens the private follow-up queue. A highlighted History button on a newly delivered card indicates a pending reminder at delivery. The list refreshes when opened. Snooze, dismiss, close or record a reply or a manual follow-up. Nothing goes to a contact. The [local board](outreach.md#daily-use) offers more outcomes and lets you record an outreach channel.
 - Contact eligibility is checked again on click. Closed, unverified and skipped jobs are ineligible. An expired availability check triggers a fresh link check. A lookup can return no supported match.
 
-Search requests contain a public employer name and locally selected role topics. Profile and email checks can send a public profile URL to Monid. The résumé, application history, job description and credentials for other services stay out of these requests. The owner sees profile information through Discord. SQLite caches a suggested person for 24 hours, a miss for six hours and a provider failure for one hour. The next delivery after seven days clears old contact details, keeping the marked profile URL and timestamp to prevent repeats.
+Search requests contain a public employer name and locally selected role topics. Profile and email checks can send a public profile URL to Monid. The résumé, application history, job description and credentials for other services stay out of these requests. The owner sees profile information through Discord. SQLite caches suggestions for 24 hours, a miss for six hours and a provider failure for one hour. The next delivery after seven days clears old contact details, keeping the marked profile URL and timestamp to prevent repeats.
 
 The agent reserves calls in SQLite before each request, including failed requests. Limits per UTC day in one database are three [Exa Lite people searches](https://exa.ai/docs/pricing), three Monid searches, six profile reads and three optional email checks. Metadata requests and asynchronous status checks have separate caps. Exa usage draws on the account's credits. Use a free Starter account if you want to avoid paid credit usage. The agent cannot see usage by your other applications.
 

@@ -2,6 +2,7 @@
 from datetime import UTC, datetime, timedelta
 import json
 import os
+import sqlite3
 from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("America/Los_Angeles")
@@ -18,6 +19,9 @@ CHANNELS = ("unspecified", "LinkedIn", "email", "other")
 
 def upgrade(db):
     # Called inside initialize_db's single transaction. No executescript implicit commit.
+    db.execute("""CREATE TABLE IF NOT EXISTS contact_coverage (
+        job_id INTEGER PRIMARY KEY REFERENCES jobs(id), first_suggested INTEGER NOT NULL
+    ) STRICT""")
     db.execute("""CREATE TABLE IF NOT EXISTS contact_people (
         id INTEGER PRIMARY KEY, profile TEXT NOT NULL UNIQUE
     ) STRICT""")
@@ -43,9 +47,11 @@ def upgrade(db):
         receipt TEXT UNIQUE
     ) STRICT""")
     db.execute("CREATE INDEX IF NOT EXISTS application_history ON application_events(ref,id)")
+    db.execute("""INSERT OR IGNORE INTO contact_coverage
+                SELECT job_id,min(suggested) FROM contact_openings GROUP BY job_id""")
     for job, profile, stamp, contacted in db.execute(
             "SELECT job_id,profile,checked_at,contacted_at FROM contact_cache WHERE profile IS NOT NULL"):
-        link = suggest(db, job, profile, "legacy", [], stamp)
+        link = link_for(db, job, profile) or suggest(db, job, profile, "legacy", [], stamp)
         if contacted is not None and link["state"] == "suggested":
             # No retroactive reminders for older actions.
             db.execute("UPDATE contact_openings SET state='contacted',version=1 WHERE id=?", (link["id"],))
@@ -61,6 +67,7 @@ def link_for(db, job, profile):
 
 
 def suggest(db, job, profile, category, shared, stamp):
+    db.execute("INSERT OR IGNORE INTO contact_coverage VALUES (?,?)", (job, stamp))
     db.execute("INSERT OR IGNORE INTO contact_people(profile) VALUES (?)", (profile,))
     buckets = sorted({s if s in ("Bain & Company", "UC Berkeley") else "other employer" for s in shared})
     db.execute("""INSERT INTO contact_openings(person,job_id,category,shared,suggested)
@@ -106,6 +113,8 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
         return False
     state, due = link["state"], link["due"]
     if action in FEEDBACK:
+        if state == "dismissed":
+            return False
         if action in REMOVE and state in ("suggested", "reviewed"):
             state, due = "dismissed", None
         elif action in REMOVE:
@@ -119,11 +128,13 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
     elif action in ("snooze", "dismiss reminder", "follow-up sent"):
         if state != "contacted" or (not due and action != "follow-up sent"):
             return False
+        if action == "snooze" and stamp < due:
+            return False
         due = after_business_days(now, 2, zone) if action == "snooze" else None
         if action == "follow-up sent":
             state = action
     else:
-        if state in ("closed", "dismissed", "suggested", "reviewed") or action == state:
+        if state in ("closed", "dismissed", "suggested", "reviewed", "declined") or action == state:
             return False
         state, due = action, None
     changed = db.execute("""UPDATE contact_openings SET state=?, due=?, version=version+1,
@@ -138,8 +149,19 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
         db.execute("INSERT INTO contact_events(link,action,stamp,receipt) VALUES(?,?,?,?)",
                    (ident, action, stamp, receipt))
     if action in REMOVE:
-        # A correction invalidates this proposal, allowing another bounded lookup.
-        db.execute("UPDATE contact_cache SET retry_after=0 WHERE job_id=?", (link["job_id"],))
+        # Promote another already verified option without another paid-risk search.
+        saved = db.execute("SELECT result FROM contact_cache WHERE job_id=?", (link["job_id"],)).fetchone()
+        if saved:
+            data = json.loads(saved[0])
+            blocked = excluded(db, link["job_id"])
+            remaining = [p for p in [data, *data.get("alternatives", [])]
+                         if p.get("profile") and p["profile"] not in blocked]
+            if remaining:
+                kept = dict(remaining[0], alternatives=remaining[1:])
+                db.execute("UPDATE contact_cache SET profile=?,result=? WHERE job_id=?",
+                           (kept["profile"], json.dumps(kept), link["job_id"]))
+            else:
+                db.execute("UPDATE contact_cache SET retry_after=0 WHERE job_id=?", (link["job_id"],))
     return True
 
 
@@ -163,6 +185,102 @@ def record(path, message, profile, action, receipt=None, channel="unspecified", 
 
 def prune(db):
     # Do not retain profile links indefinitely for untouched suggestions.
-    db.execute("""DELETE FROM contact_openings WHERE state='suggested' AND suggested<unixepoch('now','-7 days')
+    db.execute("""DELETE FROM contact_openings WHERE state IN ('suggested','reviewed') AND suggested<unixepoch('now','-7 days')
                 AND NOT EXISTS(SELECT 1 FROM contact_feedback WHERE link=contact_openings.id)""")
     db.execute("DELETE FROM contact_people WHERE NOT EXISTS(SELECT 1 FROM contact_openings WHERE person=contact_people.id)")
+
+STAGES = ("interested", "applied", "recruiter screen", "interview", "rejected", "withdrawn", "offer", "accepted")
+TERMINAL = {"rejected", "withdrawn", "accepted"}
+
+
+def terminal(db, job):
+    row = db.execute("SELECT state FROM application_events WHERE ref=? ORDER BY id DESC LIMIT 1",
+                     (str(job),)).fetchone()
+    return bool(row and row[0] in TERMINAL)
+
+
+def reminders(db, now, *, include_future=False):
+    """A durable inbox item, not a send attempt. Refreshes cannot append duplicate notices."""
+    until = 2**62 if include_future else int(now.timestamp())
+    result, shown = [], set()
+    for row in db.execute("""SELECT o.id,o.job_id,o.person,o.version,o.due,j.company,j.title,p.profile
+        FROM contact_openings o JOIN jobs j ON j.id=o.job_id JOIN contact_people p ON p.id=o.person
+        LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
+        WHERE o.state='contacted' AND o.due<=? AND coalesce(a.status,'')!='closed'
+        AND (j.expires_at IS NULL OR j.expires_at>?)
+        AND NOT EXISTS(SELECT 1 FROM contact_feedback f WHERE f.link=o.id AND f.value='dismiss')
+        AND NOT EXISTS(SELECT 1 FROM contact_openings other WHERE other.person=o.person
+                       AND other.state IN ('replied','positive reply','conversation scheduled','referred','declined','closed'))
+        ORDER BY o.due,o.id""", (until, int(now.timestamp()))):
+        ident, job, person, version, due, company, title, profile = row
+        if person in shown or terminal(db, job):
+            continue
+        shown.add(person)
+        result.append(dict(id=ident, job=job, version=version, due=due, company=company, title=title, profile=profile))
+    return result
+
+
+def inbox(path, now=None):
+    from jobagent.db import connect_db
+
+    with connect_db(path, read_only=True) as db:
+        return reminders(db, now or datetime.now(UTC))
+
+
+def update(path, ident, version, action, receipt, *, now=None, channel="unspecified", zone=ZONE, reminder=False):
+    from jobagent.db import connect_db, stage_lock
+
+    now = now or datetime.now(UTC)
+    with stage_lock(path, "contacts"), connect_db(path) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT o.*,p.profile FROM contact_openings o
+                          JOIN contact_people p ON p.id=o.person WHERE o.id=?""", (ident,)).fetchone()
+        if not row or row["version"] != version:
+            return False
+        if reminder and ident not in {r["id"] for r in reminders(db, now)}:
+            return False
+        if action == "contacted" and row["profile"] in excluded(db, row["job_id"]):
+            return False
+        return transition(db, row, action, now, channel=channel, receipt=receipt, zone=zone)
+
+
+def application(path, ref, version, state, receipt, now):
+    """Use existing applied facts. Additional outcomes never label job suitability."""
+    from jobagent import applications
+    from jobagent.db import connect_db
+
+    if state not in STAGES or not isinstance(ref, str):
+        raise ValueError("Unknown application action.")
+    with connect_db(path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM application_events WHERE receipt=?", (receipt,)).fetchone():
+            return False
+        current = db.execute("SELECT id,state FROM application_events WHERE ref=? ORDER BY id DESC LIMIT 1",
+                             (ref,)).fetchone()
+        if (current[0] if current else 0) != version or current and current[1] == state:
+            return False
+        if ref.isdecimal() and len(ref) < 19:
+            known = db.execute("""SELECT 1 FROM picks WHERE job_id=? AND discord_message_id IS NOT NULL
+                UNION SELECT 1 FROM stretch_picks WHERE job_id=?
+                UNION SELECT 1 FROM feedback WHERE job_id=? AND action='applied'""", (ref, ref, ref)).fetchone()
+            applied = db.execute("SELECT 1 FROM feedback WHERE job_id=? AND action='applied'", (ref,)).fetchone()
+            if not known:
+                raise ValueError("Choose an existing recommendation or application.")
+            if state == "applied" and not applied:
+                applications._apply(db, int(ref), now.astimezone(UTC).isoformat())
+        else:
+            applied = db.execute("SELECT 1 FROM application_links WHERE link_key=? AND job_id IS NULL",
+                                 (ref,)).fetchone()
+            if not applied:
+                raise ValueError("Refresh the application list.")
+        if applied and state in ("interested", "applied"):
+            return False
+        if not applied and state not in ("interested", "applied"):
+            raise ValueError("Record your application first.")
+        db.execute("INSERT INTO application_events(ref,state,stamp,receipt) VALUES(?,?,?,?)",
+                   (ref, state, int(now.timestamp()), receipt))
+        if state in TERMINAL:
+            db.execute("UPDATE contact_openings SET due=NULL,version=version+1 WHERE job_id=? AND due IS NOT NULL",
+                       (ref,))
+        return True

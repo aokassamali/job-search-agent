@@ -95,6 +95,9 @@ def index_link(db, job_id, value):
     if not row:
         return False
     _apply(db, job_id, row[0])
+    # An outcome entered while the URL was unresolved follows the existing application.
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='application_events'").fetchone():
+        db.execute("UPDATE application_events SET ref=? WHERE ref=?", (str(job_id), key))
     db.execute("UPDATE application_links SET job_id=? WHERE link_key=?", (job_id, key))
     return True
 

@@ -71,3 +71,22 @@ def test_nested_roles_same_employer_and_professional_site():
     lead = research(Replay([], [row]), case("nested", [])[1], set())
     assert lead.role == LEAD and lead.profile == row["url"] and not lead.email
     assert lead.sources == "Exa" and "verified contact found" in lead.diagnostics
+
+@pytest.mark.parametrize("other", [
+    {"education": [{"school": BERKELEY, "degree": "BA", "completed": False}]},
+    {"education": [{"school": BERKELEY, "degree": "PhD", "program": "Extension"}]},
+    {"positions": [ACTIVE, {"company": BERKELEY, "endDate": "2020", "title": "Researcher"}]},
+    {"positions": [ACTIVE, {"company": BAIN, "endDate": "unknown", "title": "Advisor"}]},
+])
+def test_campus_job_and_incomplete_programs_are_not_degrees(other):
+    proposal = research(Replay([person(**other)], []), case("campus", [])[1], set())
+    assert proposal.profile and not proposal.shared
+
+
+def test_ambiguous_email_and_publication_context():
+    address = {"verified": True, "workEmail": "fixture@juniperkite.example"}
+    assert not work_email([address,address], person()["url"], EMPLOYER)
+    assert not work_email(dict(address, emailType="personal"), person()["url"], EMPLOYER)
+    result = research(Replay([person(education=SCHOOL)], []), case("degree", [])[1], set())
+    university, = [x for x in result.evidence if x["kind"] == "degree"]
+    assert university["institution"] == BERKELEY and university["excerpt"].endswith(" · BA")

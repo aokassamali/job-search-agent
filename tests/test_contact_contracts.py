@@ -67,3 +67,21 @@ def test_private_diagnostics(database, monkeypatch, code, reason):
         reader = Directory(database, client, lambda: datetime.now(UTC))
         assert not reader.read("exa", "Example", "analytics")
         assert reason in reader.notes[-1] and "private" not in reader.notes[-1]
+
+def test_operator_check_is_metadata_only(database, monkeypatch):
+    from jobagent.providers.contacts import contract_report
+    monkeypatch.setenv("MONID_API_KEY","example")
+    monkeypatch.setenv("EXA_API_KEY","example")
+    calls = []
+
+    def answer(request):
+        calls.append(request.url.path)
+        assert request.url.host == "api.monid.ai" and calls[-1] in ("/v1/discover", "/v1/inspect")
+        if len(calls) == 1:
+            return httpx.Response(200, json={"results":[TOOL]})
+        return httpx.Response(200, json={**TOOL, "inputSchema":{"properties":{"keywords":{"type":"string"}}}})
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        output = " ".join(contract_report(database, client=client))
+        assert "zero USD confirmed" in output and "example" not in output
+        assert len(calls) == 2 and "email · free endpoint unavailable" in output

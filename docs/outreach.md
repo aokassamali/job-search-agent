@@ -46,3 +46,121 @@ The persistent owner-and-channel-checked Contact entry point reloads current evi
 A deterministic composer was chosen for auditability and availability during local model outages. It limits connection requests to 190 characters as a design target. Check the platform's current composer limit before sending. The direct message and email distinguish manager, peer and recruiter, with a separate subject, one optional supported résumé sentence and a low-friction question. Applied wording requires the existing tracker. Drafts recheck job, profile and posting evidence against current stored data. Shared claims require the owner's approved structured evidence again. No generative continuation or learned convention is applied. Edit before sending and sign email personally. Unavailable or uncertain facts are omitted. No automated message channel is present.
 
 Schema 25 adds job/person relationships, versioned receipts, action history and separate contact corrections under the existing transaction. Existing contacted profiles are imported without creating overdue reminders. The tracker keeps the URL as a deduplication key. The seven-day cleanup removes expired evidence and unused suggestions. Explicit receipts retain minimal identifiers, category and affiliation buckets. Private flows, alternatives, history and handoff to application tracking passed 86 targeted tests. A separate storage and review subset passed 104 tests. These sets overlap. No live Discord messages were sent.
+
+## 10D · Applications, follow-ups and outcomes
+
+Version 0.0.44 finishes at schema 26. The second additive upgrade retains the first suggestion timestamp per job so coverage survives evidence expiry. It also accepts an intermediate schema 25 database. It does not move a single work rating, qualification label or blind example. The production scoring revision and selection rules are unchanged. Screening, interviewing, an offer and acceptance are explicit outcomes. Neither an application nor rejection supplies a new job rating. Contact corrections and outreach events have their own tables. No outcome is fed into a model.
+
+### Daily use
+
+1. After [deployment](#deployment-and-recovery), use the existing Discord job cards. Open **Contact** privately or start the board in WSL. Keep its private link out of messages and screenshots.
+2. Launch the board with `uv run --offline --no-sync --env-file .env jobagent outreach`. Use the complete URL printed in the terminal. The default is loopback port 8792. Use `--port 8793` for a conflict. Each start generates a fresh token. The page removes it from the address bar. Use the in-page Refresh button or open the original terminal link again. Ctrl+C stops the server. No public endpoint or permanent server is added.
+3. Choose a role and use **Check contacts**. Check the named employer, role, team and dates under **Evidence & history**. A score orders leads, it cannot verify a relationship. An incorrect suggestion can be dismissed, corrected or replaced. Removing a lead promotes a cached alternative when possible. A new correction lookup cannot consume another Exa search. Changing the employer, title, URL, description or publication date invalidates previous evidence.
+4. **Draft** offers a connection note, direct message or email. Edit the text in the dialog, copy, add your signature and send it personally. Close the dialog to discard edits. **Mark contacted via…** records a channel. Discord's one-click receipt uses the unspecified channel. **Give feedback** records relevance, wrong person, department, seniority, employer, alumni or profile corrections and draft quality. This feedback cannot change work or fit ratings.
+5. Record **Applied** from the daily card, select an application status on the board or paste completed applications with **Log application**. The same URL deduplication, application links, original timestamps and Applied feedback power all three views. Matching uses stored public links, board aliases and verified destinations. Posting text, title and employer come from saved inventory. A link outside that inventory remains trackable by URL and can acquire outcomes before a later feed links it. No arbitrary pasted page is fetched. Once linked, use **Check & research** on an eligible external application. It shares the original Monid caps and skips Exa. A recommended job keeps its normal checks.
+6. **Follow-ups due** prioritizes pending conversations. A private History reply in Discord can also show the oldest reminder. New cards can highlight History when one is due. The same item stays in the inbox until acted on. No automatic direct message, repeated alert or employer communication is scheduled. The default due time is 09:00 on the fifth weekday after contact, in the configured Pacific zone. Holidays are not excluded. Set `JOBAGENT_FOLLOWUP_DAYS` to 0 to disable new reminders or an integer from 1 to 60. Snooze moves the same item two business days. Follow-up sent, reply, decline, referral, closure, rejection, withdrawal, acceptance and dismissal suppress further reminders. A closed posting suppresses a new reminder without erasing a conversation. An unrecorded real-world closure or reply is unknown to the agent.
+7. Use **Update conversation** and **Application status** independently. Use **Outcomes** to review conversion, cohorts and sample sizes. A person can be linked to multiple jobs. An opening can have multiple people. Counts deduplicate people by canonical professional profile and applications by saved job or still-unmatched canonical link. No fuzzy merging of identities. A different profile site can still represent the same person. Mark corrections when needed.
+
+![Fictional application and outreach dashboard](outreach-preview.png)
+
+### Fictional Discord interaction
+
+The ordinary job card remains a delivery and feedback surface. The private Contact reply might read as follows.
+
+> **Primary · Emery Example**<br>
+> Data Scientist, Experimentation · Ribbon Works<br>
+> Relevant team member · Profile overlaps experimentation · hiring responsibility unconfirmed<br>
+> Profile (Monid) · https://people.example.org/team/fixture-1<br>
+> No verified work email.<br>
+> Shared background · UC Berkeley<br>
+> Ask which experimentation problem the new hire would tackle first.<br>
+> Awaiting outreach · check the profile and send any message yourself.
+
+The owner selects Connection, LinkedIn DM or Email draft. A possible pre-application connection note follows.
+
+> Hi Emery, I noticed we both studied at UC Berkeley. I'm considering the Product Data Scientist role at Ribbon Works. Would you be open to connecting?
+
+The owner separately records contact after sending. The private confirmation reads “Contact recorded. No message was sent.” The button never sends outreach.
+
+### Interpretation and retention
+
+- The dashboard uses unique recorded main and stretch deliveries for the recommendation denominator. Historical scores are the latest stored scores for the matching revision when available. The delivery record supplies a day, so posting age at delivery uses calendar-day bands. Application timing uses the recorded application time relative to original posting time. Unknown dates stay unknown. Weekly totals start on Monday.
+- Coverage uses linked applications with a known eligible posting age at application and a suggestion recorded for that job. Historical availability at the instant of application cannot always be reconstructed. The follow-up completion comparison covers people with a sent or currently due follow-up. Explicitly dismissed and future reminders are excluded. A good suggestion or correct person counts as accepted. A scheduled conversation or referral also counts as a positive reply. Median response hours use the first recorded contact and first recorded response. Activity recorded late can distort elapsed times.
+- A person can appear in multiple role, channel and affiliation segments. Do not add overlapping groups. Counts of unique people and jobs are separate. Fourteen days is a descriptive observation window, not a response deadline. An interview requires an interview event even if an offer is recorded. Application and outreach correlations can reflect selection and exposure time. They do not identify causal effects.
+- A positive lookup lives for 24 hours, a miss for six, and a failed lookup for one. Daily maintenance clears cached personal evidence after seven days and prunes untouched or merely viewed expired proposals. Stopping the service defers physical cleanup. Durable receipts include the canonical profile, timing, channel, category and broad affiliation buckets. Raw provider payloads and edited drafts are not retained. Removed suggestions with explicit feedback retain the minimal link for suppression. Local backups can contain private history. Protect them like the live database.
+
+### Verification record
+
+All 965 tests passed on a temporary Secure Cloud CPU worker using the tracked suite plus campaign tests, fictional data, mock providers, real loopback HTTP and isolated SQLite databases. The last run took 52.63 seconds. Pytest reported 3,433 warnings, including existing dependency and numbered SQLite parameter deprecations. No runtime or test dependency was added. The lockfile check and wheel build passed. Packaged Python, CSS, JavaScript and HTML matched the remote tested files. A temporary Chrome hand check authenticated against the fictional board at 390×844 and 1440×900. In a self-contained fictional preview, search, the review filter and the Outcomes panel worked.
+
+- Additional checks covered a schema 24 rollback after simulated migration failure, concurrent reminders, owner-only Discord controls, changed postings, both providers unavailable, quota exhaustion, reference count preservation, late link resolution, correction without an extra lookup, overlapping affiliations, separate outcomes and multiple contacts.
+- On the fixed scenarios, withholding Exa left 23 useful first choices and one incorrect one. Withholding Monid left two useful first choices and no incorrect one. Combined replay yielded 24 useful first choices and none incorrect. Monid was supplied much more fixture evidence. The isolated results illustrate a conflict and complementary discovery. They cannot compare real provider coverage. Replay operations per useful contact went from 6.24 to 4.64, while total operations increased from 106 to 116.
+- A separate remote check composed three formats for all 25 returned contacts in both tracker states, with no optional résumé sentence. The 150 copies used the correct application wording. Connection lengths ranged from 93 to 147 characters. Direct messages ranged from 41 to 58 words and email bodies from 68 to 85. The shorter copies omit unsupported filler. Separate tests cover a relevant independent project, missing and conflicting evidence, unsafe instructions and changed employment. There was no model, live delivery, inbox access or measurement of outreach effectiveness.
+- Unverified items are current account access, free credits, actual input and response compatibility, the installed owner's résumé schema, live Discord rendering and delivery on the desktop. The only browser runs used fictional fixtures. No credentials, owner database, résumé, private history, holdout or research artifacts were sent to the worker.
+
+### Cost and release scope
+
+One temporary Secure Cloud CPU worker, two vCPUs at $0.06/hour total, ran from 20:01:29 UTC until the stop acknowledgement at 20:31:58 on 22 December 2026. Provider stopAt was verified at creation for 00:01:22 UTC on 23 December. All 10 GB were temporary. [RunPod's per-second rates](https://docs.runpod.io/pods/pricing) and elapsed time imply roughly $0.031 including disk against a $1 limit. The first billing query after deletion had no itemized row. Do not interpret a missing row as a zero charge. The worker was stopped, deleted and confirmed absent. Pre-existing resources were untouched.
+
+The suite used the clean tracked baseline plus the release edits. Unpublished research code, tests and experiment directories were excluded. No service restart, production migration, private profile inspection, model training, holdout access or customer-facing action took place.
+
+## Deployment and recovery
+
+No live activation is part of the campaign. This checkout already has the release changes. Any normal database-opening command may migrate it. Plan a quiet interval outside the nightly search and morning delivery. Let any active run finish and close other clients. Check the service log privately before stopping it. On another installation, update its checkout only after saving unrelated edits and taking the database backup.
+
+Run in the repository root. Keep the backup path and release commit. The backup uses SQLite's online backup API and refuses to replace an existing file. The read-only source must already exist.
+
+```sh
+systemctl --user stop jobagent.service
+umask 077
+backup_dir="$(mktemp -d "$HOME/jobagent-backup.XXXXXXXX")"
+export backup_dir
+git rev-parse HEAD > "$backup_dir/release"
+python3 - <<'PY'
+import os, pathlib, sqlite3
+root = pathlib.Path(os.environ["backup_dir"])
+backup = root / "previous.db"
+backup.touch(exist_ok=False, mode=0o600)
+src = sqlite3.connect("file:data/agent.db?mode=ro", uri=True)
+dest = sqlite3.connect(backup)
+src.backup(dest)
+assert dest.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+dest.close()
+src.close()
+print(root)
+PY
+```
+
+Stop on any failed step. With a verified backup and updated checkout, run the following. The optional last metadata command reserves discovery and inspection calls within the existing daily caps. Skip it if the allowance is needed for the next delivery.
+
+```sh
+uv sync --locked
+uv run --offline --no-sync jobagent init
+uv run --offline --no-sync --env-file .env jobagent contacts
+uv run --offline --no-sync --env-file .env jobagent contacts --contracts
+```
+
+Expect schema 26. Verify the known application history privately in the dashboard. Check the provider account allowance independently and set `JOBAGENT_CONTACT_EXA=0` in the private environment file to disable Exa if needed. When satisfied, run `systemctl --user start jobagent.service` and `systemctl --user is-active jobagent.service`. Verify one ordinary delivery. Open Contact privately, compare a role and employer to public evidence, check that a displayed introduction is backed by both records and confirm History works. Leave any uncertain outreach unsent.
+
+For rollback, stop the service and all other database users. Preserve the upgraded database and sidecars separately. The old version will not read schema 26. Restoring the previous snapshot excludes actions made after that backup. If new events matter, retain both copies and reconcile before returning to the old service. For this checkout, use the exact release commit saved at deployment. The following reverses only the release runtime files, keeping unrelated history in Git. If the check fails, stop and resolve the overlapping local changes first.
+
+```sh
+release="$(cat "$backup_dir/release")"
+git diff --binary 39735c2 "$release" -- src/jobagent pyproject.toml uv.lock > "$backup_dir/runtime.patch"
+git apply --reverse --check "$backup_dir/runtime.patch"
+git apply --reverse "$backup_dir/runtime.patch"
+uv sync --locked
+mkdir "$backup_dir/upgraded"
+for name in agent.db agent.db-wal agent.db-shm agent.db-journal
+do
+    if test -f "data/$name"
+    then
+        mv "data/$name" "$backup_dir/upgraded/"
+    fi
+done
+install -m 600 "$backup_dir/previous.db" data/agent.db
+systemctl --user start jobagent.service
+systemctl --user is-active jobagent.service
+```
+
+Do not edit the SQLite version number or reset unrelated changes. Keep the backup directory private. A previous schema and code restore should be a deliberate operator decision.

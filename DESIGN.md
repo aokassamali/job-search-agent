@@ -53,8 +53,15 @@ APScheduler checks the latest due local night once per minute and on startup. SQ
 | 9B | Independent examples for fine-tuning | Collect blind ratings in sets of five, export separate training and test sets and compare baseline scores |
 | 9C | Offline Qwen fine-tuning pilot | Compare an adapter, direct Qwen and the current hybrid scorer on the same unseen employers. Require owner approval before changing production. |
 | 9D | [QLoRA and requirement evaluations](docs/qlora.md) | Collect up to 400 ratings with a target of 120 detailed reviews. Benchmark score-only and multi-task adapters on frozen employers. No production promotion. |
+| 10A | [Provider audit](docs/outreach.md) | Freeze a fictional replay and verify bounded, fail-closed provider adapters |
+| 10B | Contact selection | Validate identity and current work before ranking up to two relevant contacts |
+| 10C | Private outreach | Prepare grounded, editable messages and separate contact corrections |
+| 10D | Personal application board | Keep outcomes and one follow-up inbox linked to existing application records |
+| 10E | Model deployment review | Deferred. No change to the production scorer in the outreach campaign |
 | 9 | Persistent queue, Router, and Mission | An owner message creates a task and receives a response |
 | 10 | Graded memory and weekly consolidation | Repeated feedback yields a proposed rule requiring confirmation |
 | 11 | Evaluation | A shared report compares keyword, local, and strong-model ranking |
+
+The owner authorized 10A–10D together, ahead of the pending router and memory work. Outreach cannot submit an application, send a message or generate job-suitability labels. The existing recommendation pipeline remains authoritative. See [deployment and recovery](docs/outreach.md#deployment-and-recovery).
 
 After v0 is deployed, collect a week of owner feedback before adding conversational control or learning. Later versions add read-only outcome tracking, fact-grounded resume preparation, owner-reviewed form filling, and separate outreach and contract-work missions.
