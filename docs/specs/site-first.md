@@ -24,7 +24,7 @@ A normal morning:
 | Outreach writing | The owner writes messages in their own Claude or ChatGPT chats. The agent does not draft them. |
 | Contact channels | LinkedIn and work email first, X as an extra. No phone numbers. |
 | LinkedIn inbox | Never opened by the agent. LinkedIn notification emails are read through Gmail. |
-| Apollo | No API. The owner has no work email, which Apollo's free API requires. |
+| Apollo | No API. Its free tier requires a work email. |
 | Email lookup | Optional Hunter button, only if Hunter accepts the owner's Gmail sign-up. |
 | Scoring | Unchanged. Same model, cutoffs, sources and three-pick limit. |
 
@@ -147,7 +147,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 1 | Delivery without cards: schema 27, delivery time, one morning message | `pytest tests/test_delivery.py` covers one message and no cards, no repeats the next day, restart without a second message, Discord outage with jobs still on the site, an empty day, near matches, and a schema 24 and 26 upgrade that keeps history |
 | 2 | One site: shared server, remembered sign-in, Practice page, demo mode | `pytest tests/test_site.py` covers access rules, both APIs, no scores in Practice and demo isolation. `uv run --offline --no-sync jobagent site --demo` opens in a browser |
 | 3 | Today page and contact card | `pytest tests/test_site_today.py` covers description, pay, apply link, actions, undo, copied and pasted details, X links, retention, removed drafts and hostile posting text. Screenshots at desktop and laptop widths |
-| 3b | Owner's theme: the six color sets, Alegreya, logo, lion artwork and color picker from their personal site | `pytest tests/test_site_theme.py` covers contrast, saved choices, local assets and missing artwork. Compare every page with the mock-up in a browser |
+| 3b | Owner's theme: the six color sets, Alegreya, logo, optional local artwork and color picker | `pytest tests/test_site_theme.py` covers contrast, saved choices, local assets and missing artwork. Compare every page with the mock-up in a browser |
 | 4 | Applied, People, Archive, Outcomes, follow-ups and the void | `pytest tests/test_followups.py` covers both reminders, weekends, the 07:00 count, snooze, one item per job, the void, automatic rejection, late replies, older applications, undo, reopening and counts. Click through the demo from pick to archive |
 | | **Go live.** Back up the database, merge, restart, test the Discord link | One real morning with one message and working pages |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
