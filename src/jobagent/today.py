@@ -14,10 +14,11 @@ from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.gaps import GAPS, brief_requirement, posting_quote, unfinished_check, warnings
 from jobagent.pipeline.matching import fact_excerpt, terms
 from jobagent.pipeline.note_evidence import passage
-from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.professional import opening
+from jobagent.pipeline.qualifications import selection_block
 from jobagent.pipeline.review_sections import sections
 from jobagent.pipeline.triage import load_profile
+from jobagent.pipeline.us_locations import resolve_us
 from jobagent.release import RELEASED
 from jobagent.scheduler import empty_message, read_stages, scoring_failure
 
@@ -39,7 +40,7 @@ _JOBS = f"""
     )
     SELECT j.id,display_label(j.company) company,display_label(j.title) title,j.location,j.posted_at,j.source,j.first_seen_at,j.url,
            j.expires_at,j.salary_bands,d.pick_date,d.close,d.rank,a.status,a.destination,
-           CASE WHEN :job OR d.pick_date=:day OR d.close THEN j.raw_text END raw_text,
+           j.raw_text, s.work_mode, (:job OR d.pick_date=:day OR d.close) AS summary,
            s.fit,s.work_alignment,s.assessment,s.evidence,s.track,s.score_revision AS scored_revision,
            julianday(s.scored_at) <= julianday(d.delivered_at) AS original_score,
            r.first_shown, CASE WHEN ld.id=r.later THEN NULL ELSE ld.action END decision,coalesce(ld.reopened,0) reopened,d.score_revision
@@ -86,7 +87,7 @@ def _age(row, now, zone):
 
 def _card(row, policy, now):
     assessment = json.loads(row["assessment"] or "{}") if row["close"] else {}
-    close = bool(row["close"] and not assessment.get("credential_block"))
+    close = bool(row["close"] and (row["original_score"] or not selection_block(row["raw_text"], assessment)))
     if close and row["scored_revision"] == SCORE_REVISION and (row["fit"] or 0) >= policy.minimum_resume_fit:
         floor = policy.alignment_floor(row["location"], row["raw_text"], row["salary_bands"], policy.minimum_work_alignment)
         close = (row["work_alignment"] or 0) < floor
@@ -94,15 +95,15 @@ def _card(row, policy, now):
                 secondLook=row["first_shown"] if row["pick_date"] and not row["close"] else None,
                 close=close, stretch=bool(close and row["original_score"] and assessment.get("distributions")),
                 reopened=bool(row["reopened"]), decision=row["decision"], closed=row["closed"])
-    if row["raw_text"] is not None:
-        _, pay = assess_salary(row["salary_bands"], row["raw_text"], policy.minimum_annual_base_usd,
-                               policy.markets, row["location"] or "", short=True)
+    card["location"] = policy.display_location(row["location"], row["raw_text"], row["work_mode"])
+    if row["summary"]:
+        _, pay = policy.salary(row["salary_bands"], row["raw_text"], row["location"], short=True)
         gap = None
         if close and row["assessment"] and policy.notes == "model":
             first = next(warnings(assessment, " ".join(row["raw_text"].split())), None)
             if first:
                 gap = brief_requirement(first[0])
-        card.update(location=row["location"], pay=pay, age=_age(row, now, policy.timezone),
+        card.update(pay=pay, age=_age(row, now, policy.timezone),
                     work=row["work_alignment"], fit=row["fit"], gap=gap,
                     scorer=("Nemotron" if row["scored_revision"] == SCORE_REVISION else "Qwen") if row["fit"] else None)
     return card
@@ -194,6 +195,13 @@ def _detail(db, row, policy, now, resume_path):
         unfinished = []
     else:
         why, gaps, unfinished = _reasons(row, resume_path)
+    employer = policy.excluded.check(row["company"], row["title"], row["raw_text"])
+    reminders = []
+    if policy.scope == "us" and (city := resolve_us(row["location"], row["raw_text"]).remote_city):
+        reminders.append(dict(line=f"Listed as remote in {city}. Check whether you can live elsewhere."))
+    if employer.mention:
+        reminders.append(dict(line=f"This posting mentions {employer.mention}. Check whether the work is in an industry you exclude."))
+    gaps = gaps[:3 - len(reminders)] + reminders
     fields = ("id", "evidence", "version", "profile", "name", "role", "note", "shared", "email", "x",
               "emailAdded", "xAdded", "state", "available")
     events = outreach.histories(db, row["id"])
@@ -205,12 +213,12 @@ def _detail(db, row, policy, now, resume_path):
     if submitted and not any(e["state"] == "applied" for e in history):
         history.insert(0, dict(state="applied", stamp=int(datetime.fromisoformat(submitted).timestamp())))
     from jobagent import tracking
-    method = tracking.research_method(row, now, policy.timezone, submitted, outreach.terminal(db, ref),
+    method = None if employer.excluded else tracking.research_method(row, now, policy.timezone, submitted, outreach.terminal(db, ref),
                                       db.execute("SELECT 1 FROM application_links WHERE job_id=?", (ref,)).fetchone())
     return dict(**_card(row, policy, now), ref=ref, method=method, history=history, feedback=outreach.FEEDBACK, zone=str(policy.timezone),
                 version=followups.revision(db, ref), why=why, gaps=gaps, unfinished=unfinished,
                 apply=_apply(row), rules=rules, notesPending=pending,
-                credential=None if rules else (assessment.get("credential_block") or {}).get("reason"),
+                credential=None if rules else (selection_block(row["raw_text"], assessment) or {}).get("reason"),
                 sections=[asdict(s) for s in sections(row["raw_text"])],
                 team=ctx["team"] or ctx["department"] or ctx["discipline"] or row["title"],
                 people=people, final=outreach.terminal(db, row["id"]))
@@ -379,7 +387,7 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
             if recover:
                 row = next(_jobs(db, now, day, job, recover=job), None)
             if row:
-                detail = _detail(db, row, policy, now, resume_path or path.parent / "master_resume.yaml")
+                detail = _detail(db, row, policy.for_database(path), now, resume_path or path.parent / "master_resume.yaml")
                 return dict(detail, undo=undo, undoOnly=recover)
         if "jobVersion" in data and data["jobVersion"] != followups.revision(db, str(job)):
             raise ValueError("This entry changed. Refresh and try again.")

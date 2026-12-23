@@ -24,7 +24,7 @@ from jobagent.pipeline import experiment, notes, score_adapter as adapter, triag
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import missing_ownership
-from jobagent.pipeline.selection import delivery_picks, select_daily
+from jobagent.pipeline.selection import delivery_picks, save_delivery, select_daily
 from jobagent.providers import nemotron as native
 from jobagent.providers.local import ContextLimit, LocalModelError
 from jobagent.scheduler import Pipeline, empty_message, read_stages
@@ -336,7 +336,7 @@ def test_overlong_is_durable_until_text_changes(database, live):
     assert live.run().scored == 1
 
 
-@pytest.mark.parametrize("line", ["A PhD in plant science.", "Active CPA license.", "Active TS/SCI clearance."])
+@pytest.mark.parametrize("line", ["Must graduate in May 2031.", "Active CPA license.", "Active TS/SCI clearance."])
 @pytest.mark.parametrize("fit", [6, 10])
 def test_credential_blocks_both_kinds_of_delivery_without_changing_scores(database, live, line, fit):
     live.add(1, text="Responsibilities\nAnalyze crop yields.\nRequired\n"+line)
@@ -634,51 +634,187 @@ def test_flat_and_formatted_optional_sections(heading):
         assert any(s.kind == "preferred" and "MBA" in s.lines[0] for s in sections(body))
 
 
-@pytest.mark.parametrize("line", [
-    "Master's Degree, preferred", "CPA would be a plus.", "An MBA would be advantageous.",
-    "PhD desired.", "Ideally, candidates hold a CFA.", "Graduate degree preferred but not required.",
-    "Bachelor's and 5 years; a master's and 2 years",
-    "Three years of experience. With a master's, one year. With a PhD, none.",
-    "5 years of experience OR 3 years with a master's OR 1 year with a PhD",
-    "4+ years, or 2+ years with a master's", "an undergraduate degree and 8 years, or an MBA and 6",
-    "bachelor's or equivalent experience", "Master’s degree or five years of experience",
-    "Bachelor's degree required. MBA, CPA or CMA preferred.", "CPA candidates welcome.",
-    "Ability to obtain and maintain a clearance.", "Secret clearance obtainable after hire.",
-    "Eligible to obtain active security clearance.", "Apply for and maintain a clearance.",
-    "Current public trust clearance.", "Citizenship required for positions with a clearance.",
-    "This position does not require a security clearance.", "Maintain current clearance of goods.",
-    "A career transition program may grant exceptions for workers with an active clearance.",
-    "Prepare the required paperwork for weekly shipments and coordinate clearance with the port.",
+@pytest.mark.parametrize("posting,expected", [
+    ("A master's degree is required.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("Master's Degree, preferred", "Prefers a master's degree. Your resume lists a bachelor's."),
+    ("Preferred Education: Master's in agronomy.", "Prefers a master's degree. Your resume lists a bachelor's."),
+    ("A master's degree might be useful.", "Check whether a master's degree is required."),
+    ("PhD in soil science.", "Asks for a doctorate. Your resume lists a bachelor's."),
+    ("Graduate degree (MS/MA/MBA)", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("Minimum qualifications: MS or PhD in botany.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("Bachelor's degree or master's in agronomy.", None),
+    ("For MA positions: specific local rules apply.", None),
+    ("CPA would be a plus.", None),
+    ("Active CPA license.", "block"),
+    ("Graduation date of May 2031.", "block"),
+    ("Secret clearance is required.", "block"),
+    ("Active TS/SCI clearance", "block"),
+    ("Must have a minimum T S/SCI Clearance .", "block"),
+    ("Predictive modeling Active Secret Security Clearance You must reside within a commutable distance "
+     "of your assigned office with the ability to commute daily, if required.", "block"),
+    ("MSC 6201", None),
+    ("Send mail to MSC 6201, West Annex.", None),
+    ("MSc in agronomy.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("An MSc degree is preferred.", "Prefers a master's degree. Your resume lists a bachelor's."),
+    ("Minimum Clearance Required to Start: Secret", "block"),
+    ("TS/SCI clearance with polygraph is required.", "block"),
+    ("This position requires an active U.S. Government Security Clearance at the TS/SCI level.", "block"),
+    ("Eligible to apply for and maintain a Secret clearance.", "obtain"),
+    ("An MS degree in forestry.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("MA in economics required.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("Position requires a Master's degree (or foreign equivalent) in oceanography.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("You must possess a current clearance.", "block"),
+    ("Current security clearance.", "block"),
+    ("You must hold a clearance.", "block"),
+    ("Existing Top Secret clearance.", "block"),
+    ("You may need to meet eligibility requirements for access to classified information; Secret clearance is required.", "block"),
+    ("Active Secret clearance with ability to obtain Top Secret", "block"),
+    ("Ability to obtain a security clearance.", "obtain"),
+    ("Must be able to obtain and maintain a Secret clearance.", "obtain"),
+    ("Eligible for a security clearance.", "obtain"),
+    ("Security clearance obtainable within a reasonable time.", "obtain"),
+    ("Secret clearance required, or ability to obtain one.", "obtain"),
+    ("Security clearance required, we will sponsor.", "obtain"),
+    ("Security clearance required and we will sponsor one.", "obtain"),
+    ("Eligible for a clearance; active Secret clearance required.", "block"),
+    ("Current Secret clearance and the ability to obtain TS/SCI.", "block"),
+    ("Active security clearance preferred; ability to obtain a clearance required.", "obtain"),
+    ("Ability to obtain an active clearance.", "obtain"),
+    ("Clearance required after hire.", "obtain"),
+    ("Active security clearance preferred.", None),
+    ("Preferred Qualifications: Current Secret clearance.", None),
+    ("Current Public Trust clearance.", None),
+    ("This role does not require a clearance.", None),
+    ("Clearance is not required.", None),
+    ("No active Secret clearance is required.", None),
+    ("No current TS/SCI security clearance required.", None),
+    ("Clearance Required: None", None),
+    ("Our policy states that clearance is required for certain positions.", "conditional"),
+    ("Required to hold an active clearance.", "block"),
+    ("Security clearance must be held.", "block"),
+    ("A clearance is required, but it can be obtained after hire.", "obtain"),
+    ("Eligible for a clearance, but a current Secret clearance is required.", "block"),
+    ("Current customs clearance is required.", None),
+    ("Maintain current clearance of goods.", None),
+    ("Citizenship required for positions with a clearance.", None),
+    ("A career transition program may grant exceptions for workers with an active clearance.", None),
+    ("A security clearance may be needed for one assignment.", "Check whether a clearance is required."),
+    ("Security clearance details to follow.", None),
+    ("Clearance Required:\nActive Secret", "block"),
+    ("Clearance Required: Secret", "block"),
+    ("Clearance:\n----\n* TS/SCI", "block"),
+    ("Clearance:\n* Active TS/SCI\nDesired Qualifications\nForecasting.", "block"),
+    ("Clearance Required:\nApplicants must have at least an active Secret clearance and be able to obtain a clearance at the TS/SCI level.", "block"),
+    ("You Have:\n* Experience with sampling\n* Secret clearance\n* Bachelor's degree\nNice If You Have:\n* Forecasting\n"
+     "Clearance:\nApplicants selected will be subject to a security investigation and may need to meet eligibility requirements", "block"),
+    ("Must have* an active *Top Secret/SCI* U.S Government issued Security Clearance.", "block"),
+    ("Must have a valid/ active Top Secret/ SCI Government Security Clearance.", "block"),
+    ("Active Department of War (DoW) Top Secret/Sensitive Compartmented Information (TS/SCI) clearance and the ability to maintain it", "block"),
+    ("Active TS/SCI with Polygraph level of clearance", "block"),
+    ("US Citizens with active *TOP SECRET* clearance", "block"),
+    ("Active Secret clearance and able to obtain and hold TS/SCI", "block"),
+    ("Secret clearance with ability to maintain", "block"),
+    ("Required Certifications None specified. Required Security Clearance Active Top Secret/SCI Required U.S. Citizenship U.S. citizenship is required.", "block"),
+    ("Predictive modeling Active Secret Security Clearance You must reside within a commutable distance of the office.", "block"),
+    ("Nice to have:\n* Forecasting\nSecurity Clearance:\nActive Secret security clearance required.", "block"),
+    ("Clearance Required:\nAbility to Obtain Top Secret SCI (TS/SCI)\nWhat Would Be Nice to Have:\n* An ACTIVE Top Secret clearance", "obtain"),
+    ("CLEARANCE REQUIRED FOR START: No\nCLEARANCE TYPE: Secret", "obtain"),
+    ("CLEARANCE REQUIRED FOR START: No CLEARANCE TYPE: Secret", "obtain"),
+    ("Q-Clearance Required or Eligible", "obtain"),
+    ("Must be able to obtain and maintain a US DOD Security Clearance (US Citizenship is required)", "obtain"),
+    ("Preferred:\n* An active clearance at any level.\nClearance\nEligibility to obtain a Secret clearance", "obtain"),
+    ("You will be required to obtain and maintain an interim and/or final security clearance prior to entrance on duty.", "obtain"),
+    ("Active and existing security clearance required after day 1", "obtain"),
+    ("Security Clearance:\nThis position does not require a Security Clearance.", None),
+    ("Security Clearance Type:\nNone/Not Required\nSecurity Clearance Status:\nNot Required", None),
+    ("Clearance Level Must Currently Possess:\nNone\nClearance Level Must Be Able to Obtain:\nNone", None),
+    ("requires the candidate to have a minimum of the following clearance(s):\nNone", None),
+    ("Security Clearance Requirement:\nNoneThis position is part of our Corporate team.", None),
+    ("CLEARANCE REQUIRED FOR START: No CLEARANCE TYPE: None TRAVEL: Yes", None),
+    ("Candidates who currently hold an active Secret clearance will receive priority consideration.", None),
+    ("Active DHS or DoD clearance (Preferred)", None),
+    ("Public Trust Clearance prior to start", None),
+    ("When relevant, include:\nCurrent Security Clearance", None),
+    ("**Security Clearance:**\n\n---\n- __Secret__", "block"),
+    ("Security Clearance\n• TS/SCI clearance with a polygraph", "block"),
+    ("Clearance Level: L", "block"),
+    ("Clearance: Q", "block"),
+    ("Active Secret and able to obtain TS/SCI", "block"),
+    ("Nice to have: Forecasting Security Clearance: Active Secret", "block"),
+    ("Clearance: Eligible for a Secret clearance.\nRequired\n* Secret clearance", "block"),
+    ("Clearance Required: No", None),
+    ("Security Clearance: N/A", None),
+    ("**Clearance Required:**\n\n----\n- None", None),
+    ("Clearance required:\n• N/A", None),
+    ("No Secret clearance is required.", None),
+    ("Preferred:\n* Forecasting\n__Security Clearance__:\n\n- Eligibility to obtain a Secret clearance", "obtain"),
+    ("Clearance Required:\n- Ability to obtain a Secret clearance", "obtain"),
+    ("Clearance Required for Start:\nNo\nClearance Type:\nSecret", "obtain"),
+    ("Secret clearance required and must be eligible to obtain TS/SCI", "block"),
+    ("Active Secret clearance required, you may work remotely.", "block"),
+    ("No travel is expected and a current Secret clearance is required.", "block"),
+    ("SECURITY CLEARANCE REQUIRED: Active Secret TRAVEL: No", "block"),
+    ("Clearance Required: Ability to obtain Secret TRAVEL: No", "obtain"),
+    ("We use the query language Q.", None),
+    ("Experience with secret management.", None),
+    ("Protect trade secret information.", None),
+    ("Experience with markdowns and clearance is required.", None),
+    ("Review of markdowns and clearance must be completed each week.", None),
+    ("Security clearance is a plus.", None),
+    ("Review markdowns and clearance.", None),
+    ("Handle delegation, clearance, escalation.", None),
+    ("Some positions require a clearance.", "conditional"),
+    ("This job may require a security clearance.", "conditional"),
 ])
-def test_no_automatic_credential_block_for_preferences_routes_or_unrelated_mentions(line):
+def test_credentials_and_first_warning(posting, expected):
     from jobagent.pipeline.matching import Requirements
-    from jobagent.pipeline.qualifications import credential_gap
-    required = Requirements.extract("Required\n" + line).required
-    assert not credential_gap(required, ["BS in Botany"], 1)
-    if "preferred" in line or "Ideally" in line or "advantageous" in line:
-        assert required == (["Bachelor's degree required."] if "degree required." in line else [])
+    from jobagent.pipeline.qualifications import credential_gap, selection_block
+
+    profile = triage.CandidateProfile({"school": "Bachelor of Science in Botany."}, (), 3)
+    text = "Required\n" + posting
+    required = Requirements.extract(text).required
+    gap = credential_gap(required, profile.facts.values(), posting=text)
+    assert bool(gap) == (expected == "block")
+    saved = {"credential_block": dict(reason=gap[0], requirement=gap[1])} if gap else {}
+    assert bool(selection_block(text, saved)) == bool(gap)
+    _, warnings = notes.rules(text, profile)
+    if expected == "conditional":
+        expected = "Check whether a clearance is required."
+    if expected == "obtain":
+        expected = "Needs a security clearance you'd have to obtain."
+    if expected == "block":
+        expected = gap[0]
+    assert [w["note"] for w in warnings] == ([expected] if expected else [])
+    assert all(w["line"] in posting for w in warnings)
 
 
-@pytest.mark.parametrize("line", [
-    "PhD, or master's and 4+ years", "MS or PhD in statistics", "Position requires a master's degree",
-    "Ph.D. in biology", "Graduate degree (MS/MA/MBA)", "You must possess a current CPA license.",
-    "Active Secret clearance.", "Current security clearance.", "Existing Top Secret clearance.",
-    "You must hold a clearance.", "Must possess a TS/SCI clearance.",
-    "Security clearance required to start.", "Secret clearance is required.",
-])
-def test_only_clear_credentials_block(line):
-    from jobagent.pipeline.matching import Requirements
-    from jobagent.pipeline.qualifications import credential_gap
-    required = Requirements.extract("Required qualifications\n" + line).required
-    assert credential_gap(required, ["BS in Botany"], 1)[1] == line
+def test_degree_warning_precedes_other_checks_even_from_preferred_section():
+    text = ("Required\n4+ years of experience.\nExperience with Tableau.\nAbility to obtain a clearance.\n"
+            "Preferred Education\nA doctorate in botany.")
+    profile = triage.CandidateProfile({"school": "Master of Science in Biology."}, (), 2)
+    main, warnings = notes.rules(text, profile)
+    assert all("doctorate" not in r["line"] for r in main)
+    assert [w["note"] for w in warnings] == [
+        "Prefers a doctorate. Your resume lists a master's.",
+        "Needs a security clearance you'd have to obtain.",
+        "Asks for 4+ years. Your resume lists 2.",
+    ]
 
 
-def test_preferred_masters_does_not_override_native_pass(database, live):
-    live.add(1, text="Required Qualifications: Experience with SQL. Preferred Education Master's degree.")
+@pytest.mark.parametrize("education", ["Preferred Education Master's degree.", "A PhD is required."])
+def test_degree_does_not_override_native_pass(database, live, education, tmp_path):
+    live.add(1, text="Required Qualifications: Experience with SQL. " + education)
     live.answers[1] = probabilities(8, 9)
     assert live.run().scored == 1
-    picks = select_daily(database, live.pipe.config, set(), now=live.at(2)).picks
-    assert [(p.job_id, p.fit) for p in picks] == [(1, 9)]
+    selected = select_daily(database, live.pipe.config, set(), now=live.at(2))
+    assert [(p.job_id, p.fit) for p in selected.picks] == [(1, 9)]
+    save_delivery(database, selected, live.at(3))
+    resume = tmp_path / "fictional-resume.json"
+    resume.write_text(json.dumps({"bullets": [{"id": "edu", "text": "Bachelor of Science in Botany."}]}))
+    job = today.respond(database, replace(live.pipe.policy, notes="rules"), dict(action="detail", id=1),
+                        now=live.at(4), resume_path=resume)
+    assert job["gaps"][0]["note"].startswith("Prefers" if education.startswith("Preferred") else "Asks for")
+    assert job["fit"] == 9 and not job["credential"]
 
 
 @pytest.mark.parametrize("text,mode", [
@@ -846,14 +982,12 @@ def test_alternative_tools_do_not_create_factual_gaps(line):
 
 
 @pytest.mark.parametrize("text", [
-    "A master's degree may be needed for this assignment.",
     "A current CPA license would be helpful.",
-    "An MBA might be beneficial for this team.",
 ])
 def test_ambiguous_credentials_are_questions_not_blocks(text):
     from jobagent.pipeline.qualifications import credential_gap
     profile = triage.CandidateProfile({"k": "Designed irrigation pumps."}, (), 2)
-    assert not credential_gap([text], profile.facts.values(), 1)
+    assert not credential_gap([text], profile.facts.values())
     check, = notes.assess(_grader(lambda _: (["k"], "all", None)), [(text, True)], profile)
     assert check["gap"] == "credential" and check["note"] == "Check whether this is required."
 
@@ -917,7 +1051,7 @@ def test_ownership_is_only_a_note_even_for_confident_model():
     ("Ideal candidate will have a PhD in botany.", "omit"),
     ("For MA positions: It is unlawful to require a lie detector test.", "omit"),
     ("For MS positions: Contact the local office.", "omit"),
-    ("MS required, PhD preferred", "block"),
+    ("MS required, PhD preferred", "allow"),
     ("Travel to MA required.", "allow"),
     ("MS required", "allow"),
     ("Work in Amherst, MA is required.", "allow"),
@@ -930,20 +1064,7 @@ def test_ownership_is_only_a_note_even_for_confident_model():
     ("Master's in chemistry. We will also consider exceptional individuals with industry experience.", "allow"),
     ("Bachelor's degree in agriculture or equivalent practical experience\nMaster's in soil science\nCertifications in irrigation", "allow"),
     ("Position requires a Master's degree (or foreign equivalent) in finance or a bachelor's and 3 years.", "allow"),
-    ("You may need to meet eligibility requirements for access to classified information; Secret clearance is required.", "block"),
-    ("TS/SCI clearance with polygraph is required.", "block"),
-    ("This position requires an active U.S. Government Security Clearance at the TS/SCI level.", "block"),
-    ("Minimum Clearance Required to Start: Secret", "block"),
-    ("Position requires a Master's degree (or foreign equivalent) in oceanography.", "block"),
-    ("An MS degree in forestry.", "block"),
-    ("MA in economics required.", "block"),
-    ("Secret clearance obtainable after hire.", "allow"),
-    ("Eligible to apply for and maintain a Secret clearance.", "allow"),
-    ("Current public trust clearance.", "allow"),
-    ("This job does not require a Security Clearance.", "allow"),
     ("You don't need a CPA.", "allow"),
-    ("A security clearance may be needed for one assignment.", "question"),
-    ("A master's degree might be useful.", "question"),
     ("CPA certification may be requested.", "question"),
 ])
 def test_posting_lines_and_credential_decisions(posting, expected):
@@ -953,15 +1074,15 @@ def test_posting_lines_and_credential_decisions(posting, expected):
     text = "Required\n" + posting
     profile = triage.CandidateProfile({"a": "BS in Botany."}, (), 5)
     required = Requirements.extract(text).required
-    block = credential_gap(required, profile.facts.values(), 1, posting=text)
+    block = credential_gap(required, profile.facts.values(), posting=text)
     lines = notes.requirements(text)
     main, warnings = notes.rules(text, profile)
-    assert bool(block) == (expected == "block")
+    assert not block
     assert all(item["line"] in text and set(item) == {"line"} for item in main)
     if expected == "omit":
-        assert not lines and not main and not warnings
-    elif expected == "block":
-        assert warnings[0] == {"line": block[1], "note": block[0]}
+        assert not lines and not main
+        if warnings:
+            assert warnings[0]["note"].startswith("Prefers ")
     elif expected == "question":
         assert warnings == [{"line": posting, "note": "Check whether this is required."}]
     elif expected == "allow":

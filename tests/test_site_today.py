@@ -412,8 +412,8 @@ def test_close_match_shows_latest_score_gaps_and_original_date(database, act, fi
         assert db.execute("SELECT agent_fit,agent_work FROM card_ratings WHERE job_id=5").fetchone() == (fit, work)
 
 
-def test_close_match_respects_configured_fit_and_secondary_market_floor(database, act, sample_data):
-    config = json.loads((sample_data.parent / "config.yaml").read_text())
+def test_close_match_respects_configured_fit_and_secondary_market_floor(database, act, metro_config):
+    config = json.loads(metro_config.read_text())
     config["location"]["secondary_minimum_work_alignment"] = 8
     config["selection"].update(minimum_resume_fit=9, minimum_work_alignment=5)
     path = database.parent / "thresholds.yaml"

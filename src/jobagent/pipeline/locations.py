@@ -8,9 +8,10 @@ from typing import Literal
 
 from jobagent.pipeline.markets import market_membership, state_only, worksite_options
 from jobagent.pipeline.titles import words
+from jobagent.pipeline.us_locations import resolve_us
 
 
-LocationStatus = Literal["within_radius", "target_market", "us_remote", "uncertain", "outside"]
+LocationStatus = Literal["within_radius", "target_market", "us_office", "us_remote", "uncertain", "outside"]
 FREMONT_CENTER = (37.516292, -121.911891)
 
 _ALIASES = {"sf": "san francisco", "s f": "san francisco"}
@@ -52,7 +53,9 @@ _POSTING_REMOTE = re.compile(
 
 
 def classify_location(location: str | None, description: str, radius_miles: float = 50,
-                      markets: tuple[str, ...] = ()) -> LocationStatus:
+                      markets: tuple[str, ...] = (), *, scope="markets") -> LocationStatus:
+    if scope == "us":
+        return resolve_us(location, description).status
     if markets:
         location = worksite_options(location or "", description)
     options = [part.strip() for part in _REGION_OPTIONS.split(location or "") if part.strip()]
@@ -69,7 +72,7 @@ def classify_location(location: str | None, description: str, radius_miles: floa
         return "outside"
 
     remote_options = [part for part in options if _REMOTE.search(part) and not _NO_REMOTE.search(part)]
-    # A named state eligibility restriction cannot be worked from the candidate's California home.
+    # A remote option must include the supported work region.
     restriction = re.findall(
         r"\b(?:must (?:reside|live|be (?:based|located)) in|remote (?:only )?(?:within|in) the state of)\s+([^.;\n]{2,100})",
         description, flags=re.I,

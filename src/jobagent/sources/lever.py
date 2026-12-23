@@ -67,4 +67,5 @@ def _parse(job: dict) -> RawPosting:
         locations=office_locations(locations, job.get("workplaceType")),
         salary_bands=encode_bands([band]),
         employment_type=commitment,
+        workplace_type=text(job.get("workplaceType")),
     )

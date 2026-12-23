@@ -21,7 +21,7 @@ from jobagent.pipeline.note_evidence import Evidence, skills, specificity
 from jobagent.pipeline.experiment import digest
 from jobagent.pipeline.matching import Requirements
 from jobagent.pipeline.qualifications import (
-    credential_gap, documented_degree, documented_years, missing_ownership, uncertain_credential,
+    clearance_check, degree_warning, document_gap, documented_degree, documented_years, missing_ownership, uncertain_credential,
 )
 from jobagent.pipeline.selection import load_filter_policy, verified_near_misses, selection_rules
 from jobagent.pipeline.triage import _load_settings, load_profile
@@ -186,19 +186,20 @@ def _missing_tool(line, known):
 
 
 def _rule_checks(lines, profile, posting, required_lines):
-    # Check the complete education routes before ranking or limiting the display.
     facts = [(v, profile.origins.get(k, "")) for k, v in profile.facts.items()]
-    degree = documented_degree(profile.facts.values())
-    credential = credential_gap(required_lines, profile.facts.values(), degree, posting=posting)
+    text = posting or "\n".join(required_lines)
+    if degree := degree_warning(text, documented_degree(profile.facts.values())):
+        yield degree[0], ("credential", 0, degree[1])
+    for check in (clearance_check(text), document_gap(required_lines, profile.facts.values())):
+        if check:
+            yield check[1], ("credential", 0, check[0])
     years = profile.professional_experience_years
     if years is None:
         years = documented_years(facts) or None
     known = set().union(*(skills(fact) for fact, _ in facts))
     for line, required in lines:
         gap = None
-        if required and credential and credential[1] == line:
-            gap, priority, note = "credential", 0, credential[0]
-        elif required and years is not None and (duration := experience_requirement(line)) and years < duration[0]:
+        if required and years is not None and (duration := experience_requirement(line)) and years < duration[0]:
             gap, priority = "tenure", 1
             note = f"Asks for {duration[0]:g}+ years. Your resume lists {years:g}."
         elif required and (note := _missing_tool(line, known)):

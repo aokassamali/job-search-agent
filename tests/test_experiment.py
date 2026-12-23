@@ -295,7 +295,7 @@ def test_llama_passes_reuse_exact_ids_and_never_truncate(run_data, monkeypatch):
 def test_audit_flags_never_enter_either_prompt(run_data):
     folder = freeze(run_data)
     context, item = xp.load(folder, "context"), xp.load(folder, "train")[0]
-    item.update(text="Minimum requirements\nA PhD in mathematics is required.")
+    item.update(text="Minimum requirements\nA current CPA license is required.")
     item["flags"] = pilot._flags(pilot._posting(item), pilot.CandidateProfile(**context["profile"]))
     assert "credential" in item["flags"]
     for task in xp.TASKS:

@@ -72,9 +72,21 @@ def suggestions(database, monkeypatch):
 
 
 @pytest.fixture
-def market_config(tmp_path, sample_data):
-    """Exercise the optional higher city floor independently of the default."""
+def metro_config(tmp_path, sample_data):
+    """An existing installation with the earlier market list and no scope key."""
+    from jobagent.pipeline.markets import SEARCH_LOCATIONS
     config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["location"] = dict(radius_miles=50, markets=list(SEARCH_LOCATIONS),
+                              core_markets=["sf_bay", "san_diego", "nyc", "chicago", "seattle"])
+    path = tmp_path / "metro.yaml"
+    path.write_text(json.dumps(config))
+    return path
+
+
+@pytest.fixture
+def market_config(tmp_path, metro_config):
+    """Exercise the optional higher city floor independently of the default."""
+    config = json.loads(metro_config.read_text())
     config["location"]["secondary_minimum_work_alignment"] = 8
     path = tmp_path / "markets.yaml"
     path.write_text(json.dumps(config))

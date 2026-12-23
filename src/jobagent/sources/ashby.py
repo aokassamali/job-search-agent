@@ -30,6 +30,7 @@ def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
                 locations=office_locations(locations, mode),
                 published_at=text(job.get("publishedAt")),
                 salary_bands=pay,
+                workplace_type=mode,
                 employment_type=text(job.get("employmentType")),
             )
         )

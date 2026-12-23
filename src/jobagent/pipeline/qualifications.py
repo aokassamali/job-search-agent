@@ -4,8 +4,10 @@ from calendar import month_abbr
 from datetime import UTC, datetime
 import re
 
+from jobagent.pipeline.titles import words
 from jobagent.pipeline.descriptions import (
-    candidate_parts, degree_levels, degree_requirement, _OPTIONAL_CRITERION, _criterion_parts,
+    candidate_parts, degree_levels, qualification_inputs, qualification_sections, _NEGATED, _OPTIONAL_CRITERION, _criterion_parts,
+    _SENTENCE, administrative_criterion,
 )
 
 
@@ -18,7 +20,6 @@ _UNFINISHED = re.compile(
     r"without|not|no longer)\b",
     re.I,
 )
-_ABD = re.compile(r"\b(?:ABD|all[- ]but[- ]dissertation)\b", re.I)
 _ALTERNATIVE = re.compile(
     r"\b(?:preferred|optional|desirable|a plus|not required|or (?:an? )?(?:equivalent|comparable|commensurate|"
     r"(?:relevant |work )?experience)|in lieu of|may substitute|ability to obtain|eligible for|can obtain)\b",
@@ -69,37 +70,43 @@ def documented_degree(facts) -> int:
     return max(levels, default=0)
 
 
-_CLEARANCE = re.compile(
-    r"\b(?:(top secret|secret|TS/SCI|security)(?: security)? )?clearance\b", re.I,
-)
-_CLEARANCE_EXCEPTION = re.compile(
-    r"\b(?:not|never|no|without|obtain\w*|qualify for|eligible|eligibility|apply for|application for|"
-    r"public trust|citizenship|career transition|background checks?|customs|shipping|goods|"
-    r"positions? (?:requiring|with)|if (?:needed|required)|may (?:need|require)|would be helpful|"
-    r"after (?:hire|hiring|starting)|post.hire|conditional upon|encouraged|helpful|beneficial|if applicable|desirable)\b", re.I,
-)
+_HELD_NOTE = "Requires a security clearance at the start."
+_OBTAIN_NOTE = "Needs a security clearance you'd have to obtain."
+_CHECK_NOTE = "Check whether a clearance is required."
+_STATEMENT = re.compile(_SENTENCE.pattern + r"|;\s*|(?<=clearance)\s+(?=you must\b)|,? but (?=[^;]*\bclearance\b)", re.I)
 
 
-_LEVEL = re.compile(r"\b(?:TS/SCI|top secret|secret)\b", re.I)
-
-
-def _held_clearance(line):
-    if _CLEARANCE_EXCEPTION.search(line):
+def clearance_check(posting):
+    """Read whole fields and preserve their original wording as evidence."""
+    if not re.search(r"clearance|secret|ts/|polygraph", posting, re.I):
         return None
-    level = _LEVEL.search(line)
-    if level and re.search(r"\bminimum clearance required to start\s*:", line, re.I):
-        return level[0].lower()
-    for match in _CLEARANCE.finditer(line):
-        prefix, suffix = line[:match.start()], line[match.end():]
-        if re.match(r" (?:of|for (?:goods|imports))\b", suffix, re.I):
+    warning = None
+    for mode, paragraph in qualification_sections(posting):
+        if mode == "preferred":
             continue
-        if re.search(
-            r"\b(?:active|current|existing|(?:must|already|required to) (?:currently |already )?(?:hold|possess|have)"
-            r"(?: (?:an?|the))?) (?:U\.?S\.? )?(?:(?:DoD|government|federal) )?$", prefix, re.I,
-        ) or re.match(r"(?: with (?:a )?polygraph)? (?:is )?required"
-                      r"(?: (?:to start|at (?:hire|start)|before (?:starting|hire)))?(?:[.,;]|$)", suffix, re.I):
-            return level[0].lower() if level else "security"
-    return None
+        for quote in _STATEMENT.split(paragraph):
+            s = words(quote)
+            level = re.search(r"\b(?:t ?s sci|(?:active|current|top) secret|polygraph)\b|^secret$", s)
+            if not level and "clearance" not in s.split():
+                continue
+            if (administrative_criterion(quote) or _OPTIONAL_CRITERION.search(s) or _NEGATED.search(s)
+                    or re.search(r"public trust|customs|clearance of|career transition|positions with a clearance|"
+                                 r"when relevant include|priority consideration|not required|\b(?:none|n a\b)", s)):
+                continue
+            if "required for start no clearance type" in s:
+                warning = _OBTAIN_NOTE, quote
+            elif re.search(r"\bno (?:active|current|security|secret|clearance)\b|clearance(?: required(?: for start)?)? no\b", s):
+                continue
+            elif re.search(r"\b(?:(?:may|might) (?:be |need|require)|(?:some|certain) positions)", s):
+                warning = warning or (_CHECK_NOTE, quote)
+            elif (re.search(r"\b(?:obtain\w*|eligible|will sponsor|after (?:hire|day 1))\b", s)
+                  and not re.search(r"\b(?:active|current|secret)\b.+\b(?:and|with)\b.+\bobtain\b", s)):
+                warning = _OBTAIN_NOTE, quote
+            elif level or re.search(r"\b(?:secret|[ql]|active|current)\b", s) or (
+                re.search(r"^clearance\b|\b(?:security|a) clearance\b", s) and re.search(r"\b(?:requires?|required|must|yes)\b", s)
+            ):
+                return _HELD_NOTE, quote
+    return warning
 
 
 _UNCLEAR = re.compile(
@@ -108,86 +115,56 @@ _UNCLEAR = re.compile(
 )
 
 
-_EXPERIENCE_ROUTE = re.compile(
-    r"\b(?:in lieu of|instead of (?:an? )?degree|equivalent (?:\w+ ){0,3}experience|"
-    r"experience (?:may|can) (?:substitute|replace)|without (?:an? )?degree|"
-    r"(?:also )?consider .{0,65}\bwith (?:industry|research|work) experience)\b", re.I,
-)
-_DISCOUNT = re.compile(
-    r"^(?:\(?if |with |for (?:candidates|applicants) with )|"
-    r"\b(?:if no experience|time spent obtaining|counts? towards?)\b", re.I,
-)
-
-
 def uncertain_credential(line):
-    """Flag uncertainty as a question, never as a missing credential."""
-    if _ALTERNATIVE.search(line) or _OPTIONAL_CRITERION.search(line) or _EXPERIENCE_ROUTE.search(line):
-        return False
-    if _CLEARANCE.search(line):
-        return not _CLEARANCE_EXCEPTION.search(line) and not _held_clearance(line)
-    if _DISCOUNT.search(line) or _INDIRECT.search(line):
-        return False
-    if degree_levels(line):
-        return bool(_UNCLEAR.search(line) or not degree_requirement(line))
-    return bool(_UNCLEAR.search(line) and any(re.search(rf"\b(?:{p})\b", line, re.I)
-                                               for p in _LICENSES.values()))
+    return bool(_UNCLEAR.search(line) and not _ALTERNATIVE.search(line) and not _INDIRECT.search(line)
+                and any(re.search(rf"\b(?:{p})\b", line, re.I) for p in _LICENSES.values()))
 
 
-def _degree_floor(lines, posting):
-    """Only a floor shared by all accepted education routes can block a job."""
-    levels = []
-    for line in lines:
-        if _OPTIONAL_CRITERION.search(line):
-            continue
-        if _EXPERIENCE_ROUTE.search(line):
-            return 0
-        if _ALTERNATIVE.search(line):
-            continue
-        level = degree_requirement(line, posting)
-        if not level:
-            continue
-        if _UNCLEAR.search(line) or _INDIRECT.search(line):
-            continue
-        # An experience-only route can appear on either side of OR. A
-        # conditional discount ("with an MS, one year") isn't itself a floor.
-        routes = re.split(r"\s+or\s+|;\s*", line, flags=re.I)
-        if len(routes) > 1 and any(not degree_levels(r) and re.search(r"\b(?:years?|yrs?)\b", r, re.I) for r in routes):
-            continue
-        if _DISCOUNT.search(line):
-            continue
-        levels.append(level)
-    return min(levels, default=0)
+def degree_warning(posting, degree):
+    names = ("", "a bachelor's", "a master's", "a doctorate")
+    for mode, paragraph in qualification_sections(posting):
+        for line in _criterion_parts(paragraph):
+            level = min(degree_levels(line), default=0)
+            if level <= degree or _INDIRECT.search(line):
+                continue
+            target = names[level] + (" degree" if level < 3 else "")
+            if mode == "preferred" or _OPTIONAL_CRITERION.search(line):
+                verb = "Prefers"
+            elif re.search(r"\b(?:not required|in lieu of)\b", line, re.I):
+                continue
+            elif _UNCLEAR.search(line) or _ALTERNATIVE.search(line) or re.search(r"\b(?:if|counts? towards?)\b", line, re.I):
+                return line, f"Check whether {target} is required."
+            else:
+                verb = "Asks for"
+            listed = f" Your resume lists {names[degree]}." if degree else ""
+            return line, f"{verb} {target}.{listed}"
 
 
-def credential_gap(required, facts, degree, *, posting=""):
-    """Check common credential families. Leave field equivalency to the evidence review."""
+def selection_block(posting, assessment):
+    """Only license and cohort decisions need the original résumé evidence."""
+    saved = assessment.get("credential_block")
+    if saved and (line := saved.get("requirement")) and document_gap([line], ()):
+        # Reuse the original evidence only while its requirement still applies.
+        if line in qualification_inputs(posting)[0]:
+            return saved
+    if (check := clearance_check(posting)) and check[0] == _HELD_NOTE:
+        return dict(reason=check[0], requirement=check[1])
+
+
+def credential_gap(required, facts, *, posting=""):
+    if gap := document_gap(required, facts):
+        return gap
+    if (check := clearance_check(posting or "\n".join(required))) and check[0] == _HELD_NOTE:
+        return check
+
+
+def document_gap(required, facts):
     facts = list(facts)
-    lines = [s for line in required for s in _criterion_parts(line)]
-    floor = _degree_floor(lines, posting)
-    for line in lines:
+    for line in (s for part in required for s in _criterion_parts(part)):
         if _ALTERNATIVE.search(line) or _OPTIONAL_CRITERION.search(line):
             continue
         if _cohort_gap(line, facts):
             return "Required graduation date is undocumented.", line
-        if level := _held_clearance(line):
-            pattern = {"top secret": r"top secret|TS/SCI", "ts/sci": r"TS/SCI", "secret": r"secret|TS/SCI"}.get(
-                level, r"clearance|TS/SCI")
-            if not any(re.search(rf"\b(?:{pattern})\b", f, re.I) and re.search(r"clearance|TS/SCI", f, re.I)
-                       and not _CLEARANCE_EXCEPTION.search(f) and not _UNFINISHED.search(f) and not _INDIRECT.search(f) for f in facts):
-                return "Required security clearance is undocumented.", line
-        minimum = None if _DISCOUNT.search(line) or _UNCLEAR.search(line) else degree_requirement(line, posting)
-        # An explicit doctoral route can narrow the generic term "advanced degree".
-        if minimum == floor and re.search(r"\b(?:ph\.?d\.?|doctorate)\s+or\s+(?:ABD|all[- ]but[- ]dissertation)\b", line, re.I) and not (
-            degree_levels(re.sub(r"\badvanced degree\b", "", line, flags=re.I)) & {1, 2}
-        ):
-            if degree < 3 and not any(_ABD.search(f) and not _INDIRECT.search(f)
-                                      and not _UNFINISHED.search(re.sub(r"\b(?:candidate|student)\b", "", f, flags=re.I))
-                                      for f in facts):
-                return "Required PhD or all-but-dissertation status is undocumented.", line
-            minimum = None
-        if minimum and minimum == floor and degree < minimum:
-            label = ("", "bachelor's degree", "master's degree", "doctorate")[minimum]
-            return f"Required {label} or higher is undocumented.", line
         names = [name for name, pattern in _LICENSES.items() if re.search(rf"\b(?:{pattern})\b", line, re.I)]
         if names and not _UNCLEAR.search(line) and not _INDIRECT.search(line) and not re.search(
             r"\b(?:support|advise|CPA firm|pursuing|towards?|may|obtain\w*|ability to earn|eligible|"

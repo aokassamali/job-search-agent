@@ -337,7 +337,7 @@ def run_pilot(db_path: Path, config: Path, baselines, sources, key, *, max_recor
     if any(path.resolve() == db_path.resolve() for path in baselines):
         raise ValueError("Use separate benchmark and baseline databases.")
     pairs = search_pairs(config)
-    policy = load_filter_policy(config)
+    policy = load_filter_policy(config, db_path)
     now = clock()
     result = {}
     with connect_db(db_path) as db, (httpx.Client(timeout=45) if client is None else client) as http:

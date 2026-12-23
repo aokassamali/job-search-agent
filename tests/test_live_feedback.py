@@ -759,15 +759,14 @@ def test_experience_is_specific_to_a_completed_degree_route(score_posting, degre
     assert result["fit"] == fit
 
 
-def test_research_mandatory_degree_and_years_are_both_checked_before_early_exit(score_posting):
-    result, attempts = score_posting(
+def test_research_specialist_years_still_checked_without_degree_block(score_posting):
+    result, _ = score_posting(
         RESEARCH, track="mle", title="Senior Operations Research Scientist",
         method="Operations Associate Jan 2018 – Jan 2023. Used linear programming to allocate credit.",
     )
-    assert (result["track"], result["work_alignment"], result["fit"]) == ("ds", 9, 3)
-    assert "master's degree" in result["reason"] and "3 years of optimization" in result["reason"]
-    assert all(q in RESEARCH for q in result["evidence"]) and len(result["evidence"]) == 2
-    assert len(attempts) == 1
+    assert (result["track"], result["work_alignment"]) == ("ds", 9)
+    assert result["fit"] < 8 and "optimization" in result["reason"]
+    assert "credential" not in result["assessment"]["components"]["limits"]
 
 
 @pytest.mark.parametrize(("method", "origin", "qualified"), [
@@ -797,15 +796,6 @@ def test_compensation_preference_is_independent_of_fit(score_posting):
 
 
 @pytest.mark.parametrize(("requirement", "credential", "missing"), [
-    ("Master's in economics", "BA in Economics", True),
-    ("You hold a graduate degree in statistics", "Bachelor of Arts", True),
-    ("BS required, MS preferred", "B.A. in Economics", False),
-    ("MS required, PhD preferred", "BA in Economics, Boston, MA", True),
-    ("MS or PhD in mathematics", "Bachelor of science", True),
-    ("Ph.D. or master's degree", "Master of Science", False),
-    ("PhD required", "PhD candidate", True),
-    ("A master's degree\nor equivalent industry experience", "BA in Economics", False),
-    ("Preferred qualifications\nMaster's degree", "BA in Economics", False),
     ("CPA preferred", "BA", False),
     ("CPA required", "CPA candidate", True),
     ("Active CPA required", "Worked with a CPA on audits", True),
@@ -841,22 +831,16 @@ def test_irrelevant_bullets_cannot_establish_direct_method_match(score_posting):
     assert attempts[1]["displayed_evidence"] == {"requirement": 1, "resume_id": "method"}
 
 
-@pytest.mark.parametrize(("degree", "expected"), [
-    ("Bachelor of Science", 3), ("Master of Science", 3), ("PhD in mathematics", 8),
-    ("ABD in mathematics", 8), ("PhD candidate (ABD)", 8), ("PhD candidate", 3),
-])
-def test_parenthesized_qualifications_distinguish_doctoral_route_from_preferred_years(score_posting, degree, expected):
+def test_parenthesized_qualifications_keep_preferred_years_separate(score_posting):
     body = (
         "Responsibilities\nDesign pricing experiments.\nWhat you need (Minimum Qualifications):\n"
         "Advanced degree (PhD or ABD) in a quantitative field\n"
         "Successful completion of interview required to meet job qualifications\n"
         "Extra strengths (Preferred Qualifications):\n6+ years of experience in analytics"
     )
-    result, _ = score_posting(body, degree=degree)
-    assert result["fit"] == expected and result["years_required"] is None
+    result, _ = score_posting(body, degree="Bachelor of Science")
+    assert result["fit"] == 8 and result["years_required"] is None
     assert "interview" not in str(result["assessment"]["checks"])
-    if expected == 3:
-        assert "PhD or all-but-dissertation" in result["reason"]
 
 
 def test_definition_duty_gets_substantive_review_but_accountability_still_matters(score_posting):

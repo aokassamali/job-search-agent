@@ -23,11 +23,7 @@
       "max_daily": 1
     }
   },
-  "location": {
-    "radius_miles": 50,
-    "core_markets": ["sf_bay", "san_diego", "nyc", "chicago", "seattle"],
-    "markets": ["nyc", "central_nj", "south_jersey", "seattle", "boston", "chicago", "nova", "dc", "austin", "dallas", "houston", "raleigh", "atlanta", "los_angeles", "orange_county", "san_diego", "twin_cities", "denver", "boulder", "colorado_springs", "fort_collins", "sf_bay"]
-  },
+  "location": {"scope": "us"},
   "nextplay": {
     "enabled": true,
     "phrases": ["data analyst", "data scientist", "product analyst", "product analytics", "growth analyst", "decision scientist", "business operations", "strategic finance", "machine learning engineer", "operations research analyst"]

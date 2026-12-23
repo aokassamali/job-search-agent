@@ -176,7 +176,7 @@ def test_duties_can_add_business_track_with_or_without_a_title_match(stored_job,
         (
             "Applied AI Architect", "Albany, NY",
             "Build model serving systems.\nDesign model evaluation pipelines.",
-            "outside_location", ("mle",),
+            "eligible", ("mle",),
         ),
         (
             "Account Executive", "Fremont, CA",
@@ -270,7 +270,7 @@ def test_uncertain_location_requires_a_qualifying_location_before_triage(stored_
     assert decision.location_status == "uncertain"
 
 
-def test_default_age_is_30_days_and_radius_is_50_miles(policy):
+def test_default_age_is_30_days_and_legacy_radius_still_works(policy):
     assert policy.max_age_days == 30
     assert policy.radius_miles == 50
     assert classify_location("San Francisco, CA", "", radius_miles=15) == "outside"

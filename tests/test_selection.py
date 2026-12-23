@@ -314,7 +314,7 @@ def test_underfilled_shortlist_counts_each_eligible_miss_once(database, sample_d
     add_score("Mostly reporting", fit=9, alignment=5)
     add_score("Weak on both", fit=6, alignment=4)
     add_score("Different track", track="other", fit=2, alignment=3)
-    add_score("Outside commuting range", fit=6, alignment=4, location="Albany, NY")
+    add_score("Outside the US", fit=6, alignment=4, location="London, UK")
     add_score("Expired score", fit=3, alignment=2, scored=NOW - timedelta(days=20))
     acted = add_score("Skipped earlier", fit=3, alignment=2)
     with connect_db(database) as connection:
@@ -387,7 +387,7 @@ def test_select_excludes_skipped_out_of_area_and_expired_scores(database, sample
     skipped = add_score("Data Analyst Skipped", fit=9)
     add_score("Data Analyst Expired", fit=9, scored=NOW - timedelta(days=14, seconds=1))
     add_score("Data Analyst Recently Scored Old Posting", fit=10, alignment=10, posted="2026-10-01")
-    add_score("Data Scientist Albany", fit=9, track="ds", location="Albany, NY")
+    add_score("Data Scientist Toronto", fit=9, track="ds", location="Toronto, Canada")
     retained = add_score(
         "Data Analyst Retained", posted="2026-11-11T00:00:00Z", scored=NOW - timedelta(days=14),
     )
@@ -404,6 +404,34 @@ def test_select_uses_latest_score_instead_of_old_fit(database, sample_data, add_
     _score(database, downgraded, "second-model", "da", 6, NOW)
     result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
     assert result.picks == ()
+
+
+def test_recheck_posting_without_changing_scores_or_deliveries(database, sample_data, add_score):
+    cfg = sample_data.parent / "config.yaml"
+    sent, pending = [add_score("Data Analyst " + name) for name in ("Cedar", "Maple")]
+    initial = select_daily(database, cfg, set(), now=NOW)
+    assert [p.job_id for p in initial.picks] == [sent, pending]
+    degree, sponsored, held = [add_score("Data Analyst " + name) for name in ("Fir", "Pine", "Birch")]
+    with connect_db(database) as db:
+        db.execute("UPDATE picks SET delivered_at=? WHERE job_id=?", (NOW.isoformat(), sent))
+        for job in (sent, pending, held):
+            db.execute("UPDATE jobs SET raw_text='Clearance Required: Secret' WHERE id=?", (job,))
+        for job, text, reason in [
+            (degree, "A doctorate is required.", "Required doctorate or higher is undocumented."),
+            (sponsored, "Secret clearance required, or ability to obtain one.", "Required security clearance is undocumented."),
+        ]:
+            db.execute("UPDATE jobs SET raw_text=? WHERE id=?", (text, job))
+            block = dict(reason=reason, requirement=text)
+            db.execute("UPDATE job_scores SET reason=?,assessment=? WHERE job_id=?",
+                       (reason, json.dumps(dict(credential_block=block, match=.71)), job))
+        before = db.execute("SELECT * FROM job_scores ORDER BY job_id").fetchall()
+    for _ in range(2):
+        result = select_daily(database, cfg, set(), now=NOW)
+        assert {p.job_id for p in result.picks} == {sent, degree, sponsored}
+        assert not any("undocumented" in p.reason for p in result.picks)
+    with connect_db(database) as db:
+        assert db.execute("SELECT * FROM job_scores ORDER BY job_id").fetchall() == before
+        assert db.execute("SELECT rank, delivered_at FROM picks WHERE job_id=?", (sent,)).fetchone() == (1, NOW.isoformat())
 
 
 def test_experience_limit_rechecks_cached_scores_and_unsent_picks(database, sample_data, add_score):
@@ -724,6 +752,8 @@ def test_stretch_configuration_validation(sample_data, tmp_path, setting, value)
 
 @pytest.mark.parametrize("seats", [0, 1, 2, 3])
 def test_one_independent_stretch_with_probability_threshold(database, sample_data, add_score, seats):
+    from jobagent import today
+    from jobagent.pipeline.filters import load_filter_policy
     from jobagent.pipeline.selection import delivery_picks, save_delivery
     cfg = sample_data.parent / "config.yaml"
     for i in range(seats):
@@ -740,12 +770,17 @@ def test_one_independent_stretch_with_probability_threshold(database, sample_dat
     for i, (work, fit, prob, match, date) in enumerate(candidates):
         key = add_score(f"Data Analyst Stretch {i}", fit=fit, alignment=work, posted=date)
         assessment = {"match": match, "distributions": {"fit": [0]*5+[1-prob, prob, 0, 0, 0]}}
-        if i == 6:
-            assessment["credential_block"] = {"reason": "Required license"}
         with connect_db(database) as db:
+            if i == 6:
+                db.execute("UPDATE jobs SET raw_text='Active TS/SCI clearance' WHERE id=?", (key,))
+            if i == 0:
+                db.execute("UPDATE jobs SET raw_text='A doctorate is required.' WHERE id=?", (key,))
+                assessment["credential_block"] = {"reason": "Required doctorate or higher is undocumented."}
             db.execute("UPDATE job_scores SET assessment=? WHERE job_id=?", (json.dumps(assessment), key))
     selection, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
     assert len(selection.picks) == seats
     assert [p.job_id for p in selection.stretches] == [seats+1]
     assert save_delivery(database, selection, NOW) == {"picks": seats, "stretches": 1}
+    cards = today.respond(database, load_filter_policy(cfg), {"action": "list"}, now=NOW)["picks"]
+    assert [c["id"] for c in cards if c["stretch"]] == [seats + 1]
     assert not delivery_picks(database, cfg, now=NOW, live_at=NOW)[0].stretches

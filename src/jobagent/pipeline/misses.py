@@ -111,7 +111,7 @@ def _limit_line(limits):
 
 def recheck_summary(db_path, config, day=None):
     """Read old Qwen recheck records only. Nemotron never overwrites those rows."""
-    policy, rules = load_filter_policy(config), selection_rules(config)
+    policy, rules = load_filter_policy(config, db_path), selection_rules(config)
     day = day or datetime.now(policy.timezone).date()
     start = datetime.combine(day, datetime.min.time(), tzinfo=policy.timezone)
     end = start + timedelta(days=1)
@@ -172,7 +172,7 @@ def recheck_summary(db_path, config, day=None):
 
 def miss_summary(db_path, config, day):
     """Inspect scores still present in the run window, including replacement scores."""
-    policy, rules = load_filter_policy(config), selection_rules(config)
+    policy, rules = load_filter_policy(config, db_path), selection_rules(config)
     versions, fit, gaps, limits = Counter(), Counter(), Counter(), Counter()
     passes = []
     reviewed = moved_up = moved_down = 0
@@ -241,7 +241,7 @@ def miss_summary(db_path, config, day):
 
 
 def _sample(db_path, config, day, per_fit):
-    policy, rules = load_filter_policy(config), selection_rules(config)
+    policy, rules = load_filter_policy(config, db_path), selection_rules(config)
     bands = {score: [] for score in (rules.fit - 1, rules.fit - 2) if score > 0}
     for row in _window(db_path, day, (rules.fit - 1, rules.fit - 2)):
         if not json.loads(row["assessment"]).get("credential_block") and row["work_alignment"] >= _work_floor(row, policy, rules):
@@ -277,7 +277,7 @@ def _summary(fit, rows, limit):
 
 def recent_misses(db_path, config, *, now=None):
     """Inspect exactly the one-point misses counted by selection, without probing any link."""
-    policy, rules = load_filter_policy(config), selection_rules(config)
+    policy, rules = load_filter_policy(config, db_path), selection_rules(config)
     current = now or datetime.now(UTC)
     rows = []
     with connect_db(db_path, read_only=True) as db:
@@ -285,15 +285,16 @@ def recent_misses(db_path, config, *, now=None):
         selection_pool(db, policy, rules, current, near_misses=rows)
     lines = [f"Recent unshown · {len(rows)} at fit {rules.fit - 1}/10 · work threshold met · links not checked"]
     for row in sorted(rows, key=lambda r: _rank_key(r, set(), current, policy.timezone)):
+        place = policy.display_location(row["location"], row["raw_text"], row["work_mode"])
         lines.append(f"#{row['id']} · {public_text(display_label(row['company']), 80)} · {public_text(display_label(row['title']), 120)} · "
-                     f"work {row['work_alignment']}/10 · {public_text(row['location'] or 'Location unspecified', 90)}")
+                     f"work {row['work_alignment']}/10 · {public_text(place or 'Location unspecified', 90)}")
         lines.append("  " + (gap_description(row) or "No reliable gap recorded. Review needed."))
         lines.append("  " + public_text(row["url"], 2048))
     return "\n".join(lines)
 
 
 def audit_misses(db_path, config, day, profile_path, *, per_fit=8, blind=False):
-    mode = load_filter_policy(config).notes
+    mode = load_filter_policy(config, db_path).notes
     bands, sample = _sample(db_path, config, day, per_fit)
     result = [f"{day} · {len(sample)} jobs for review"]
     if not blind:

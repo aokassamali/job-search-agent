@@ -199,6 +199,7 @@ function earlierRow(job) {
     + (job.decision === "later" ? ". You chose Later." : ". Posting still open.");
   const row = button(el("span", "", el("strong", "", job.title), el("span", "company small muted", job.company)),
     () => selectPick(job.id), "line earlier-job");
+  if (job.location) row.children[0].append(el("span", "small muted", job.location));
   if (job.secondLook) row.children[0].append(secondLook(job));
   row.append(el("span", "small muted", note), el("span", "open-label small", "Open"));
   return focusScope(row, "pick", job.id);

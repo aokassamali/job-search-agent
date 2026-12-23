@@ -395,8 +395,8 @@ def test_exact_graduation_cohort_cannot_be_met_with_an_unrelated_job_date(score)
     assert result["assessment"]["checks"][0]["requirement"] == cohort
     assert "graduation date" in result["reason"]
     for date in ("Dec 2026", "May 2027"):
-        assert not credential_gap([cohort], ["BS in Mathematics, expected " + date], 1)
-    assert not credential_gap(["Graduate by May 2027.", "Graduation date of May 2027 preferred."], [], 1)
+        assert not credential_gap([cohort], ["BS in Mathematics, expected " + date])
+    assert not credential_gap(["Graduate by May 2027.", "Graduation date of May 2027 preferred."], [])
     assert cohort not in Requirements.extract(BODY + "\nPreferred qualifications\n" + cohort).required
 
 

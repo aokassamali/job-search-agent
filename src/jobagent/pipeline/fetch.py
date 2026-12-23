@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 
 from jobagent.db import connect_db, initialize_db, save_hiringcafe_job, save_jobs, serialized_stage
+from jobagent.pipeline import exclusions
 from jobagent.pipeline.filters import application_effort
 from jobagent.pipeline.normalize import normalize_job, normalize_posting
 from jobagent.sources import ashby, greenhouse, himalayas, lever, nextplay
@@ -48,6 +49,8 @@ def fetch_boards(db_path: Path, boards: list[Board]) -> list[FetchResult]:
 
 def boards_for_night(db_path: Path, boards: list[Board], limit: int | None, day: date) -> list[Board]:
     """Reuse this night's plan and take the least recently scheduled employers first."""
+    rules = exclusions.load(db_path)
+    boards = [board for board in boards if not rules.check(board.name).excluded]
     if limit is None or not boards:
         return boards
     initialize_db(db_path)
@@ -155,7 +158,10 @@ def ingest_hiringcafe(db_path: Path, feed: HiringCafeFeed, client: HiringCafeCli
 def ingest_boards(db_path: Path, boards: list[Board], client: PublicBoardClient) -> list[FetchResult]:
     initialize_db(db_path)
     results = []
+    rules = exclusions.load(db_path)
     for board in boards:
+        if rules.check(board.name).excluded:
+            continue
         try:
             postings = _FETCHERS[board.ats](board, client)
         except BoardFetchError as error:

@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     qlora.add_argument("--results", type=Path, help="Worker results JSON to compare locally")
     qlora.add_argument("--final", action="store_true", help="Lock the development run and use held-out employers")
     show = commands.add_parser("show-job", help="Read complete stored postings and their links offline")
+    show.add_argument("--config", type=Path, default=Path("config.yaml"))
     show.add_argument("ids", type=_positive_int, nargs="+", metavar="ID")
     opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
     opening.add_argument("url", help="Exact public Himalayas listing URL")
@@ -322,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
             return 1
         if args.command == "show-job":
-            return _show_jobs(db_path, args.ids)
+            return _show_jobs(db_path, args.ids, load_filter_policy(args.config))
         if args.command == "audit-misses":
             from jobagent.pipeline.misses import audit_misses, miss_summary, recent_misses, recheck_summary
             if args.recent:
@@ -493,7 +494,8 @@ def _preview_matches(db_path, config, day=None, *, near_misses=False):
             print(f"#{job_id} · excluded · link {status}")
         print(f"Separate review · {len(stretches)} verified stretch")
     for row in rows + stretches:
-        text = (f"#{row['id']} · {display_label(row['company'])} · {display_label(row['title'])} · {row['location'] or 'Location unspecified'} · "
+        place = policy.display_location(row["location"], row["raw_text"], row["work_mode"])
+        text = (f"#{row['id']} · {display_label(row['company'])} · {display_label(row['title'])} · {place or 'Location unspecified'} · "
                 f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
         if "match" in (assessment := json.loads(row["assessment"])):
             text += f" · match {assessment['match']:.1%}"
@@ -509,7 +511,7 @@ def _preview_matches(db_path, config, day=None, *, near_misses=False):
             print("".join(c for c in line if c.isprintable()))
 
 
-def _show_jobs(db_path, job_ids):
+def _show_jobs(db_path, job_ids, policy):
     # Source descriptions are untrusted. Keep paragraphs but not terminal escape codes.
     missing = False
     with connect_db(db_path, read_only=True) as db:
@@ -520,6 +522,7 @@ def _show_jobs(db_path, job_ids):
                 missing = True
                 continue
             company, title, location, url, body = row
+            location = policy.display_location(location, body)
             text = f"#{job_id} · {company} · {title}\n{location or 'Location unspecified'}\n{url}\n\n{body}\n"
             print("".join(c if c == "\n" or c.isprintable() else " " for c in text))
     return int(missing)
@@ -604,7 +607,8 @@ def _fetch(db_path: Path, board_config: Path | None, config: Path, source: str) 
 
 
 def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
-    decisions = filter_database(db_path, load_filter_policy(config_path))
+    policy = load_filter_policy(config_path)
+    decisions = filter_database(db_path, policy)
     eligible = [decision for decision in decisions if decision.eligible]
     rejected = Counter(decision.reason for decision in decisions if not decision.eligible)
     if json_output:
@@ -620,6 +624,7 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
                     "url": decision.job.posting.url,
                     "reason": decision.reason,
                     "tracks": decision.tracks,
+                    "location": policy.display_location(decision.job.posting.location, decision.job.posting.raw_text),
                     "location_status": decision.location_status,
                     "match_source": decision.match_source,
                     "ats": decision.ats,
@@ -641,7 +646,7 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
         print(f"  {decision.job.id}  {display_label(posting.company)} — {display_label(posting.title)} [{tracks}]")
         if decision.pay_label:
             print(f"      {decision.pay_label}")
-        print(f"      {posting.location or 'Location missing'} ({location_status}), {decision.ats}, {decision.effort} effort")
+        print(f"      {policy.display_location(posting.location, posting.raw_text) or 'Location missing'} ({location_status}), {decision.ats}, {decision.effort} effort")
         print(f"      {'Source: Himalayas · ' if posting.source == 'himalayas' else ''}{posting.url}")
 
 

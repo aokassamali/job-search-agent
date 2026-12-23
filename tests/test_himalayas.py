@@ -43,6 +43,12 @@ def listed(i, **changes):
     return {**item, **changes}
 
 
+def test_himalayas_country_codes_are_not_us_states(sample_data):
+    policy = load_filter_policy(sample_data.parent / "config.yaml")
+    _, job = _parse_job(posting(1, locationRestrictions=["CA"], description="US employees receive USD $96,000."))
+    assert policy.location_status(job.location, job.raw_text) == "outside"
+
+
 def test_guid_deduplicates_without_stripping_source_attribution(database):
     item = listed(1)
     assert _store_page(database, str(DAY), "analytics", 1, page(1, [item])) == (1, 1)

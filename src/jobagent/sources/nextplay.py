@@ -56,7 +56,7 @@ def feeds_for(db: Path, config: Path) -> list[Feed]:
     phrases = settings.get("phrases")
     if not isinstance(phrases, list) or not phrases or not all(text(t) for t in phrases):
         raise ValueError("Set nextplay.phrases to a list of job searches.")
-    return [Feed(load_filter_policy(config), tuple(dict.fromkeys(t.strip() for t in phrases)))]
+    return [Feed(load_filter_policy(config, db), tuple(dict.fromkeys(t.strip() for t in phrases)))]
 
 
 @dataclass
@@ -291,7 +291,8 @@ def _detail(payload, card):
     if not bands and isinstance(obj.get("basesalary"), dict):
         base = _object(obj["basesalary"])
         bands.append(annual_band(base.get("min"), base.get("max"), base.get("currency"), base.get("period")))
-    posting = RawPosting(data["title"], url, description, tuple(locations), data["posted"], encode_bands(bands))
+    posting = RawPosting(data["title"], url, description, tuple(locations), data["posted"], encode_bands(bands),
+                         workplace_type=data["mode"])
     ats, _ = application_effort(url)
     job = normalize_job("nextplay", data["company"], None if ats == "unknown" else ats, posting)
     if job is None:
@@ -396,7 +397,7 @@ def _pending(db, feed, day):
             card["title"], "; ".join(card["location"]), card["mode"], card["years"], feed.policy
         )
 
-    return sorted(ready, key=order)
+    return sorted((r for r in ready if not feed.policy.excluded.check(r[1]["company"]).excluded), key=order)
 
 
 def _store_detail(db, card, first_seen, job, result, feed, now):

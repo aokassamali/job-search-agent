@@ -214,7 +214,7 @@ def candidate_parts(line: str) -> list[str]:
 
 
 _SENTENCE = re.compile(
-    r"(?<!\b\w\.)(?<!ph\.d\.)(?<!phd\.)(?<=[.!?])\s+(?!shortlisted (?:candidates|applicants)\b)|\s+[-•]\s+", re.I,
+    r"(?<!\b\w\.)(?<!ph\.d\.)(?<!phd\.)(?<=[.!?])\s+(?!shortlisted (?:candidates|applicants)\b)|(?<=[^\s:])[ \t]+[-•][ \t]+", re.I,
 )
 
 
@@ -223,7 +223,7 @@ def _criterion_parts(line):
     # together and keep the retained wording verbatim for evidence verification.
     pieces = _SENTENCE.split(line)
     if _OPTIONAL_CRITERION.search(line) or _NEGATED.search(line) or "clearance" in line.lower():
-        pieces = [p for s in pieces for p in re.split(r";\s*|(?<=required),\s+(?:but )?", s, flags=re.I)]
+        pieces = [p for s in pieces for p in re.split(r";\s*|(?<=required),\s+(?!or\b)(?:but )?", s, flags=re.I)]
     if not (_NEGATED.search(line) or _OPTIONAL_CRITERION.search(line) or _DEGREE.search(line) or _BOILERPLATE.search(line)
             or _CREDENTIAL.search(line) or "clearance" in line.lower()
             or any(administrative_criterion(s) or _PROMOTIONAL.match(s) for s in pieces)):
@@ -241,7 +241,7 @@ def _criterion_parts(line):
 _DEGREES = (
     r"undergraduate degree|bachelor(?:['’]?s)?|b\.?(?:a|sc?)",
     r"master(?:['’]?s|(?=\s+(?:degree|of|in)\b))|(?:advanced|(?:post)?graduate) degree|"
-    r"m\.?(?:sc|b\.?a)|m\.[as]|m[as](?=\s+(?:degree|in|of|or (?:ph\.?d|doctorate|m[as]|mba))\b|/(?:phd|ms|ma|mba)\b)",
+    r"m\.?b\.?a|m\.[as]|(?:m[as]|m\.?sc)(?=\.?\s+(?:degree|in|of|or (?:ph\.?d|doctorate|m[as]|mba))\b|/(?:phd|ms|ma|mba)\b)",
     r"ph\.?d|doctorate|doctoral degree",
 )
 _DEGREE = re.compile(r"\b(?:" + "|".join(f"({p})" for p in _DEGREES) + r")\b", re.I)
@@ -292,13 +292,7 @@ def degree_levels(text: str) -> set[int]:
     return {m.lastindex for m in _DEGREE.finditer(text) if m.lastindex}
 
 
-def degree_requirement(text: str, posting: str = "") -> int | None:
-    # Splitting off a preference can remove the only academic context for
-    # a bare abbreviation, as in "MS required, PhD preferred".
-    if re.fullmatch(r"M[AS] required", text, re.I) and re.search(
-        rf"\b{re.escape(text)},\s+(?:but )?(?:Ph\.?D|doctorate|MBA|master['’]?s)\b", posting, re.I,
-    ):
-        return 2
+def degree_requirement(text: str) -> int | None:
     start = re.sub(r"^(?:(?:you (?:have|hold|possess)|an?|completed|minimum|earned|education:?)\s+)*", "", text, flags=re.I)
     if _DEGREE.match(start) or re.search(r"\b(?:degree|must (?:have|hold|possess)|required|requires?|mandatory)\b", text, re.I):
         return min(degree_levels(text), default=None)
@@ -359,12 +353,15 @@ def _tenure_floor(clause: str, degree: int | None) -> tuple[float, bool] | None:
     return min(minima, default=None)
 
 
+_CONTINUED = re.compile(r"(?:\bor|^(?:security )?clearance|\bclearance[^:\n]*:|clearance required for start:\s*no|when relevant, include:)$", re.I)
+
+
 def _joined_lines(role: str) -> list[str]:
-    # Keep multiline alternatives together, preserving the original posting text for evidence.
+    # Keep alternatives and clearance fields together, preserving the original text for evidence.
     lines = []
     for line in section_lines(role):
         text = _clean(line.strip())
-        if lines and (not text or re.match(r"or\b", text, re.I) or re.search(r"\bor\s*$", lines[-1], re.I)):
+        if lines and (not text or re.match(r"or\b", text, re.I) or _CONTINUED.search(_clean(lines[-1]))):
             lines[-1] += line
         elif text:
             lines.append(line)
@@ -420,12 +417,11 @@ def exceeds_experience_limit(description: str, ceiling: float, scored_minimum: f
     return experience_requirement(description, above=ceiling) is not None
 
 
-def qualification_inputs(role: str) -> tuple[list[str], str]:
-    """Keep substantive duties and mandatory qualifications across section order and formatting."""
-    mode, required, duties = "duties", [], []
+def qualification_sections(role: str):
+    """Share heading scope with the display checks, including preferred education."""
+    mode = "duties"
     parts = _joined_lines(role)
-    # A heading-free posting can mix company prose, duties and requirements in
-    # a single paragraph. Classify each original sentence independently.
+    # Classify unsectioned postings one sentence at a time.
     if not any(required_heading(_clean(s)) or _PREFERRED_HEADING.fullmatch(_clean(s))
                or _ROLE_HEADING.fullmatch(_clean(s)) for s in parts):
         parts = [sentence for part in parts for sentence in _SENTENCE.split(part)]
@@ -433,11 +429,24 @@ def qualification_inputs(role: str) -> tuple[list[str], str]:
         line = _clean(part)
         if required_heading(line):
             mode = "required"
-        elif _PREFERRED_HEADING.fullmatch(line) or _AFTER_QUALIFICATIONS.match(line) or _END_HEADING.match(line):
+        elif _PREFERRED_HEADING.fullmatch(line):
+            mode = "preferred"
+        elif _AFTER_QUALIFICATIONS.match(line) or _END_HEADING.match(line):
             mode = "skip"
         elif _ROLE_HEADING.fullmatch(line):
             mode = "duties"
+        elif re.search(r"\bclearance[^:\n]*:|^(?:security )?clearance[*_]*\n", line, re.I):
+            mode = "required"
+            yield mode, line
         elif mode != "skip":
+            yield mode, line
+
+
+def qualification_inputs(role: str) -> tuple[list[str], str]:
+    """Keep substantive duties and mandatory qualifications across section order and formatting."""
+    required, duties = [], []
+    for mode, line in qualification_sections(role):
+        if mode != "preferred":
             # Preserve the mandatory side of lines like "BS required, MS preferred".
             clauses = (part for duty in candidate_parts(line) for part in _criterion_parts(duty))
             for part in clauses:
@@ -456,9 +465,6 @@ def qualification_inputs(role: str) -> tuple[list[str], str]:
                     explicit = (re.search(r"\b(?:years?|yrs?)\b", value, re.I) and experience_requirement(value)) or (
                         degree_requirement(value) or re.search(
                             r"\b(?:active|current|existing|valid)\b.{0,30}\b(?:clearance|licen[cs]e|CPA|CFA|RN)\b", value, re.I))
-                if re.search(r"\b(?:experience (?:will|can|may) (?:also )?be considered|"
-                             r"(?:also )?consider .{0,65}\bwith (?:industry|research|work) experience)\b", value, re.I):
-                    explicit = True
                 (required if mode == "required" or explicit else duties).append(value)
     return required, "\n".join(duties)
 
@@ -482,7 +488,7 @@ def _criterion(raw):
         return ""
     # Keep short mixed lists like "Git, SQL" after excluding tools-only lines.
     if (_DEGREE.search(line) or _CREDENTIAL.search(line) or _EVERYDAY.search(line)
-            or re.search(r"\bclearance\b|^M[AS] required$", line, re.I)):
+            or re.search(r"\bclearance\b", line, re.I)):
         return line
     if len(words(line).split()) < 3 and not _ACTION.match(line) and not _QUALIFICATION.search(line):
         return ""

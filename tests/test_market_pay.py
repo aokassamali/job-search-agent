@@ -21,8 +21,8 @@ from jobagent.sources.hiringcafe_mcp import detail_posting, searches_for
 
 
 @pytest.fixture
-def cfg(sample_data):
-    return sample_data.parent / "config.yaml"
+def cfg(metro_config):
+    return metro_config
 
 
 @pytest.mark.parametrize("location", [

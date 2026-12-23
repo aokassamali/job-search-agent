@@ -14,7 +14,8 @@ from jobagent.pipeline.descriptions import experience_minimum
 from jobagent.pipeline.filters import EligibilityDecision, TrackRule, application_effort, evaluate_job, filter_database, load_filter_policy
 from jobagent.pipeline.freshness import freshness
 from jobagent.pipeline.matching import Requirements
-from jobagent.pipeline.qualifications import credential_gap, documented_degree
+from jobagent.pipeline.us_locations import arrangement, resolve_us
+from jobagent.pipeline.qualifications import credential_gap
 from jobagent.release import RELEASED, SECOND_LOOK
 from jobagent.pipeline.selection import seat_tier, selection_pool, selection_rules, verify_finalists
 from jobagent.providers import nemotron
@@ -149,24 +150,11 @@ def _incomplete(path, day, tiers):
 
 def _work_mode(decision):
     posting = decision.job.posting
-    location = posting.location or ""
-    if re.search(r"\bhybrid\b", location, re.I):
-        return "hybrid"
-    if re.search(r"\bon[ -]?site\b", location, re.I):
-        return "onsite"
-    if decision.location_status == "us_remote" or re.search(r"\bremote\b", location, re.I):
+    if decision.location_status == "us_office":
+        return resolve_us(posting.location, posting.raw_text).mode
+    if decision.location_status == "us_remote":
         return "remote"
-    text = posting.raw_text
-    if re.search(r"\b(?:[1-4]|one|two|three|four) days?(?: (?:per|a) week)? in (?:the |our )?office\b", text, re.I):
-        return "hybrid"
-    match = re.search(
-        r"\b(hybrid|on[ -]?site|remote) (?:work(?:ing)? )?(?:role|schedule|position|arrangement|job|workplace)\b|"
-        r"\b(?:position|role|work arrangement|work schedule|job) (?:is |will be )?(?:fully )?(hybrid|on[ -]?site|remote)\b|"
-        r"\b(?:fully|100%) (remote)\b", text, re.I)
-    if match:
-        mode = next(value for value in match.groups() if value).lower()
-        return "onsite" if mode.startswith("on") else mode
-    return None
+    return arrangement(posting.location or "", posting.raw_text)
 
 
 def _score_job(model, decision, profile, rubrics, floor):
@@ -176,7 +164,7 @@ def _score_job(model, decision, profile, rubrics, floor):
     probabilities = model.predict(context, item)
     odds = nemotron.match(probabilities, floor)
     facts = profile.facts.values()
-    credential = credential_gap(Requirements.extract(job.raw_text).required, facts, documented_degree(facts), posting=job.raw_text)
+    credential = credential_gap(Requirements.extract(job.raw_text).required, facts, posting=job.raw_text)
     assessment = dict(scorer=nemotron.NAME, head_sha256=model.fingerprint, distributions=probabilities, match=odds)
     if credential:
         assessment["credential_block"] = dict(reason=credential[0], requirement=credential[1])
@@ -191,6 +179,7 @@ def _input_key(job):
 
 
 def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, fresh_only=False, rechecks_only=False):
+    policy = policy.for_database(db_path)
     day = policy.pick_date(now)
     with connect_db(db_path, read_only=True) as db:
         too_long = dict(db.execute("""SELECT job_id,fingerprint FROM triage_checkpoints
@@ -208,6 +197,12 @@ def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, fresh_onl
             continue
         # Use the same ordered track matching as new postings, regardless of posting age.
         current = evaluate_job(job, policy, cutoff=now - timedelta(days=policy.max_age_days), delivered=True)
+        if current.reason == "excluded_employer":
+            continue
+        if policy.scope == "us":
+            status = current.location_status or policy.location_status(job.posting.location, job.posting.raw_text)
+            if status in ("outside", "uncertain"):
+                continue
         if current.tracks:
             groups[-1].append(current)
         elif track in {t.name for t in policy.tracks}:
@@ -234,7 +229,7 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
                     now=None, server=None, report_calls=None, report_score=None, rechecks_only=False,
                     fresh_only=False, skip_ids=(), report_deferred=None):
     now = now or datetime.now(UTC)
-    policy, rules = load_filter_policy(config_path), selection_rules(config_path)
+    policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     day = policy.pick_date(now)
     groups = scoring_queue(db_path, policy, now, skip_ids=skip_ids, rescore=rescore,
                            fresh_only=fresh_only, rechecks_only=rechecks_only)

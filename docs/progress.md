@@ -26,7 +26,7 @@
 
 ## Milestone 3
 
-- Set the default age window to 21 days. Eligibility now requires US remote or a listed place within 50 straight-line miles of the Fremont 94539 reference point.
+- Set the default age window to 21 days. Eligibility now requires US remote or a listed place within 50 straight-line miles of the search center.
 - Added local structured triage using up to ten resume facts and the matching track rubrics. Stored scores carry literal posting evidence. The model is constrained to supplied quotes and resume IDs, and an invalid response is retried once.
 - The test suite passed all 97 cases, including 20 fixture responses and a fabricated quote that was rejected before saving a score.
 - The five live feeds returned 883 unique listings. Five reached triage and all five produced valid scores on the first attempt using a local Qwen2.5 3B model and the private resume profile. Two MLE listings scored 4. The other three were classified outside the allowed track.
@@ -106,7 +106,7 @@
 
 ## Milestone 7 — HiringCafe discovery
 
-- The scheduled and manual fetch commands now search HiringCafe for analytics, data science, ML, and business/finance roles. Four daily searches alternate between US remote and the configured Fremont radius. Defaults allow five results per search and 32 total HTTP requests per local search day. Only public search arguments and job IDs go upstream. Full descriptions are scored locally.
+- The scheduled and manual fetch commands now search HiringCafe for analytics, data science, ML, and business/finance roles. Four daily searches alternate between US remote and the configured search radius. Defaults allow five results per search and 32 total HTTP requests per local search day. Only public search arguments and job IDs go upstream. Full descriptions are scored locally.
 - On December 10, 2026, eight company boards supplied 1,276 unique openings. HiringCafe added 20 full descriptions from 20 additional employers in 26 HTTP requests. A same-day repeat of the four searches added zero jobs and used zero additional MCP requests. A second combined fetch on the replay database recognized all 1,302 source results and added zero rows.
 - Two postings on day 30 initially fell outside the intake window because their date-only values had been interpreted as midnight UTC. With source date precision preserved, 19 of the 20 HiringCafe roles passed the local screen on the same snapshot, bringing the total from 16 to 35. Ten qualified by proximity and nine by US remote. One role missed the title and duties screen. These figures measure intake. The owner's resume and Discord were not used for the live check.
 - All 227 tests and the wheel build passed. Coverage includes both source orders for overlapping jobs, five-to-six schema migration with scores and Discord history, capped concurrent requests, rate limits across restarts, a posting removed between search and detail retrieval, incomplete descriptions, and retry of an interrupted track without a false empty digest.
@@ -823,7 +823,9 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 
 **Reviewed on 2026-12-22.** The full suite passed again outside the sandbox with real sockets (1,734 tests). On the owner's PC the installed scorer matched the research distributions on 20 of 20 work and 20 of 20 fit examples (largest gap 0.026). It needs about 4.6 GB of graphics memory at ten layers.
 
-**Known gaps.** The text rule for degrees and clearances was corrected twice and still misjudges some postings. On 1,129 open jobs it blocks 69 (143 with the previous rule). At least 9 of those are preferences or alternatives, and at least 7 postings with a real requirement get through. All 7 blocked jobs that Nemotron had rated received a fit of 1, so the rule rarely decides a pick. In a follow-up sample Nemotron gave a fit of 1 to 20 of 25 degree blocks, but it doesn't treat a missing clearance as disqualifying (fits of 6 and 7 among four missed postings). None of the seven missed postings reached 7/7. Next step: consider a **Check first** warning for degrees and keep the block for clearances. Some company boilerplate still appears under **Main requirements**.
+**Known gaps.** The earlier degree and clearance rule misjudged some postings even after two corrections. On 1,129 open jobs it blocked 69 (143 with the previous rule). At least 9 of those were preferences or alternatives, and at least 7 postings with a real requirement got through. All 7 blocked jobs that Nemotron had rated received a fit of 1, so the rule rarely decides a pick. In a follow-up sample Nemotron gave a fit of 1 to 20 of 25 degree blocks, but it doesn't treat a missing clearance as disqualifying (fits of 6 and 7 among four missed postings). None of the seven missed postings reached 7/7. Some company boilerplate still appears under **Main requirements**.
+
+**Decision on 2026-12-22.** Degrees belong in **Check first** and never block selection. The clearance rule blocks a pick only when the posting requires a clearance up front.
 
 - Nemotron 3.5 Decision 8B scores complete postings with a private rank-eight layer. Revision 6 alone competes for seats. Earlier scores and delivery receipts stay in schema 29. Undecided jobs on Today upgrade first in place. The new path replaces the 4c criteria-change screen, its separate ten-job close-match recheck and Qwen scoring checkpoints. Historical Qwen scoring remains available for explicit research comparisons.
 - Complete every freshness tier before picking from it, order by match odds, and reserve up to 400 attempts across stages and restarts. Defer overlong inputs until they change. The optional reviewer breaks ties only within the same tier and odds. Use four threads in place of the sweep’s six.
@@ -861,3 +863,63 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 - Decode company names and titles at intake and on saved displays. Preserve feed keys, prior aliases and scores. With `selection.include_freelance_gigs = false`, exclude explicit freelance AI training or output review and count `freelance_gig` in coverage.
 - On 2026-12-22 all 1,734 tests passed with one pytest process under `nice -n 19 ionice -c3`. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed.
 - The sandbox denied TCP sockets. The HTTP fixtures used temporary local pipes outside the repository. Real sockets, a live browser, Discord, the private layer and postings, and GPU inference remain unchecked. No live installation or scoring ran.
+
+## Site 4e
+
+**Reviewed on 2026-12-22.** The owner chose nationwide office searches. On a private copy with saved and cached postings, 1,731 passed every filter compared with 1,173 before the change. The first version dropped 67 previously eligible jobs. After the fixes below only one is still out, and its label limits it to another state.
+
+- The shipped location scope accepts on-site and hybrid jobs anywhere in the US. Remote eligibility depends on explicit residence restrictions and state-only labels. A remote city prompts a check when residence is unclear. An available US office still qualifies. Existing metro and radius configurations remain supported.
+- Shared checks resolve US offices and state lists, foreign code collisions and missing location evidence. The $80,000 annual base-pay floor uses eligible sites. Today and the CLI show US locations first, including known work arrangements. Coverage counts outside and uncertain jobs separately.
+- HiringCafe uses the United States for each hybrid/on-site search. Its remote searches and budgets are unchanged. FreeHire and Headcount already search nationally, Himalayas uses US remote and time-zone restrictions, Next Play searches by title and the direct boards have no metro filter.
+- Fictional cache tests verify that earlier location exclusions can enter the next import without a request. The same posting in three US cities produces identical Nemotron inputs and match odds. Schema 29, score revision 6, freshness order, the 400-job cap, three seats, stretch and second looks are unchanged.
+- On 2026-12-22 all 1,856 tests passed in one pytest process started with `nice -n 19 ionice -c3`. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed.
+- The sandbox denied TCP sockets, so fake HTTP servers used temporary local pipes outside the repository. Real sockets, live feeds, a browser, Discord, private inventory counts and GPU scoring remain unchecked. No live import or service restart ran.
+
+### Degree and clearance decision
+
+**Reviewed on 2026-12-22.** The degree reminders read correctly on a sample of private postings. The first clearance rule matched 43 of 67 hand-labeled postings, which led to the field fixes below.
+
+- Removed the degree floor, cross-line education route checks and nearby wording lookup. Nemotron judges fit. A higher degree appears first under **Check first**, with distinct wording for requests, preferences and uncertain requirements. Keep the existing experience, licensing and exact graduation-date checks.
+- Evaluate each clearance clause separately. An offer to sponsor or accept the ability to obtain a clearance gets a reminder. A separate requirement for a current clearance still blocks selection. Conditional wording prompts a question.
+- Selection rechecks regular, stretch and reserved candidates against the posting. Tests cover stale blocks, newly required clearances, unchanged revision 6 scores and preserved receipts. No schema change or rescore is needed.
+- The spec, setup instructions, public examples and 4e notes describe eligibility without attributing personal qualifications or residence to anyone.
+- All 1,848 tests passed with one pytest process under `nice -n 19 ionice -c3`, including a 59-case wording table. The only warning was the Discord dependency’s `audioop` deprecation. `git diff --check` passed.
+- TCP sockets were unavailable in the sandbox. Fake HTTP fixtures used temporary local pipes. Real sockets, live browser rendering, Discord, private postings and profiles, and live model scoring remain unchecked. No live rescore, database migration or service restart ran.
+
+### Site 4e review fixes
+
+**Reviewed on 2026-12-22.** All previously eligible offices and remote city jobs returned. New York City labels, US options alongside Canada and nationwide work authorization needed the follow-up below.
+
+- A plain US city counts as an office even when the description mentions remote work. Only a fully remote role with a residence limit that rules out the supported region can override a plain city. Conditional statements do not set work mode.
+- Remote city labels retain the city and state on Today. When residence is unclear, **Check first** asks whether the person can live elsewhere. State-only labels, explicit residence rules, distance limits and complete lists of approved states still guide selection.
+- Accept city and county pairs, state codes before cities and known cities in building labels. Nationwide and multiple-state remote listings can use explicit US pay or US work authorization as evidence. Foreign island names no longer supply a false state or country match.
+- Fictional regression tests cover office eligibility, mixed office and remote labels, and selection and display with unchanged saved scores.
+- All 1,920 tests passed in one pytest process under `nice -n 19 ionice -c3`. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed.
+- TCP sockets were unavailable in the sandbox. Fake HTTP fixtures used temporary local pipes. Real sockets, live feeds, browser rendering, Discord delivery and the effect on private inventory counts remain unchecked. No live import, rescore or service restart ran.
+
+### Clearance field review fixes
+
+**Reviewed on 2026-12-22.** The rule matches 62 of the 67 hand-labeled postings. The five misses are mostly postings that name both a current clearance and permission to obtain one.
+
+- Read a clearance label and its next value as one statement, including bullets and flattened fields. Keep the original wording for evidence. A new clearance field ends a preferred section.
+- Distinguish an existing clearance from eligibility, sponsorship and permission to obtain one. An existing level still takes precedence over a later upgrade. A named type with no clearance required to start gets the obtain reminder. Ask only about conditional requirements.
+- Ignore negative values, preferences, unrelated uses and application instructions. Require degree context for MSc so a mail stop cannot trigger a graduate degree note.
+- The fictional wording table checks fresh scoring, selection with a stored assessment and the note shown under **Check first**.
+- All 1,987 tests passed with one pytest process under `nice -n 19 ionice -c3`, including 126 credential cases. A separate check of the 106 clearance-related examples without an added requirements heading gave the same results. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed.
+- TCP sockets were unavailable in the sandbox, so fake HTTP fixtures used temporary local pipes. Private postings, real sockets, live scoring, browser rendering and Discord delivery remain unchecked. No live rescore or service restart ran.
+
+### Site 4e and clearance review follow-up
+
+- Remote city and state pairs for New York and Washington, DC keep the city reminder. A state-only remote label still follows the residence rule. Honor a general approved list before a narrower hourly list, US options alongside Canada and nationwide work authorization for any employer.
+- Recognize a spaced T S/SCI level and separate a clearance requirement from the next commute clause in flattened postings. All 482 location and scorer tests passed before starting Site 4f.
+
+## Site 4f
+
+**Reviewed on 2026-12-22.** On private postings the matcher agreed with an independent reference except for one entry in the private file, which was corrected. All 2,060 tests passed again in two halves, and the demo pages passed the browser check.
+
+- Added private employer and industry exclusions on 2026-12-22. See [setup](setup.md#exclude-employers-and-industries) for the file format. A missing file leaves all employers eligible for the normal checks. Invalid rules stop the run without printing the private entries.
+- Check names and posting text before scoring, new Practice draws and selection, including previously scored candidates and stretch jobs. Preserve existing deliveries, saved scores and application history. Skip excluded employer boards and contact requests.
+- Exceptions apply across groups. A weak mention quotes only the matched posting text under **Check first**. Nightly health and coverage give a single count including current cached records rejected before import.
+- On 5,000 fictional postings of about 4,800 characters with one rule group and a weak mention in every fifth posting, the compiled matcher took 0.37 seconds. No real exclusions or inventory were used.
+- All 2,060 tests passed in one pytest process under `nice -n 19 ionice -c3`. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed. Schema 29 and score revision 6 are unchanged.
+- The sandbox denied TCP sockets. Fake HTTP fixtures used temporary local pipes outside the repository. Real sockets, live feeds and contact providers, browser rendering, Discord delivery, GPU scoring and private inventory remain unchecked. No live import or service restart ran.

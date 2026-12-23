@@ -82,13 +82,13 @@ class Record:
     aliases: tuple[str, ...]
 
 
-def _record(source, key, company, title, url, description, locations, posted, seen, ats, bands, aliases, expires=None):
+def _record(source, key, company, title, url, description, locations, posted, seen, ats, bands, aliases, expires=None, mode=""):
     if not text(key):
         raise ValueError(f"{source} returned a job without a stable ID.")
     title, company = text(title), text(company)
     # Preserve missing links in quality metrics even though normal ingestion requires one.
     raw = RawPosting(title or "(missing)", url or "https://invalid.example/", description, tuple(locations),
-                     text(posted), encode_bands(bands))
+                     text(posted), encode_bands(bands), workplace_type=text(mode))
     job = normalize_job(source, company or "(missing)", ats or None, raw)
     if not job:
         raise ValueError(f"Invalid {source} record.")
@@ -122,7 +122,7 @@ def freehire_record(row: dict) -> Record:
                    row.get("posted_at"), row.get("created_at"), ats, [band],
                    [native_alias(ats, row.get("external_id"), company),
                     "" if safe_url(row.get("apply_url")) else "link:posting_only"],
-                   expiry)
+                   expiry, mode)
 
 
 def _known(obj, key, default=""):
@@ -178,4 +178,4 @@ def headcount_record(row: dict) -> Record:
     return _record("headcount", row.get("job_id"), company, title, link, description, locations,
                    min(dates, default=""), row.get("job_first_seen_at"),
                    text(posts[0].get("source")) if posts else "", bands, aliases,
-                   0 if row.get("postings") and not posts else None)
+                   0 if row.get("postings") and not posts else None, arrangement)

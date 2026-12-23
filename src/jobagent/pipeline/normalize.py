@@ -55,6 +55,10 @@ def normalize_job(source: str, company: str, ats: str | None, posting: RawPostin
         [_normalized_key(company), _normalized_key(title), sorted(locations)],
         ensure_ascii=False,
     )
+    # The feed's work arrangement is display metadata, outside the identity key.
+    labels = list(locations.values())
+    if posting.workplace_type.casefold() == "hybrid":
+        labels = [v if re.search(r"\bhybrid\b", v, re.I) else f"{v} (Hybrid)" for v in labels]
     pay = posting.salary_bands
     if pay is None:
         schedule = posting.employment_type + "\n" + posting.description if posting.employment_type else ""
@@ -63,7 +67,7 @@ def normalize_job(source: str, company: str, ats: str | None, posting: RawPostin
         source=source,
         company=display_label(company),
         title=display_label(title),
-        location="; ".join(locations.values()) or None,
+        location="; ".join(labels) or None,
         url=url,
         ats=ats,
         posted_at=_publication_date(posting.published_at),
