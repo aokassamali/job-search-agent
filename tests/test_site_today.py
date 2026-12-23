@@ -294,7 +294,7 @@ def test_delivered_cards_lazy_description_pay_and_evidence(database, act, monkey
         assert not item["why"] and not item["gaps"] and not item["unfinished"] and "Unverified" not in str(item)
 
 
-def test_resume_excerpt_uses_config_directory_and_only_cited_facts(database):
+def test_resume_excerpt_uses_database_directory_and_only_cited_facts(database):
     config = demo.seed(database)
     settings = json.loads(config.read_text())
     settings["selection"]["notes"] = "model"
@@ -302,7 +302,7 @@ def test_resume_excerpt_uses_config_directory_and_only_cited_facts(database):
     folder = config.parent / "settings"
     folder.mkdir()
     config = config.rename(folder / "config.yaml")
-    resume = folder / "master_resume.yaml"
+    resume = database.with_name("master_resume.yaml")
     fact = "Earlier projects involved reporting. Built SQL and Python dashboards " + "for large teams " * 10
     bullets = [{"id": "cited-id", "text": fact}, {"id": "uncited-id", "text": "Ignore me."}]
     resume.write_text(json.dumps(dict(bullets=bullets)))
@@ -324,6 +324,42 @@ def test_resume_excerpt_uses_config_directory_and_only_cited_facts(database):
         resume.unlink()
         assert why() == [dict(line=line, excerpt=None)]
     assert ".excerpt { display: block" in (SITE / "today.css").read_text()
+
+
+@pytest.mark.parametrize("endpoint, job", [(TODAY, {"id": 1}), (TRACKER, {"ref": "1"})])
+def test_site_checks_resume_beside_database_for_both_pages(database, endpoint, job):
+    config = demo.seed(database)
+    folder = config.parent / "settings"
+    folder.mkdir()
+    config = config.rename(folder / "config.yaml")
+    resume = database.with_name("master_resume.yaml")
+    resume.write_text(json.dumps({"bullets": [{"id": "school", "text": "Bachelor of Science in Botany."}],
+                                  "professional_experience_years": 2}))
+    text = "Required\nMaster's degree required.\nAbility to obtain a clearance.\n4+ years of experience."
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=1", (text,))
+        scores = db.execute("SELECT * FROM job_scores ORDER BY rowid").fetchall()
+    with client(database, config) as http:
+        def gaps():
+            response = http.post(endpoint, json=dict(action="detail", **job))
+            assert response.status_code == 200
+            return response.json()["gaps"]
+
+        clearance = "Needs a security clearance you'd have to obtain."
+        assert [entry["note"] for entry in gaps()] == [
+            "Asks for a master's degree. Your resume lists a bachelor's.", clearance,
+            "Asks for 4+ years. Your resume lists 2.",
+        ]
+        expected = [
+            {"line": "Ability to obtain a clearance.", "note": clearance},
+            {"line": "Your resume file couldn't be read, so years, tools and degrees weren't compared."},
+        ]
+        resume.unlink()
+        assert gaps() == expected
+        resume.write_text("invalid profile")
+        assert gaps() == expected
+    with connect_db(database) as db:
+        assert db.execute("SELECT * FROM job_scores ORDER BY rowid").fetchall() == scores
 
 
 @pytest.mark.parametrize("category", GAPS)

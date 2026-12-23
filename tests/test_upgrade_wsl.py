@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import subprocess
 import sys
 import time
 from unittest.mock import Mock
@@ -51,6 +52,18 @@ case "$2" in
 esac
 """
 
+SYSTEMD_RUN = """#!/bin/sh
+set -eu
+echo "$*" >> calls
+read state pid code < unit
+test "$state" = active
+if test -n "${SCORER_FAILURE:-}"; then
+    echo "$SCORER_FAILURE" >&2
+    exit 1
+fi
+echo '6200 MiB free on the GPU.'
+"""
+
 UV = """import os, sys
 from pathlib import Path
 from jobagent.db import connect_db, initialize_db
@@ -84,7 +97,7 @@ def install(tmp_path, sample_data, postings, monkeypatch, capfd):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(sample_data.parent / "src"))
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
-    for name in ("CHANGE", "DIRTY", "STOP_STATE", "STOP_EXIT"):
+    for name in ("CHANGE", "DIRTY", "STOP_STATE", "STOP_EXIT", "SCORER_FAILURE"):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "bin").mkdir()
     git = f"""#!/bin/sh
@@ -94,7 +107,8 @@ case "$1" in
     *) exit 2 ;;
 esac
 """
-    for name, code in (("git", git), ("systemctl", SYSTEMCTL), ("uv", f"#!{sys.executable}\n" + UV)):
+    for name, code in (("git", git), ("systemctl", SYSTEMCTL), ("systemd-run", SYSTEMD_RUN),
+                       ("uv", f"#!{sys.executable}\n" + UV)):
         program = tmp_path / "bin" / name
         program.write_text(code)
         program.chmod(0o700)
@@ -173,7 +187,10 @@ def test_upgrade_from_26_to_29(install, tmp_path, initial, stop, expected):
     error, log, calls = run(initial=initial, STOP_STATE=stop, STOP_EXIT="1" if stop.startswith("failed") else "0")
     assert error is None, log
     assert calls == expected + ["sync --locked", "run --offline --no-sync jobagent init",
-                                "run --offline --no-sync --env-file .env jobagent contacts", "start", "is-active"]
+                                "run --offline --no-sync --env-file .env jobagent contacts", "start", "is-active",
+                                f"--user --wait --pipe --collect --quiet --working-directory={Path.cwd()} "
+                                f"{tmp_path / 'bin/uv'} run --offline --no-sync jobagent scorer check --quick"]
+    assert "6200 MiB" in log and "Warning" not in log
     assert "schema 29 verified" in log and "http://127.0.0.1:9832/" in log
     assert "applied jobs · 1 -> 1" in log
     for name in ("jobs", "feedback", "picks", "stretch_picks", "job_scores", "application_links",
@@ -189,6 +206,27 @@ def test_upgrade_from_26_to_29(install, tmp_path, initial, stop, expected):
     with connect_db(database) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (29,)
         assert db.execute("SELECT ref FROM older_applications").fetchall() == [("1",)]
+
+
+@pytest.mark.parametrize("failure", ["the NVIDIA tool nvidia-smi was not found", "systemd-run was not found", "timed out"])
+def test_scorer_warning_leaves_verified_service_running(install, tmp_path, monkeypatch, failure):
+    _, run = install
+    if failure == "systemd-run was not found":
+        (tmp_path / "bin/systemd-run").unlink()
+    elif failure == "timed out":
+        original = subprocess.run
+
+        def timeout(command, **kwargs):
+            if command[0] == "systemd-run":
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return original(command, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", timeout)
+    error, log, calls = run(SCORER_FAILURE=failure)
+    assert error is None and calls.count("stop") == 1
+    assert Path("unit").read_text().startswith("active ")
+    assert "Warning" in log and "tonight's jobs won't be scored" in log and failure in log
+    assert "Upgrade interrupted" not in log and "recovery" not in log
 
 
 @pytest.mark.parametrize("state", ["failed 0 1", "failed 88 143", "active 88 143", "deactivating 0 143"])

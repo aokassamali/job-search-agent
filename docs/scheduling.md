@@ -60,6 +60,13 @@ python3 ops/upgrade-wsl.py
 
 The script accepts schemas 24 through the checked-out version (currently 29). It stops the service, verifies a private SQLite backup and checks that no tracked table lost rows and the count of distinct applied jobs stayed the same. It starts the scheduler and checks for HTTP 200 on the saved loopback port without sending the access key. Keep the backup directory private. Its `release` file records the **upgrade commit**. New installations accept exit status 143 after SIGTERM. The upgrade also handles older units that report this exit as failed with no remaining main process.
 
+Once the service is ready, the upgrade runs `jobagent scorer check --quick` in the systemd user environment. A failed check, a 30-second timeout or a missing `systemd-run` prints a warning. The new service stays up and the upgrade exits successfully. After [troubleshooting Nemotron](setup.md#install-the-nemotron-scorer), repeat the check from the checkout.
+
+```sh
+systemd-run --user --wait --pipe --collect --quiet --working-directory="$PWD" \
+  "$(command -v uv)" run --offline --no-sync jobagent scorer check --quick
+```
+
 ## Upgrade recovery
 
 Keep the service stopped and close all other clients. If the script could not confirm a stop, check `systemctl --user status jobagent.service` first. If the backup was never verified, migration did not start. Resolve the stop or backup problem and rerun the upgrade. Never restore an incomplete backup.
@@ -138,7 +145,8 @@ To run just the site in the terminal, use `uv run --offline --no-sync jobagent s
 - When several nights were missed, the scheduler fetches the latest due night once. It publishes older **already saved picks** locally under their original dates without sending old notices.
 - Failed boards and unfinished aggregator requests within their daily allowances retry at 15-minute intervals until local delivery or a new nightly cycle is due. HiringCafe remembers completed searches, downloaded jobs, its request budget, and any provider cooldown. A partial run can deliver qualifying picks from completed work. An empty list waits for the scheduled fetch and triage to finish within their budgets. If Discord is unavailable, the notice retries separately every 15 minutes for the rest of the local day.
 - One night allows 400 Nemotron jobs, including visible upgrades and interrupted attempts. SQLite reserves each attempt before inference. A partial tier cannot fill seats. Each request has a 300-second timeout. Invalid results are set aside. Overlong or truncated inputs are deferred until the text changes.
-- Local inventory and provider pages share a Nemotron worker. It stops before the slower source fetch and restarts only if needed. If startup fails, the scheduler still fetches the boards and retries scoring every 15 minutes until 06:30 Pacific. It then posts one health line and explains the failure on Today. The morning notice still reports follow-ups.
+- Local inventory and provider pages share a Nemotron worker. It stops before the slower source fetch and restarts only if needed. If startup fails, the scheduler still fetches the boards and retries scoring every 15 minutes until 06:30 Pacific. Health and Today show the reason. The morning notice mentions the owner and includes the failure, any jobs and follow-ups, and the site link.
+- After fixing the problem, run `uv run --offline --no-sync jobagent triage` that day. A complete run clears the warning from Today and health, even at the 400-job cap. The run history keeps the reason. Using `--limit` or `--recheck-misses` leaves the warning in place, as does another scorer outage. No second daily notice goes out.
 - After the child exits, wait up to 30 seconds for GPU recovery. A memory change is logged in the private last-run file `data/logs/nemotron.log`. Saved scores stand.
 - The default `selection.notes` value of `"rules"` skips Qwen and all pending-notes reporting. The site builds the checks when a job opens. Model notes sometimes cited unrelated résumé passages.
 - Only with `selection.notes` set to `"model"` and at least 5,000 MiB free, Qwen can prepare notes for up to 20 jobs before 06:45. Health reports the count and reason for pending notes. Unfinished jobs can get notes the next night.

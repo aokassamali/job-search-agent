@@ -9,6 +9,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from threading import Thread
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ from jobagent.pipeline.qualifications import missing_ownership
 from jobagent.pipeline.selection import delivery_picks, save_delivery, select_daily
 from jobagent.providers import nemotron as native
 from jobagent.providers.local import ContextLimit, LocalModelError
-from jobagent.scheduler import Pipeline, empty_message, read_stages
+from jobagent.scheduler import Night, Pipeline, Result, empty_message, read_stages
 from jobagent.sources.boards import Board
 
 # The reference sweep is deliberately outside the installed package.
@@ -230,6 +231,68 @@ def test_refuse_missing_install_and_low_memory(installed, monkeypatch):
     (installed / "llama-server").unlink()
     with pytest.raises(native.Unavailable, match="missing"), native.worker(installed):
         pytest.fail("started")
+
+
+@pytest.fixture
+def gpu_paths(tmp_path, monkeypatch):
+    path = tmp_path / "bin"
+    path.mkdir()
+    monkeypatch.setenv("PATH", str(path))
+    wsl = tmp_path / "wsl-nvidia-smi"
+    monkeypatch.setattr(native, "WSL_NVIDIA_SMI", wsl)
+    return path / "nvidia-smi", wsl
+
+
+def test_gpu_tool_prefers_path_then_uses_executable_wsl_copy(gpu_paths):
+    tool, wsl = gpu_paths
+    for binary, free in ((tool, 6700), (wsl, 5300)):
+        binary.write_text(f"#!/bin/sh\necho {free}\n")
+        binary.chmod(0o700)
+    assert native.free_memory() == 6700
+    tool.unlink()
+    assert native.free_memory() == 5300
+    assert os.environ["PATH"] == str(tool.parent)
+    wsl.chmod(0o600)
+    with pytest.raises(native.Unavailable, match="the NVIDIA tool nvidia-smi was not found"):
+        native.free_memory()
+
+
+@pytest.mark.parametrize("failure", ["exit 1", "echo N/A", "timeout"])
+def test_found_gpu_tool_failed(gpu_paths, monkeypatch, failure):
+    tool, wsl = gpu_paths
+    tool.write_text(f"#!/bin/sh\n{failure}\n")
+    tool.chmod(0o700)
+    wsl.write_text("#!/bin/sh\necho 6700\n")
+    wsl.chmod(0o700)
+    if failure == "timeout":
+        def timeout(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        monkeypatch.setattr(native.subprocess, "check_output", timeout)
+    with pytest.raises(native.Unavailable, match="free graphics memory could not be checked"):
+        native.free_memory()
+
+
+@pytest.mark.parametrize("free", [5000, 1234])
+def test_quick_check_never_starts_or_locks_model(installed, monkeypatch, capsys, free):
+    capsys.readouterr()
+    monkeypatch.setattr(native, "free_memory", lambda: free)
+    monkeypatch.setattr(native, "stage_lock", lambda *a, **kw: pytest.fail("model lock"))
+    monkeypatch.setattr(native, "worker", lambda *_: pytest.fail("model load"))
+    assert main(["--data-dir", str(installed), "scorer", "check", "--quick"]) == 0
+    line, = capsys.readouterr().out.splitlines()
+    assert f"{free} MiB" in line and ("low" in line) == (free < native.MIN_FREE)
+
+
+def test_quick_check_validates_files_and_reports_missing_tool(installed, gpu_paths, capsys):
+    args = ["--data-dir", str(installed), "scorer", "check", "--quick"]
+    assert main(args) != 0
+    assert capsys.readouterr().err.strip() == "the NVIDIA tool nvidia-smi was not found"
+    (installed / "fixture.gguf").unlink()
+    assert main(args) != 0
+    assert capsys.readouterr().err.strip() == "the Nemotron model file is missing"
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--reference", "example.json"])
+    assert error.value.code == 2
 
 
 def probabilities(work=7, fit=7, odds=.8):
@@ -480,6 +543,68 @@ def test_retry_until_cutoff_then_one_health_line_and_morning_notice(database, li
         assert not db.execute("SELECT 1 FROM job_scores").fetchone()
 
 
+@pytest.mark.parametrize("mode", ["full", "capped", "limit", "recheck", "unavailable", "before_delivery"])
+def test_manual_triage_retires_only_a_completed_failure(database, live, monkeypatch, mode):
+    live.add(1)
+    reason = "free graphics memory could not be checked"
+    live.answers[1] = native.Unavailable(reason)
+    notify = AsyncMock(return_value="fixture")
+    before_delivery = mode == "before_delivery"
+    start = live.at(6, 30) if before_delivery else live.at(7)
+    assert asyncio.run(live.pipe.tick(notify, clock=lambda: start))
+    failed = read_stages(database, live.day)
+    assert failed["triage"].counts["scoring_failure"] == reason
+    del live.answers[1]
+    yesterday = live.day - timedelta(days=1)
+    Night(database, yesterday, lambda: start).save("local", Result(counts={"scoring_failure": reason}))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return (live.at(6, 45) if before_delivery else live.at(19)).astimezone(tz)
+
+    monkeypatch.setattr("jobagent.cli.datetime", Clock)
+    args = ["--data-dir", str(database.parent), "triage", "--config", str(live.pipe.config),
+            "--profile", str(live.pipe.profile)]
+    if mode == "limit":
+        args.extend(["--limit", "1"])
+    elif mode == "recheck":
+        args.append("--recheck-misses")
+    elif mode == "unavailable":
+        live.answers[1] = native.Unavailable("the Nemotron server stopped responding")
+    elif mode == "capped":
+        with connect_db(database) as db:
+            db.execute("UPDATE runs SET counts=json_set(counts,'$.scores',400) WHERE kind='inference'")
+    assert main(args) == int(mode == "unavailable")
+    stages = read_stages(database, live.day)
+    page = today.respond(database, live.pipe.policy, dict(action="list"), now=Clock.now(UTC))
+    cleared = mode in ("full", "capped", "before_delivery")
+    if cleared:
+        assert stages["triage"].counts["original_scoring_failure"] == reason
+        assert "scoring_failure" not in stages["triage"].counts
+        assert not page["scoringFailure"] and reason not in page["empty"]
+        assert "weren't scored" not in stages["health"].counts["summary"]
+    else:
+        assert stages["triage"] == failed["triage"]
+        assert reason in page["scoringFailure"] == stages["health"].counts["summary"]
+    assert read_stages(database, yesterday)["local"].counts == {"scoring_failure": reason}
+    assert stages.get("notify") == failed.get("notify")
+    assert asyncio.run(live.pipe.tick(notify, clock=lambda: live.at(20)))
+    notify.assert_awaited_once()
+    assert (reason not in read_stages(database, live.day)["health"].counts["summary"]) == cleared
+
+
+def test_manual_triage_leaves_nightly_retry_alone(database, live):
+    live.add(1)
+    live.answers[1] = native.Unavailable("the Nemotron server could not start")
+    assert not asyncio.run(live.pipe.tick(None, clock=lambda: live.at(2)))
+    retry = read_stages(database, live.day)["triage"]
+    assert retry.status == "failed" and retry.counts["startup_error"]
+    del live.answers[1]
+    assert main(["--data-dir", str(database.parent), "triage", "--config", str(live.pipe.config),
+                 "--profile", str(live.pipe.profile)]) == 0
+    assert read_stages(database, live.day)["triage"] == retry
+
 
 def test_notes_budget_is_durable_and_missing_notes_get_next_night(database, live, monkeypatch):
     for i in range(1, 22):
@@ -636,6 +761,13 @@ def test_flat_and_formatted_optional_sections(heading):
 
 @pytest.mark.parametrize("posting,expected", [
     ("A master's degree is required.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("Master's degree required. Experience may not be substituted.", "Asks for a master's degree. Your resume lists a bachelor's."),
+    ("An advanced degree may substitute for experience.", None),
+    ("Master's degree may be substituted for two years of experience.", None),
+    ("or a master's degree in lieu of experience", None),
+    ("An advanced degree can replace up to 2 years of work experience.", None),
+    ("A master's degree in botany may substitute for two years' experience.", None),
+    ("A master's degree is required and a license replaces experience.", "Asks for a master's degree. Your resume lists a bachelor's."),
     ("Master's Degree, preferred", "Prefers a master's degree. Your resume lists a bachelor's."),
     ("Preferred Education: Master's in agronomy.", "Prefers a master's degree. Your resume lists a bachelor's."),
     ("A master's degree might be useful.", "Check whether a master's degree is required."),
@@ -786,6 +918,20 @@ def test_credentials_and_first_warning(posting, expected):
         expected = gap[0]
     assert [w["note"] for w in warnings] == ([expected] if expected else [])
     assert all(w["line"] in posting for w in warnings)
+
+
+@pytest.mark.parametrize("line, note", [
+    ("Ability to obtain a clearance.", "Needs a security clearance you'd have to obtain."),
+    ("Some positions require a clearance.", "Check whether a clearance is required."),
+])
+def test_clearance_without_resume_keeps_quote_and_skips_comparisons(line, note):
+    text = f"Required\n{line}\nMaster's degree required.\n6+ years of experience.\nKnowledge of Tableau."
+    main, warnings = notes.rules(text, None)
+    assert main == notes.rules(text, triage.CandidateProfile({"a": "Used SQL."}, (), 2))[0]
+    assert warnings == [
+        {"line": line, "note": note},
+        {"line": "Your resume file couldn't be read, so years, tools and degrees weren't compared."},
+    ]
 
 
 def test_degree_warning_precedes_other_checks_even_from_preferred_section():

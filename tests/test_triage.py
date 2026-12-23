@@ -287,7 +287,8 @@ def test_recheck_misses_refreshes_later_at_window_boundary_without_delivering(da
     assert discord_bot._daily_notice(database, settings, now)[0] == notice
     row, = today.respond(database, policy, dict(action="list"), now=now)["earlier"]
     assert (row["id"], row["day"], row["decision"], row["close"]) == (1, receipt[1], "later", False)
-    detail = today.respond(database, policy, dict(action="detail", id=1), now=now)
+    detail = today.respond(database, policy, dict(action="detail", id=1), now=now,
+                           resume_path=sample_data / "master_resume.yaml")
     assert detail["fit"] == 8 and not detail["gaps"] and not detail["close"]
 
 

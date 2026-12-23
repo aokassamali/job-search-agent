@@ -520,8 +520,10 @@ class Pipeline:
                 if clock() < cutoff:
                     # Do not publish an empty day or a new health error on every retry.
                     return False
-                name = next(k for k, s in night.stages.items() if s is triaged)
-                triaged = night.save(name, Result(counts={**triaged.counts, "scoring_failure": reason}))
+                # Finalize once. A later tick must not undo a manual catch-up before delivery.
+                if triaged.status != "succeeded":
+                    name = next(k for k, s in night.stages.items() if s is triaged)
+                    triaged = night.save(name, Result(counts={**triaged.counts, "scoring_failure": reason}))
                 complete = True
             # An offline model must not strand already-scored fallback picks at delivery time.
             cached_fallback = (triaged and triaged.status == "failed" and clock() >= morning
@@ -574,6 +576,22 @@ class Pipeline:
             if result.status != "succeeded":
                 return False
         return True
+
+
+def clear_scoring_failure(db: Path, schedule: Schedule, now: datetime):
+    """Retire only a finalized nightly failure for the manual run's local pick date."""
+    day = now.astimezone(schedule.zone).date()
+    with connect_db(db) as conn:
+        changed = conn.execute("""
+            UPDATE runs SET counts=json_remove(json_set(counts, '$.original_scoring_failure',
+                json_extract(counts, '$.scoring_failure')), '$.scoring_failure')
+            WHERE run_date=? AND kind IN ('local','fallback','triage') AND status='succeeded'
+                AND json_extract(counts, '$.scoring_failure') IS NOT NULL
+        """, (day.isoformat(),)).rowcount
+    if changed:
+        night = Night(db, day, lambda: datetime.now(UTC))
+        if "health" in night.stages:
+            night.save("health", Result(counts={"summary": health_line(night, schedule)}))
 
 
 async def update_health(night: Night, schedule: Schedule, report):

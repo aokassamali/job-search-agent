@@ -17,7 +17,7 @@ from jobagent.pipeline import contacts, reviews
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import save_delivery, select_daily
-from jobagent.scheduler import Night, Pipeline, read_stages
+from jobagent.scheduler import Night, Pipeline, Result, read_stages
 from jobagent.sources.boards import Board
 
 
@@ -198,6 +198,15 @@ def test_crash_after_send_recovers_by_author_and_local_day(database, morning, ad
     assert read_stages(database, DAY)["notify"].counts == {"message": str(post.id)}
 
 
+def test_restart_recognizes_previous_release_plain_failure(database):
+    channel = DailyChannel()
+    previous = SimpleNamespace(id=104, author=SimpleNamespace(id=BOT_ID), created_at=NOW,
+                               content="New jobs weren't scored last night because the model file is missing.")
+    channel.posts.append(previous)
+    assert asyncio.run(deliver_daily(channel, database, SETTINGS, NOW, BOT_ID)) == "104"
+    assert channel.posts == [previous]
+
+
 def test_discord_outage_retries_only_notice(database, add, morning, monkeypatch):
     tick, channel = morning
     add()
@@ -231,6 +240,33 @@ def test_follow_up_only_mentions_owner(database, morning, add):
     post, = channel.posts
     assert post.content == "<@101> 1 follow-up due.\nhttp://127.0.0.1:8791/"
     assert post.mentions.to_dict() == {"parse": [], "users": [101]}
+
+
+@pytest.mark.parametrize("fits, due, extra", [
+    ([], False, ""),
+    ([5], True, " 1 follow-up due."),
+    ([8, 6], False, " 1 job and 1 stretch are ready."),
+])
+def test_scoring_failure_always_mentions_owner_once(database, morning, add, fits, due, extra):
+    tick, channel = morning
+    for i, fit in enumerate(fits, 1):
+        add(i, fit=fit)
+    if due:
+        reminder(database, 1)
+    reason = "the NVIDIA tool nvidia-smi was not found"
+    Night(database, DAY, lambda: NOW).save("triage", Result("failed", {"startup_error": reason}))
+    assert tick()
+    post, = channel.posts
+    assert post.content == (f"<@101> New jobs weren't scored last night because {reason}.{extra}\n"
+                            f"http://127.0.0.1:{review_web.DEFAULT_PORT}/")
+    assert post.mentions.to_dict() == {"parse": [], "users": [101]}
+    assert not post.mentions.replied_user
+    # Lose the receipt and Discord's nonce before restarting.
+    del post.nonce
+    with connect_db(database) as db:
+        db.execute("DELETE FROM runs WHERE kind='notify'")
+    assert tick() and channel.posts == [post]
+    assert read_stages(database, DAY)["notify"].counts == {"message": str(post.id)}
 
 
 @pytest.mark.parametrize("count", [1, 2])

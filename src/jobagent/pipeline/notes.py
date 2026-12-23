@@ -218,10 +218,15 @@ def rules(text, profile):
     lines = _lines(text, plan)
     required = [line for line, mandatory in lines if mandatory]
     main = required or [line for line, _ in lines]
-    checks = _rule_checks(lines, profile, text, plan.required) if profile else ()
-    warnings = sorted(checks, key=lambda pair: pair[1][1])
-    return ([dict(line=line) for line in main[:6]],
-            [dict(line=line, note=note) for line, (_, _, note) in warnings[:3]])
+    if profile is None:
+        warnings = []
+        if check := clearance_check(text):
+            warnings.append(dict(line=check[1], note=check[0]))
+        warnings.append(dict(line="Your resume file couldn't be read, so years, tools and degrees weren't compared."))
+    else:
+        checks = sorted(_rule_checks(lines, profile, text, plan.required), key=lambda pair: pair[1][1])
+        warnings = [dict(line=line, note=note) for line, (_, _, note) in checks[:3]]
+    return [dict(line=line) for line in main[:6]], warnings
 
 
 def assess(model, lines, profile, *, timeout=300, posting="", required_lines=None):

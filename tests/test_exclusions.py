@@ -154,7 +154,10 @@ def test_weak_mention_and_later_exclusion_keep_applied_history(database, config,
     policy = load_filter_policy(config)
     save_delivery(database, select_daily(database, config, set(), now=NOW), NOW)
     detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
-    assert detail["gaps"] == [{"line": "This posting mentions WDG. Check whether the work is in an industry you exclude."}]
+    assert detail["gaps"] == [
+        {"line": "Your resume file couldn't be read, so years, tools and degrees weren't compared."},
+        {"line": "This posting mentions WDG. Check whether the work is in an industry you exclude."},
+    ]
     assert "Widgets" not in json.dumps(detail)
     today.respond(database, policy, dict(action="applied", id=1, receipt="a"*32), now=NOW)
     before = tracking.respond(database, policy, dict(action="detail", ref="1"), now=NOW)
@@ -167,6 +170,20 @@ def test_weak_mention_and_later_exclusion_keep_applied_history(database, config,
     monkeypatch.setattr(contacts, "_research", lambda *a: pytest.fail("spent a contact lookup"))
     monkeypatch.setattr(contacts.availability, "cached_check", lambda *a: pytest.fail("spent a link check"))
     assert not contacts.research(database, [1], ZONE, clock=lambda: NOW + timedelta(hours=1))[0].profile
+
+
+def test_clearance_and_unreadable_resume_fit_within_three_notes(database, config, rules):
+    save_jobs(database, [freehire_record(free_row("Juniper", description="Analyze WDG requests.")).job])
+    save_job_score(database, 1, "fixture", score_for("Juniper"))
+    save_delivery(database, select_daily(database, config, set(), now=NOW), NOW)
+    with connect_db(database) as db:
+        db.execute("""UPDATE jobs SET location='Remote, Atlanta, GA',
+                      raw_text='Analyze WDG requests. This job may require a security clearance.' WHERE id=1""")
+    detail = today.respond(database, load_filter_policy(config), dict(action="detail", id=1), now=NOW)
+    assert len(detail["gaps"]) == 3
+    assert detail["gaps"][0]["note"] == "Check whether a clearance is required."
+    assert detail["gaps"][1]["line"] == "Your resume file couldn't be read, so years, tools and degrees weren't compared."
+    assert "Listed as remote in Atlanta" in detail["gaps"][2]["line"]
 
 
 def test_board_rotation_and_direct_fetch_skip_excluded(database, rules, monkeypatch):

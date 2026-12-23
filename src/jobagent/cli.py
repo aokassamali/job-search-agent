@@ -21,7 +21,7 @@ from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
 from jobagent.providers import nemotron
 from jobagent.providers.shortlist import ReviewSettings, sign_in_status
-from jobagent.scheduler import Pipeline, Schedule, deferred_scores, discovery_summary, read_stages
+from jobagent.scheduler import Pipeline, Schedule, clear_scoring_failure, deferred_scores, discovery_summary, read_stages
 from jobagent.service import run_service
 from jobagent.sources import himalayas, nextplay, nextplay_auth
 from jobagent.sources.boards import load_boards, nightly_board_limit
@@ -103,8 +103,10 @@ def main(argv: list[str] | None = None) -> int:
     install = tasks.add_parser("install", help="Record the model and server and copy the private rating layer")
     for name in ("model", "server", "head", "labels"):
         install.add_argument("--" + name, required=True, type=Path)
-    check = tasks.add_parser("check", help="Score a fictional job or compare private reference distributions")
-    check.add_argument("--reference", type=Path)
+    check = tasks.add_parser("check", help="Check the installation or score a fictional job")
+    mode = check.add_mutually_exclusive_group()
+    mode.add_argument("--reference", type=Path, help="Compare private reference distributions")
+    mode.add_argument("--quick", action="store_true", help="Check files and free graphics memory without loading the model")
     commands.add_parser("model-status", help="List llama.cpp devices using the WSL launcher without loading the model")
     np = commands.add_parser("nextplay", help="Manage local Next Play read-only access")
     np.add_argument("action", choices=("login", "status", "logout"))
@@ -212,6 +214,15 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "install":
                 nemotron.install(args.data_dir, args.model, args.server, args.head, args.labels)
                 print(f"Installed {nemotron.NAME}.")
+            elif args.quick:
+                try:
+                    nemotron.load(args.data_dir)
+                    free = nemotron.free_memory()
+                except nemotron.Unavailable as error:
+                    print(error, file=sys.stderr)
+                    return 1
+                note = f" (low, scoring needs {nemotron.MIN_FREE:,} MiB)" if free < nemotron.MIN_FREE else ""
+                print(f"{free} MiB free on the GPU{note}.")
             elif args.reference:
                 return nemotron.check_reference(args.data_dir, args.reference)
             else:
@@ -422,10 +433,13 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "triage":
             profile = args.profile or args.data_dir / "master_resume.yaml"
+            now = datetime.now(UTC)
             summary = triage_database(
                 db_path, args.config, profile, limit=args.limit, rescore=args.rescore, all_eligible=args.all,
-                rechecks_only=args.recheck_misses,
+                rechecks_only=args.recheck_misses, now=now,
             )
+            if args.limit is None and not args.recheck_misses:
+                clear_scoring_failure(db_path, Schedule.load(args.config), now)
             for job_id, error in summary.failed:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
             print(f"Nemotron queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}. "

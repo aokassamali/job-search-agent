@@ -239,6 +239,23 @@ A reply, screen, interview or offer moves the job to **In conversation**.
 - The 17:00 check sends a Discord message only for a likely reply or interview that the owner has not already seen on the site.
 - If Gmail access lapses, the site says so and everything else keeps working.
 
+### When scoring can't start
+
+**Goal** (Site 4g, approved 2026-12-23). On the first night after the switch, the background service could not find `nvidia-smi`, because its search path leaves out the folder where WSL installs it. No jobs were scored. The checks before the switch ran from a terminal, where the tool is found.
+
+- Look for `nvidia-smi` on the search path, then at `/usr/lib/wsl/lib/nvidia-smi`. Give a missing tool and a failed reading different messages.
+- `jobagent scorer check --quick` validates the installed files and reads free graphics memory without loading the model. `ops/upgrade-wsl.py` runs it in the environment systemd gives the service, after the service is up. A failure prints a clear warning and leaves the new release running.
+- When a night's scoring fails, the morning Discord message mentions the owner, gives the reason and links to the site, along with any jobs or follow-ups.
+- A complete manual `jobagent triage` later the same day clears the failure from Today and keeps the original reason in the run record. A `--limit` run or another failure leaves it in place.
+- Today and the tracker read `master_resume.yaml` beside `agent.db`, even when `config.yaml` is in another folder. If the profile is missing or unreadable, keep clearance reminders and show “Your resume file couldn't be read, so years, tools and degrees weren't compared.” This line counts toward the three **Check first** notes. Skip all comparisons that need the profile.
+- A degree offered in place of experience gets no degree warning. Keep the warning for a higher degree the posting asks for. These display rules leave scores, selection and eligibility unchanged.
+
+**Out of scope** includes automatic daytime scoring, a second Discord message after a manual catch-up, schema changes and any change to scores or selection.
+
+**Files** include `providers/nemotron.py`, `scheduler.py`, `discord_bot.py`, `cli.py`, `ops/upgrade-wsl.py`, `review_web.py`, `today.py`, `pipeline/notes.py`, `pipeline/qualifications.py`, [setup](../setup.md) and [scheduling](../scheduling.md).
+
+**Check** with `tests/test_nemotron.py`, the delivery tests and the upgrade tests. Exercise both detail pages through `SiteServer` in `tests/test_site_today.py` with separate config and database folders. Then run the quick check through systemd on the owner's PC and confirm it fails on the previous release and passes on this one.
+
 ## Milestones
 
 Work happens on a branch in a separate worktree, because the live service runs directly from the main checkout. The worktree has no `data/` or `.env`. Tests use temporary databases and fake Discord and Gmail servers. Each milestone also updates the affected guide and `docs/progress.md`. The first one adds these milestones to `DESIGN.md`.
@@ -256,6 +273,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4d | Nemotron chooses the jobs | Compare requests and arithmetic with fictional labels. Verify private reference counts, tier completion, restart limits, distinct openings, a separate stretch, credential routes, both notes modes, encoded names, freelance filtering and board fetch during an outage. |
 | 4e | Anywhere in the US | `tests/test_us_locations.py` checks US and foreign options, remote restrictions, uncertain evidence, cached imports, site pay, Today and unchanged search counts. Check legacy metro rotation too. |
 | 4f | Excluded employers | `tests/test_exclusions.py` checks the private file, text and employer rules, saved candidates, preserved history, skipped requests and aggregate counts. |
+| 4g | When scoring can't start | `tests/test_nemotron.py` finds the GPU tool outside the search path. Delivery tests cover the mention, reason and link. A manual catch-up clears the failure. The quick check runs through systemd on the owner's PC. |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |
