@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-ch="1">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,17 +7,21 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/site.css">
   <link rel="stylesheet" href="/{{page}}.css">
+  {{art_style}}
   <script defer src="/site.js"></script>
   <script defer src="/{{page}}.js"></script>
 </head>
 <body data-page="{{page}}">
+  {{scene}}
   <nav class="side" aria-label="Pages">
-    <div class="brand">Job agent</div>
+    <div class="brand">
+      <svg class="logo-tile" viewBox="-2 -2 15 15" aria-hidden="true"><path d="M10 0h1v11h-1zM0 10h9v1H0zM8 6h1v5H8zM6 6h1v5H6zM4 6h1v5H4zM2 4h1v7H2zM0 4h3v1H0z"/></svg>
+      Jobs
+    </div>
     <strong id="demo" {{demo}}>Demo</strong>
     <a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>Today<span id="left"></span></a>
     <a href="/board"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M10 9v11"/></svg>Board<span id="due" hidden></span></a>
     <a href="/practice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/></svg>Practice</a>
-    <div class="foot"><button id="theme">Use dark theme</button></div>
   </nav>
   <section id="access" role="status">
     <h1>Job agent</h1>
@@ -31,6 +35,19 @@
   </section>
   <div id="workspace" hidden>
 {{content}}
+  </div>
+  <div id="colors" class="color-picker">
+    <button type="button" id="theme" aria-expanded="false" aria-controls="color-menu" title="Change colors">
+      <span id="color-name">Black Cloud, Red Fire</span>
+    </button>
+    <div id="color-menu" role="group" aria-label="Color sets" hidden>
+      <button type="button" value="1">Black Cloud, Red Fire</button>
+      <button type="button" value="2">Yellow Sand, Desolate Dusk</button>
+      <button type="button" value="3">White Snow, Ice Cold</button>
+      <button type="button" value="4">Rosy Cheeks, Gray Hair</button>
+      <button type="button" value="5">Golden Child, Crimson Blood</button>
+      <button type="button" value="6">Unfinished</button>
+    </div>
   </div>
 </body>
 </html>

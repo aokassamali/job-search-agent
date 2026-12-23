@@ -146,7 +146,11 @@ function contact(main,job,p) {
   if (p.due) section.append(note("Follow-up · "+date(p.due)));
   const actions = node("div",null,"actions");
   if (p.profile) actions.append(link(p.profile,"Profile"));
-  if (p.email) section.append(note((p.emailAdded ? "Added by you" : "Provider-verified work email")+" · "+p.email));
+  if (p.email) {
+    const email = note((p.emailAdded ? "Added by you" : "Provider-verified work email")+" · ");
+    email.append(site.emailAddress(p.email));
+    section.append(email);
+  }
   if (p.x) {
     const label = "@" + p.x + (p.xAdded ? " · Added by you" : "");
     actions.append($("demo").hidden ? link("https://x.com/" + p.x,label) :

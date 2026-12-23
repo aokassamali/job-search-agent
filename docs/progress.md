@@ -680,4 +680,20 @@ The shared `suggestions` fixture moved from `tests/test_outreach_drafts.py` to `
 | `test_delivered_cards_lazy_description_pay_and_evidence` | Verify the demo's posting line and matching résumé excerpt without fact IDs. |
 | `test_drawn_job_scores_and_reasons_blind_until_passed` | Verify that cited facts stay hidden during blind Practice and appear after a pass. |
 
-**Round 1 results are pending review.** Recheck the suite with real sockets and the demo controls in a browser.
+**Round 1 passed review on 2026-12-22.** The review reran the full suite with real sockets and all 1,107 tests passed. It repeated the requisition number check: both saved postings kept their titles and scores after a second fetch. In a browser it checked applying after Later, Undo after a reload, adding someone from **Someone else**, resume excerpts, email copying, Board and Practice. There were no page errors.
+
+## Site 3b · Shared theme
+
+The owner approved the design. Today, Board, Practice and the locked page now share six color sets, the logo, Alegreya, square corners and ruled section headings. The picker remembers the choice across pages and open tabs. **Black Cloud, Red Fire** replaces old light and dark preferences. Keyboard focus stays visible and reduced motion turns off color transitions.
+
+- The site serves its own fonts and supports optional local artwork. All site assets use fixed paths under the existing access rules. No data, schema or API changes were needed.
+- Email addresses can break before the @ sign. Copy still puts the plain address on the clipboard.
+- Today's count, badge and next job exclude closed picks. A closed card still opens for **I applied** or **Skip**. The reopening button now reads “Last decision: Applied, TITLE at COMPANY”.
+- Practice keeps the existing rating controls, shortcuts and blind scoring rules. Descriptions use 18px text with 1.55 line spacing, dropping to 17px on narrow screens.
+
+### Site 3b checks
+
+- Added 25 tests in `tests/test_site_theme.py` for contrast, local assets, missing and invalid files, unlisted and traversing paths, font and reading styles, saved choices, cross-tab updates, focus, copying and the two Today changes. No existing tests changed or were removed.
+- The lowest measured text contrast across the six palettes was 4.62 to 1. The offline wheel included all 16 site files byte for byte, including both font subsets and the license.
+- All four scripts passed `node --check`. The full suite passed in four parallel groups with separate temporary directories (203, 182, 440 and 307 tests, 1,132 total). The sandbox blocked sockets, so the local run used temporary pipes. A Node check with a simulated browser also exercised Practice ratings by button and keyboard, including Enter to save and Escape to close the picker.
+- **Review results pending.** Check the full suite with real sockets and compare all four views with the approved design at 1440 and 1100 pixels. Check the picker in two tabs, optional local artwork, keyboard focus, email wrapping and Practice ratings and shortcuts. Rollout remains deferred until after Site 4.
