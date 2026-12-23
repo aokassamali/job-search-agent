@@ -214,6 +214,8 @@ The optional private reference JSON contains an `items` array. Each item supplie
 
 Use a GPU with at least 5,000 MiB free. Nemotron runs locally at nice 19 with four CPU threads, ten GPU layers, an 8,192-token context and a private key on a free loopback port. The worker exits after scoring. For CUDA library discovery see [Check the model runtime](scheduling.md#check-the-model-runtime).
 
+**If scoring can't start**, run `uv run --offline --no-sync jobagent scorer check --quick`. It checks the installed files and reports free GPU memory without loading the model. Below 5,000 MiB it prints a note and still exits successfully. If the tool is missing, check that `nvidia-smi` is executable on `PATH` or at `/usr/lib/wsl/lib/nvidia-smi`. If the memory reading fails, run `nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits` and check for a single number. For failures only in the service, [repeat the check through systemd](scheduling.md#upgrade-an-installed-service).
+
 ### Score eligible jobs
 
 Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Give each accomplishment its own unique ID and describe its scope, including independent project work. The local model sees every resume entry and the full stored posting when assessing qualifications. An optional `provenance` on each bullet identifies employment, an internship, an independent project, education or advisory work. The local reviewer also receives the role and organization metadata. Optional `goals` guide work alignment. You can add private copies of the track rubrics under `data/rubrics/`.

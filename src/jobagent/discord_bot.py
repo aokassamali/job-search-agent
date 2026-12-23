@@ -19,7 +19,7 @@ from jobagent.db import SKIP_REASONS, card_job, save_discord_feedback
 from jobagent.pipeline import annotations, contacts, reviews
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.review_reader import escape, posting_pages, posting_preview
-from jobagent.scheduler import Night, empty_message, read_stages
+from jobagent.scheduler import Night, empty_message, read_stages, scoring_failure
 
 
 _ACTION_LABELS = {"applied": "Applied", "skip": "Skipped", "later": "Later"}
@@ -239,6 +239,8 @@ def _daily_notice(db_path, settings, now):
     stages = read_stages(db_path, day)
     counts = stages["post"].counts
     parts = []
+    if failure := scoring_failure(stages):
+        parts.append(failure)
     jobs, stretches = counts.get("picks", 0), counts.get("stretches", 0)
     # A notice can be retried after a release or undo. Preserve historical
     # stage counts, but describe only deliveries that still exist today.
@@ -283,7 +285,7 @@ async def deliver_daily(channel, db_path: Path, settings: DiscordSettings, now: 
             return str(message.id)
         if message.created_at.astimezone(settings.zone).date() != day:
             continue
-        if (message.content.startswith("No matches today.") or
+        if (message.content.startswith(("No matches today.", "New jobs weren't scored last night because ")) or
                 message.content.startswith(f"<@{settings.owner_id}> ") and "\nhttp://127.0.0.1:" in message.content):
             return str(message.id)
 

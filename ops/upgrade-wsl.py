@@ -226,10 +226,32 @@ def upgrade(folder, release, target, stack):
         raise
 
 
+def check_scorer(uv):
+    command = ["systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet",
+               f"--working-directory={ROOT}", uv, "run", "--offline", "--no-sync",
+               "jobagent", "scorer", "check", "--quick"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=30)
+    except subprocess.TimeoutExpired:
+        reason = "the scorer check timed out after 30 seconds"
+    except FileNotFoundError:
+        reason = "systemd-run was not found"
+    except OSError as error:
+        reason = f"could not run systemd-run ({error.strerror})"
+    else:
+        if result.returncode == 0:
+            print(result.stdout.strip())
+            return
+        reason = result.stderr.strip() or result.stdout.strip() or f"systemd-run exited with status {result.returncode}"
+    print(f"Warning — tonight's jobs won't be scored. Scorer check failed ({reason}). "
+          "The new release is still running.", file=sys.stderr)
+
+
 def main():
     os.chdir(ROOT)
     os.umask(0o077)
-    if not shutil.which("uv") or not DB.is_file() or not Path(".env").is_file():
+    uv = shutil.which("uv")
+    if not uv or not DB.is_file() or not Path(".env").is_file():
         raise RuntimeError("Expected uv, .env and an existing data/agent.db in this WSL installation.")
     release = output("git", "rev-parse", "--verify", "HEAD")
     if output("git", "status", "--porcelain", "--untracked-files=all", "--", "src/jobagent", "pyproject.toml", "uv.lock"):
@@ -250,6 +272,7 @@ def main():
         folder = Path(tempfile.mkdtemp(prefix="jobagent-backup.", dir=Path.home()))
         (folder / "release").write_text(release + "\n")
         upgrade(folder, release, target, stages)
+        check_scorer(uv)
 
 
 if __name__ == "__main__":

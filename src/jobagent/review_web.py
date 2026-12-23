@@ -314,8 +314,9 @@ class SiteServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", grant.port), _Handler)
         try:
             policy = load_filter_policy(config)
-            today = partial(today, resume_path=config.parent / "master_resume.yaml")
-            tracker = partial(tracker, resume_path=config.parent / "master_resume.yaml")
+            resume = Path(db).with_name("master_resume.yaml")
+            today = partial(today, resume_path=resume)
+            tracker = partial(tracker, resume_path=resume)
             self.actions = {"/api/today": (today, policy), "/api/tracker": (tracker, policy),
                             "/api/practice": (practice, config)}
             self.assets = _assets(demo, Path(art_dir) if art_dir is not None else Path(db).parent / "site-art")

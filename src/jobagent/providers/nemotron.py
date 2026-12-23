@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
 from statistics import fmean
 import subprocess
@@ -28,6 +29,7 @@ CONTEXT = 8192
 LAYERS = 10
 THREADS = 4
 MIN_FREE = 5000
+WSL_NVIDIA_SMI = Path("/usr/lib/wsl/lib/nvidia-smi")
 QUESTIONS = {
     "work": "Rate interest in the actual responsibilities given the goals and role rubrics. Ignore qualifications.",
     "fit": ("Rate resume fit using documented qualifications and transferable skills. Distinguish "
@@ -210,8 +212,13 @@ def load(directory):
 
 
 def free_memory():
+    tool = shutil.which("nvidia-smi")
+    if not tool:
+        if not WSL_NVIDIA_SMI.is_file() or not os.access(WSL_NVIDIA_SMI, os.X_OK):
+            raise Unavailable("the NVIDIA tool nvidia-smi was not found")
+        tool = str(WSL_NVIDIA_SMI)
     try:
-        return int(subprocess.check_output(["nvidia-smi", "-i", "0", "--query-gpu=memory.free",
+        return int(subprocess.check_output([tool, "-i", "0", "--query-gpu=memory.free",
                                             "--format=csv,noheader,nounits"], timeout=6, text=True,
                                            stderr=subprocess.DEVNULL).strip())
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

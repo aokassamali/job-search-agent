@@ -923,3 +923,24 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 - On 5,000 fictional postings of about 4,800 characters with one rule group and a weak mention in every fifth posting, the compiled matcher took 0.37 seconds. No real exclusions or inventory were used.
 - All 2,060 tests passed in one pytest process under `nice -n 19 ionice -c3`. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed. Schema 29 and score revision 6 are unchanged.
 - The sandbox denied TCP sockets. Fake HTTP fixtures used temporary local pipes outside the repository. Real sockets, live feeds and contact providers, browser rendering, Discord delivery, GPU scoring and private inventory remain unchecked. No live import or service restart ran.
+
+## Site 4g
+
+**Reviewed on 2026-12-23.** Through systemd on the owner's PC, the previous release failed to read free graphics memory and this one succeeded. All 2,093 tests passed again in two halves with real sockets. A full rating through systemd is still to be checked.
+
+**When scoring can't start, 2026-12-23.** The WSL user service can have a shorter `PATH` than the terminal. Nemotron now tries `nvidia-smi` on that path first, then the executable in `/usr/lib/wsl/lib`. A missing tool and a failed memory reading give different reasons.
+
+- Added `jobagent scorer check --quick` to validate the installed files and read free GPU memory without loading the model. Low memory gives a note. After verifying the service, the [upgrade](scheduling.md#upgrade-an-installed-service) checks scoring through systemd. A failure or timeout warns and leaves the release running.
+- A scoring failure now reaches the owner in the one daily notice with the site link and any picks, stretches or follow-ups. Restart tests cover both the new notice and the old plain failure message.
+- A full manual `triage` for the same local date clears the recorded failure from Today and health, including at the 400-job cap. The run keeps `original_scoring_failure`. Nightly retries, limited runs, rechecks and another scorer outage leave the warning alone.
+- All 636 affected tests passed, then all 2,081 tests passed in one full run under `nice -n 19 ionice -c3`. Four deprecation warnings covered Discord's `audioop` import and Python's `fork()` in three scheduler restart tests. `git diff --check` passed. Schema 29, scores, selection and prompts are unchanged.
+- The sandbox blocked TCP. Temporary local pipes carried the fake HTTP traffic and event loop wakeups. The WSL comparison across releases, real GPU readings and live Discord delivery remain unchecked. No live upgrade, service restart or manual scoring ran.
+
+### Site 4g display follow-up
+
+**2026-12-23.** Today and the tracker now read `master_resume.yaml` beside `agent.db`. The old site looked beside `config.yaml`, which hid **Check first** notes when the two folders differed.
+
+- If the profile is missing or unreadable, keep clearance reminders and explain which comparisons were skipped. The explanation uses one of the three available lines. A degree offered in place of experience gives no warning. A higher degree the posting asks for still does.
+- Tested both detail pages through `SiteServer` with separate folders and a valid, missing or malformed fictional profile. Stored scores stayed unchanged. The display fixes leave selection and eligibility alone.
+- All 817 affected tests passed, followed by all 2,093 tests in one full run under `nice -n 19 ionice -c3`. The same four deprecation warnings appeared. `git diff --check` passed.
+- The sandbox blocked TCP, so the fake HTTP servers and event loop used temporary local pipes. The live site, private profile, browser rendering and real TCP connections remain unchecked. No deployment or live rescore ran.

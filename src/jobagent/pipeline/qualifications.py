@@ -7,7 +7,7 @@ import re
 from jobagent.pipeline.titles import words
 from jobagent.pipeline.descriptions import (
     candidate_parts, degree_levels, qualification_inputs, qualification_sections, _NEGATED, _OPTIONAL_CRITERION, _criterion_parts,
-    _SENTENCE, administrative_criterion,
+    _DEGREE, _SENTENCE, administrative_criterion,
 )
 
 
@@ -120,12 +120,19 @@ def uncertain_credential(line):
                 and any(re.search(rf"\b(?:{p})\b", line, re.I) for p in _LICENSES.values()))
 
 
+_DEGREE_FOR_EXPERIENCE = re.compile(
+    _DEGREE.pattern + r"(?:\s+degree)?(?:\s+in\s+[\w &-]{1,60})?\s+"
+    r"(?:(?:may|can|could|will)\s+(?:substitute for|be substituted for|replace)|"
+    r"substitutes for|replaces|in lieu of|instead of)\s+(?:[\w+’'-]+\s+){0,8}experience\b", re.I,
+)
+
+
 def degree_warning(posting, degree):
     names = ("", "a bachelor's", "a master's", "a doctorate")
     for mode, paragraph in qualification_sections(posting):
         for line in _criterion_parts(paragraph):
             level = min(degree_levels(line), default=0)
-            if level <= degree or _INDIRECT.search(line):
+            if level <= degree or _INDIRECT.search(line) or _DEGREE_FOR_EXPERIENCE.search(line):
                 continue
             target = names[level] + (" degree" if level < 3 else "")
             if mode == "preferred" or _OPTIONAL_CRITERION.search(line):

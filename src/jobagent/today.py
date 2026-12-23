@@ -185,12 +185,14 @@ def _detail(db, row, policy, now, resume_path):
     ctx = opening(row)
     assessment = json.loads(row["assessment"] or "{}")
     rules = policy.notes == "rules"
+    missing_profile = False
     pending = not rules and row["scored_revision"] == SCORE_REVISION and "checks" not in assessment
     if rules and row["fit"]:
         try:
             profile = load_profile(resume_path)
         except (OSError, ValueError):
             profile = None
+            missing_profile = True
         why, gaps = notes.rules(row["raw_text"], profile)
         unfinished = []
     else:
@@ -201,7 +203,8 @@ def _detail(db, row, policy, now, resume_path):
         reminders.append(dict(line=f"Listed as remote in {city}. Check whether you can live elsewhere."))
     if employer.mention:
         reminders.append(dict(line=f"This posting mentions {employer.mention}. Check whether the work is in an industry you exclude."))
-    gaps = gaps[:3 - len(reminders)] + reminders
+    # Keep the clearance and unreadable-profile notices even when both reminders apply.
+    gaps = (gaps + reminders)[:3] if missing_profile else gaps[:3 - len(reminders)] + reminders
     fields = ("id", "evidence", "version", "profile", "name", "role", "note", "shared", "email", "x",
               "emailAdded", "xAdded", "state", "available")
     events = outreach.histories(db, row["id"])
