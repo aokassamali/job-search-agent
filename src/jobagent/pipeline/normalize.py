@@ -1,12 +1,22 @@
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from html import unescape
 import json
+import re
 from unicodedata import normalize
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from jobagent.pipeline.pay import encode_bands, text_bands
 from jobagent.sources.boards import Board
 from jobagent.sources.common import RawPosting
+
+
+_ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][\da-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
+
+
+def display_label(value):
+    """Decode complete HTML references once. Keep literal ampersands in names."""
+    return _ENTITY.sub(lambda m: unescape(m[0]), value) if value and "&" in value else value
 
 
 @dataclass(frozen=True)
@@ -40,6 +50,7 @@ def normalize_job(source: str, company: str, ats: str | None, posting: RawPostin
         cleaned = " ".join(location.split())
         if cleaned:
             locations.setdefault(_normalized_key(cleaned), cleaned)
+    # Preserve the historic key derived from the original feed labels.
     dedupe_key = json.dumps(
         [_normalized_key(company), _normalized_key(title), sorted(locations)],
         ensure_ascii=False,
@@ -50,8 +61,8 @@ def normalize_job(source: str, company: str, ats: str | None, posting: RawPostin
         pay = encode_bands(text_bands(posting.description, schedule)) or "[]"
     return Job(
         source=source,
-        company=company,
-        title=title,
+        company=display_label(company),
+        title=display_label(title),
         location="; ".join(locations.values()) or None,
         url=url,
         ats=ats,

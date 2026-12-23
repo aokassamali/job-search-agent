@@ -181,7 +181,7 @@ def test_schema_four_keeps_both_generations_of_a_delivered_rank(database, postin
         db.execute("INSERT INTO feedback (job_id, action) VALUES (?, 'applied')", (first,))
         db.execute("PRAGMA user_version = 4")
     assert main(["--data-dir", str(database.parent), "status"]) == 0
-    assert [j.id for j in read_stored_jobs(database, pick_date="2026-12-10") if not j.already_seen] == [second]
+    assert [j.id for j in read_stored_jobs(database, pick_date="2026-12-10") if not j.already_seen] == []
     with connect_db(database, read_only=True) as db:
         assert db.execute("SELECT score_revision, discord_message_id FROM picks ORDER BY score_revision").fetchall() == [
             (0, "100"), (1, "101"),

@@ -8,13 +8,14 @@ import sqlite3
 
 import httpx
 
-from jobagent.db import StoredJob, connect_db, stage_lock
+from jobagent.db import SCORE_REVISION, StoredJob, connect_db, stage_lock
 from jobagent.pipeline import availability
 from jobagent.pipeline.filters import evaluate_job, load_filter_policy
 from jobagent.pipeline.matching import evidence_counts
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import selection_rules
-from jobagent.pipeline.triage import _load_settings, _read_rubric, _score_job, load_profile
+from jobagent.pipeline.triage import _load_settings, _read_rubric, load_profile
+from jobagent.pipeline.qwen_research import _score_job
 from jobagent.providers.local import LocalModel, LocalModelError
 from jobagent.providers.server import model_server
 
@@ -22,7 +23,7 @@ from jobagent.providers.server import model_server
 def audit_summary(report):
     """An allowlist for troubleshooting without disclosing job or candidate text."""
     def scores(score):
-        return {k: score.get(k) for k in ("work_alignment", "fit")}
+        return {k: score[k] for k in ("work_alignment", "fit", "match", "credential_block") if k in score}
 
     def run(result):
         stages = result.get("stages", [])
@@ -88,21 +89,21 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False, c
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             """
-            SELECT j.*, p.rank, p.track, p.score_revision,
+            SELECT j.*, p.rank, p.track, coalesce(s.score_revision,p.score_revision) score_revision,
                    s.work_alignment, s.fit, s.reason, s.evidence, s.model, s.scored_at
             FROM picks p JOIN jobs j ON j.id=p.job_id
             LEFT JOIN job_scores s ON s.rowid=(
-                SELECT s2.rowid FROM job_scores s2 WHERE s2.job_id=j.id AND s2.score_revision=p.score_revision
-                AND s2.track=p.track ORDER BY julianday(s2.scored_at) DESC, s2.rowid DESC LIMIT 1)
-            WHERE p.pick_date=? ORDER BY p.rank""",
-            (day.isoformat(),),
+                SELECT s2.rowid FROM job_scores s2 WHERE s2.job_id=j.id AND s2.score_revision IN (p.score_revision,?1)
+                ORDER BY s2.score_revision=?1 DESC,julianday(s2.scored_at) DESC, s2.rowid DESC LIMIT 1)
+            WHERE p.pick_date=?2 ORDER BY p.rank""",
+            (SCORE_REVISION, day.isoformat()),
         ).fetchall()
         if job_id is not None:
             rows = [row for row in rows if row["id"] == job_id]
             if not rows:
                 raise ValueError(f"Job {job_id} is not in the saved digest for {day}.")
         assessments = {}
-        if details and any(col[1] == "assessment" for col in conn.execute("PRAGMA table_info(job_scores)")):
+        if any(col[1] == "assessment" for col in conn.execute("PRAGMA table_info(job_scores)")):
             for row in rows:
                 result = conn.execute(
                     "SELECT assessment FROM job_scores WHERE job_id=? AND score_revision=? AND model=?",
@@ -178,6 +179,11 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False, c
             "work_floor": floor,
             "fit_floor": rules.fit,
         }
+        assessment = assessments.get(row["id"], {})
+        if assessment.get("scorer"):
+            item["saved"].update(match=assessment.get("match"), credential_block=bool(assessment.get("credential_block")))
+        if replay or compare:
+            item["comparison_scorer"] = "Historical Qwen"
         if details:
             item.update(stored_description=job.raw_text, original_traces=old,
                         saved_assessment=assessments.get(row["id"]))
@@ -225,7 +231,7 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False, c
                 if result.get("replay_error"):
                     item["replay_error"] = "One or more comparison runs failed. Inspect comparison."
 
-    with stage_lock(db, "triage_database"):
+    with stage_lock(db, "triage_database"), stage_lock(db, "models"):
         # Never start two models together or reuse an uncontrolled listener for a comparison.
         run_mode(False if compare else None)
         if compare:

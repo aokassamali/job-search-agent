@@ -9,18 +9,14 @@ import httpx
 import pytest
 
 from jobagent.cli import main
-from jobagent.db import (
-    SCHEMA_VERSION, SCORE_REVISION, connect_db, database_counts, initialize_db, read_stored_jobs,
-    save_job_score, save_jobs,
-)
+from jobagent.db import SCHEMA_VERSION, connect_db, initialize_db, save_jobs
 from jobagent.pipeline import audit
 from jobagent.pipeline.descriptions import experience_minimum
 from jobagent.pipeline.matching import EvidenceIndex, Requirements, fact_excerpt
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.qualifications import CRITERIA_VERSION, gap_category, needs_criteria_review
-from jobagent.pipeline.triage import triage_database
+from jobagent.pipeline.qualifications import gap_category
 from jobagent.providers.local import LocalModel, OutputLimit, THINKING_TOKENS
-from test_triage import _answer, _mock_local_model
+from test_qwen_research import _answer, _mock_local_model, replay
 
 
 @pytest.mark.parametrize("noise", [
@@ -50,42 +46,6 @@ def test_mixed_paragraph_preserves_real_requirements_and_alternatives():
     assert gap_category("credential", "Experience with cloud or equivalent platforms.") == "tool"
     assert gap_category("credential", "Degree or equivalent experience.") == "scope"
     assert gap_category("credential", "Required certification in cloud platforms.") == "credential"
-
-
-def test_only_affected_unshown_rows_reenter_normal_queue_once(database, sample_data, postings, monkeypatch):
-    post = Job(**postings[0])
-    credit = "Originally posted on ExampleJobs"
-    assert save_jobs(database, [
-        replace(post, title=f"Product Analyst {i}", url=f"https://example.test/{i}", dedupe_key=f"job-{i}",
-                raw_text=post.raw_text + "\n" + credit)
-        for i in range(1, 7)
-    ]) == 6
-    for i in range(1, 7):
-        check = {"requirement": credit, "gap": "other", "support": "missing", "type": "duty"}
-        if i == 2:
-            check.update(requirement="Maintain a distributed data pipeline.", gap="scope")
-        assessment = {"checks": [check]}
-        if i == 6:
-            assessment["criteria_version"] = CRITERIA_VERSION
-        assert save_job_score(database, i, "fixture-local", {
-            "fit": 6, "track": "da", "work_alignment": 7, "years_required": None, "work_mode": "remote",
-            "reason": "Old assessment", "evidence": [], "flags": [], "assessment": assessment,
-        })
-    with connect_db(database) as conn:
-        conn.execute("INSERT INTO feedback (job_id, action) VALUES (3, 'skip'), (4, 'applied')")
-        conn.execute("INSERT INTO picks (job_id, pick_date, track, rank, score_revision) "
-                     "VALUES (5, '2026-01-03', 'da', 1, ?)", (SCORE_REVISION,))
-    assert [j.id for j in read_stored_jobs(database) if j.recheck] == [1]
-    calls = _mock_local_model(monkeypatch)
-    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
-    run = triage_database(*args, all_eligible=True)
-    assert run.scored == run.queued == 1
-    assert [r["stage"] for r in calls] == ["work", "qualifications", "evidence", "scope"]
-    assert triage_database(*args, all_eligible=True).queued == 0
-    with connect_db(database, read_only=True) as conn:
-        assert conn.execute("SELECT fit FROM job_scores ORDER BY job_id").fetchall() == [(8,)] + [(6,)] * 5
-    assert needs_criteria_review({"checks": [{"gap": "ownership", "requirement": "Define metrics."}]})
-    assert not needs_criteria_review({"checks": [{"gap": "ownership", "requirement": "Own metrics."}]})
 
 
 def test_show_job_only_reads_stored_posting(database, postings, capsys):
@@ -157,8 +117,8 @@ def test_inputs_are_independent_and_displayed_claims_are_grounded(database, post
         return result
 
     requests = _mock_local_model(monkeypatch, answer)
-    result = triage_database(database, sample_data.parent / "config.yaml", profile_path)
-    assert (result.scored, result.calls) == (1, 4)
+    result, attempts = replay(database, sample_data, profile_path)
+    assert len(attempts) == 4
     work, qualifications, *reviews = [request["messages"][-1]["content"] for request in requests]
     assert "Unique goal marker" in work and "fundraising" not in work and "Designed product" not in work
     assert all("Unique goal marker" not in text for text in [qualifications, *reviews])
@@ -166,9 +126,7 @@ def test_inputs_are_independent_and_displayed_claims_are_grounded(database, post
     assert all(bullet["text"] in qualifications for bullet in profile["bullets"])
     hints = json.loads(qualifications.split("Suggested IDs by criterion\n")[1].splitlines()[0])
     assert hints["1"][0] == "example-exp-01"
-    with connect_db(database, read_only=True) as conn:
-        reason, raw = conn.execute("SELECT reason,assessment FROM job_scores").fetchone()
-    assessment = json.loads(raw)
+    reason, assessment = result["reason"], result["assessment"]
     assert made_up not in reason and "fictitious" not in reason
     assert assessment["work_reason"] in posting.raw_text
     assert profile["bullets"][1]["text"] in assessment["fit_reason"]
@@ -176,74 +134,6 @@ def test_inputs_are_independent_and_displayed_claims_are_grounded(database, post
         "requirement": posting.raw_text, "type": "duty", "support": "meets",
         "ids": ["example-exp-01"], "retrieved": hints["1"],
     }]
-
-
-@pytest.mark.parametrize(("failure", "cached", "retry"), [
-    ("qualifications", "work", ["qualifications", "evidence", "scope"]),
-    ("scope", "work", ["qualifications", "evidence", "scope"]),
-    ("work", "fit", ["work"]),
-])
-def test_failed_half_cannot_be_selected_and_only_failed_half_retries(
-    database, postings, sample_data, monkeypatch, failure, cached, retry,
-):
-    save_jobs(database, [Job(**postings[0])])
-    fail = True
-
-    def answer(stage, schema, requests):
-        if fail and stage == failure:
-            with connect_db(database, read_only=True) as conn:
-                saved = conn.execute("SELECT phase FROM triage_checkpoints").fetchall()
-            assert saved == ([] if failure == "work" else [("work",)])
-            return {}
-        return _answer(stage, schema)
-
-    requests = _mock_local_model(monkeypatch, answer)
-    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
-    first = triage_database(*args)
-    assert first.failed and first.scored == 0
-    assert database_counts(database)["job_scores"] == database_counts(database)["picks"] == 0
-    with connect_db(database) as conn:
-        assert conn.execute("SELECT phase FROM triage_checkpoints").fetchall() == [(cached,)]
-    requests.clear()
-    fail = False
-    second = triage_database(*args)
-    assert (second.scored, second.calls) == (1, len(retry))
-    assert [r["stage"] for r in requests] == retry
-    with connect_db(database) as conn:
-        assert conn.execute("SELECT work_alignment,fit FROM job_scores").fetchall() == [(7, 8)]
-        assert not conn.execute("SELECT * FROM triage_checkpoints").fetchall()
-
-
-@pytest.mark.parametrize(("change", "reuse_work"), [
-    ("goals", False), ("posting", False), ("rescore", False), ("facts", True),
-])
-def test_checkpoint_reuse_depends_only_on_its_inputs(
-    database, postings, sample_data, monkeypatch, change, reuse_work,
-):
-    save_jobs(database, [Job(**postings[0])])
-    path = database.parent / "fixture.yaml"
-    profile = json.loads((sample_data / "master_resume.yaml").read_text())
-    path.write_text(json.dumps(profile))
-    fail = True
-
-    def answer(stage, schema, requests):
-        return {} if fail and stage == "qualifications" else _answer(stage, schema)
-
-    requests = _mock_local_model(monkeypatch, answer)
-    args = database, sample_data.parent / "config.yaml", path
-    assert triage_database(*args).failed
-    fail = False
-    requests.clear()
-    if change == "goals":
-        profile["goals"] = ["A revised goal."]
-    elif change == "posting":
-        with connect_db(database) as conn:
-            conn.execute("UPDATE jobs SET raw_text=raw_text || ' Measure conversion rates.'")
-    elif change == "facts":
-        profile["bullets"][0]["text"] += " Updated evidence."
-    path.write_text(json.dumps(profile))
-    assert triage_database(*args, rescore=change == "rescore").scored == 1
-    assert ("work" not in [r["stage"] for r in requests]) == reuse_work
 
 
 def test_replay_reports_partial_diagnosis_without_saving(database, postings, sample_data, monkeypatch):
@@ -321,52 +211,6 @@ def test_upgrade_from_schema_13_preserves_existing_scores(database, postings):
         assert not conn.execute("SELECT verify_ids FROM shortlist_reviews").fetchall()
 
 
-def test_generation_cutoff_defers_only_that_job_and_retains_work(
-    database, postings, sample_data, monkeypatch,
-):
-    save_jobs(database, [Job(**postings[0])])
-    requests = _mock_local_model(monkeypatch)
-    complete = LocalModel.complete
-
-    def cutoff(model, prompt, schema, **kwargs):
-        if "checks" in schema["properties"]:
-            raise OutputLimit("Test completion hit its output limit.")
-        return complete(model, prompt, schema, **kwargs)
-
-    monkeypatch.setattr(LocalModel, "complete", cutoff)
-    deferred = {}
-    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
-    result = triage_database(*args, report_deferred=deferred.__setitem__)
-    assert deferred == {1: "qualifications output_limit"}
-    assert result.calls == 2 and not result.failed and not result.scored
-    monkeypatch.setattr(LocalModel, "complete", complete)
-    assert triage_database(*args).calls == 3
-    assert [q["stage"] for q in requests] == ["work", "qualifications", "evidence", "scope"]
-
-
-def test_fit_checkpoint_invalidates_when_resume_changes(
-    database, postings, sample_data, monkeypatch,
-):
-    save_jobs(database, [Job(**postings[0])])
-    profile_path = database.parent / "profile.yaml"
-    profile = json.loads((sample_data / "master_resume.yaml").read_text())
-    profile_path.write_text(json.dumps(profile))
-    fail = True
-
-    def answer(stage, schema, requests):
-        return {} if fail and stage == "work" else _answer(stage, schema)
-
-    requests = _mock_local_model(monkeypatch, answer)
-    args = database, sample_data.parent / "config.yaml", profile_path
-    assert triage_database(*args).failed
-    fail = False
-    requests.clear()
-    profile["professional_experience_years"] = 2
-    profile_path.write_text(json.dumps(profile))
-    assert triage_database(*args).calls == 4
-    assert "Professional years across fields: 2" in requests[1]["messages"][-1]["content"]
-
-
 def test_positive_sentence_in_gap_field_cannot_lower_fit(database, postings, sample_data, monkeypatch):
     """Reasoning mode once put a sentence confirming the skill in the missing-skill field."""
     save_jobs(database, [Job(**postings[0])])
@@ -382,11 +226,9 @@ def test_positive_sentence_in_gap_field_cannot_lower_fit(database, postings, sam
         return value
 
     calls = _mock_local_model(monkeypatch, answer)
-    result = triage_database(database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml")
+    result, attempts = replay(database, sample_data)
     assert [r["stage"] for r in calls] == ["work", "qualifications", "qualifications", "evidence", "scope"]
-    assert result.invalid == 1 and result.scored == 1
-    with connect_db(database, read_only=True) as conn:
-        assert conn.execute("SELECT fit FROM job_scores").fetchone() == (8,)
+    assert sum(a["invalid_response"] for a in attempts) == 1 and result["fit"] == 8
 
 
 def test_summary_provides_coverage_without_sending_resume_or_listing_text():
@@ -424,33 +266,198 @@ def test_reviews_and_metrics_belong_to_the_right_actor():
     assert not missing_ownership(["You will not own the metrics."], [])
 
 
-def test_v5_recheck_only_for_unseen_misattributed_scope(database, postings, sample_data, monkeypatch):
-    learning = "Grow your engineering skills through pairing and code reviews."
-    other = "Our analysts own metrics. You build models."
-    lines = [learning, other, "You will own the metrics.", "Guide code reviews.", learning, other, other]
-    base = Job(**postings[0])
-    save_jobs(database, [
-        replace(base, title=f"Product Analyst {i}", raw_text=base.raw_text + "\n" + line,
-                url=f"https://example.test/old-{i}", dedupe_key=f"old-{i}") for i, line in enumerate(lines)
-    ])
-    for i, line in enumerate(lines, 1):
-        data = {"criteria_version": 5 if i != 7 else CRITERIA_VERSION,
-                "checks": [{"requirement": line, "gap": "ownership", "type": "duty"}],
-                "components": {"limits": ["ownership"], "decision": "limited"}}
-        assert save_job_score(database, i, "fixture-local", {
-            "fit": 7, "track": "da", "work_alignment": 8, "years_required": None, "work_mode": "remote",
-            "reason": "Old assessment", "evidence": [], "flags": [], "assessment": data,
-        })
-    with connect_db(database) as conn:
-        conn.execute("INSERT INTO feedback(job_id, action) VALUES(5, 'skip')")
-        conn.execute("INSERT INTO stretch_picks VALUES(6, '2026-01-03', 1, NULL, '2026-01-03T16:00:00Z')")
-    assert [(j.id, j.review_gaps) for j in read_stored_jobs(database) if j.recheck] == [(1, ()), (2, ())]
-    _mock_local_model(monkeypatch)
-    args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"
-    result = triage_database(*args, rechecks_only=True)
-    assert result.queued == result.scored == 2
-    assert triage_database(*args, rechecks_only=True).queued == 0
-    with connect_db(database) as conn:
-        changes = conn.execute("""SELECT job_id, json_extract(assessment,'$.previous.fit'), fit
-            FROM job_scores WHERE json_extract(assessment,'$.previous.fit') IS NOT NULL ORDER BY job_id""").fetchall()
-        assert changes == [(1, 7, 8), (2, 7, 8)]
+@pytest.mark.parametrize("line", [
+    "Lead code reviews for the billing team.",
+    "Guide code reviews.",
+    "Lead pull request reviews for your team.",
+    "Mentor junior engineers through regular code reviews.",
+    "Provide technical leadership through design and code reviews.",
+    "Use code reviews to raise the team's engineering standards.",
+    "Set the quality bar through code review.",
+    "Guide engineers in code reviews and coach new staff.",
+    "Conduct code reviews for a team of analysts.",
+    "Conduct team code reviews.",
+    "Conduct design and code reviews and help engineering teams make architecture decisions.",
+    "Conduct regular code reviews and advise junior developers on design tradeoffs.",
+    "Conduct code reviews to help others improve.",
+    "Provide mentoring through code reviews.",
+    "Provide guidance to junior engineers through code reviews.",
+])
+def test_review_leadership_requires_professional_leadership(line):
+    from jobagent.pipeline.qualifications import missing_ownership
+    facts = [("Used Git and participated in code reviews.", "Employment"),
+             ("Led code reviews.", "Independent project")]
+    assert missing_ownership([line], facts) == {"code reviews": line}
+    assert not missing_ownership([line], [("Led code reviews.", "Employment")])
+
+
+@pytest.mark.parametrize("line", [
+    "Proficiency with Git version control and code review.",
+    "Participate in code reviews.",
+    "Take part in code reviews of Python models.",
+    "Apply engineering practices that include code review and automated tests.",
+    "Apply established engineering standards including testing and code reviews.",
+    "Review pull requests and write tests.",
+    "Review production code with a mentor.",
+    "Submit your work for code review.",
+    "Have your own code reviewed by the team lead.",
+    "Receive mentoring and feedback through peer code reviews.",
+    "You will be mentored by senior engineers during code review.",
+    "Participate in code reviews led by the technical leadership team.",
+    "Take part in code reviews with technical leadership.",
+    "Mentor developers on testing and participate in code reviews.",
+    "Our team leads code reviews while you test new features.",
+    "Develop skills through pairing and code reviews.",
+    "Lead analysis of sales trends and participate in code reviews.",
+    "Help a senior engineer lead code reviews under their guidance.",
+    "Participate in design and code reviews and help the engineering team test updates.",
+    "Conduct design and code reviews and help automate releases.",
+])
+def test_routine_review_does_not_imply_leadership(line):
+    from jobagent.pipeline.qualifications import missing_ownership
+    assert not missing_ownership([line], [])
+
+
+@pytest.mark.parametrize("line", [
+    "Build data pipelines.",
+    "Maintain production ETL pipelines in Python.",
+    "Operate ELT pipelines.",
+    "Build scalable ETL/ELT pipelines.",
+    "Build data and ML pipelines.",
+    "Own streaming ingestion pipelines.",
+    "Build and maintain feature pipelines.",
+    "You will run ML pipelines.",
+    "Develop machine learning pipelines.",
+    "Maintain the training pipeline.",
+    "Build and maintain model training pipelines.",
+    "Operate ML training and inference pipelines.",
+    "Advise the sales team and build data pipelines.",
+    "Manage batch inference pipelines.",
+    "Create MLOps pipelines.",
+    "Maintain a distributed data processing pipeline.",
+    "Experience building data ingestion pipelines.",
+    "Run pipelines for model training.",
+    "Our engineers handle releases, while you maintain data pipelines.",
+    "Develop and maintain batch-oriented ML pipelines and inference workflows.",
+    "Build and maintain end-to-end data science and machine learning pipelines.",
+    "Build and maintain scalable pipelines that process large, varied image datasets.",
+    "Build and maintain batch, streaming and real-time pipelines in Python, PySpark and Spark.",
+    "Design, build and operate low-latency services and streaming pipelines that compute features for fraud decisions.",
+    "Develop, deploy and maintain models and data pipelines on a cloud platform.",
+    "Build and maintain data models, pipelines, targeting logic and automated workflows.",
+    "Own the curation, augmentation and evaluation pipelines behind our models.",
+    "Own the geospatial pipelines and model components assigned to you.",
+    "Build and maintain pipelines that consolidate vulnerability scans, asset inventory and configuration baselines.",
+    "Develop and maintain CI/CD pipelines that automate model training, testing and deployment.",
+    "Built parallel audio extraction pipelines for field recordings.",
+    "Manage collectors, queues, and fault-tolerant pipelines that stream telemetry.",
+    "Operate pipelines for nightly genome annotation.",
+    "Own the sales forecast and build data pipelines for sensor readings.",
+    "Created and ran ELT workflows and warehouse jobs.",
+    "We review the deal pipeline but you run event processing pipelines.",
+    "Build analytics pipelines for monthly usage reports.",
+    "Own the in-house data pipelines.",
+    "Build and maintain data pipelines and dashboards.",
+    "Build data pipelines and review performance with your team.",
+    "Develop forecasting pipelines that predict product demand.",
+    "Build dashboards, tables and ETL pipelines.",
+    "Maintain customer data pipelines that feed the warehouse.",
+])
+def test_candidate_operates_a_technical_pipeline(line):
+    from jobagent.pipeline.qualifications import missing_ownership
+    assert missing_ownership([line], [("Maintained a sales pipeline.", "Employment")]) == {
+        "maintained pipelines": line.split("while ")[-1]}
+    assert not missing_ownership([line], [("Built ELT pipelines.", "Employment")])
+
+
+@pytest.mark.parametrize("line", [
+    *(f"Maintain the {kind} pipeline." for kind in (
+        "sales", "bookings", "partner", "acquisition", "M&A", "corporate development", "target",
+        "deal", "candidate", "qualified", "sales data", "customer acquisition", "marketing", "recruiting")),
+    "Own pipeline reporting for the finance team.",
+    "Operate weekly pipeline reviews.",
+    "Own pipeline forecasting and bookings.",
+    "Maintain data pipeline reporting.",
+    "Own data pipeline reviews.",
+    "Maintain forecasts for data pipelines.",
+    "Maintain a qualified pipeline of acquisition targets.",
+    "Maintain ETL pipeline dashboards.",
+    "Analyze sales data, relying on the Data Engineer to operate production pipelines.",
+    "You will rely on the Data Engineer to operate production data pipelines.",
+    "Our analysts maintain ETL pipelines.",
+    "Our Data Engineering team, which builds and operates ETL pipelines, supplies reports.",
+    "The platform team runs the feature pipelines.",
+    "Work with an engineer who owns the ingestion pipelines.",
+    "A separate developer will build and maintain the ETL pipelines.",
+    "Help maintain data pipelines under the guidance of a senior engineer.",
+    "Under your mentor's supervision, build training pipelines.",
+    "Under the guidance of a colleague, you will maintain data pipelines.",
+    "Assist in building robust ML pipelines.",
+    "You will not maintain data pipelines.",
+    "Monitor reports built from ML pipelines.",
+    "Work with a team that maintains production data pipelines.",
+    "Maintain CI/CD pipelines.",
+    "Maintain dashboards supplied by data pipelines.",
+    "Run pipeline and readiness reviews, business reviews and launch tracking.",
+    "Own forecast, pipeline, activity and territory reporting for three business units.",
+    "Own pipeline reporting and forecasting for the sales team.",
+    "Build and maintain the acquisition target pipeline; screen and profile targets.",
+    "Manage and maintain the corporate development pipeline, including proprietary sourcing pipelines.",
+    "Own target pipeline prioritization and evaluate strategic fit.",
+    "You own the program and are measured on the qualified pipeline it generates.",
+    "Maintain our reporting processes, spanning key sales pipeline and productivity metrics.",
+    "Help maintain and validate data pipelines. Assist in developing ETL processes under guidance.",
+    "Communicate defects while relying on the Data Engineer to operate production pipelines.",
+    "Knowledge of best practices for maintaining machine learning pipelines.",
+    "Build a pipeline of prospective partners.",
+    "Manage a recruiting pipeline for the engineering department.",
+    "Own quarterly pipeline and territory forecasts.",
+    "Maintain a wiki about the team's ingestion pipelines.",
+    "Run automated tests against data from feature pipelines.",
+    "Understanding of how to operate event processing pipelines.",
+    "Own the warehouse but assist with running ingestion pipelines.",
+    "A separate team owns the pipelines that update the model.",
+    "Build out a dashboard to monitor the production pipeline.",
+    "Develop model documentation. Observe nightly training pipelines.",
+    "Track progress on your own pipelines.",
+    "Maintain our opportunity pipeline.",
+    "Build a strong pipeline to meet regional sales goals.",
+    "Contribute to building ML pipelines.",
+    "They maintain the data pipelines and you test the interface.",
+    "Follow instructions on how to maintain data pipelines.",
+    "The platform group builds, runs and maintains the training pipelines.",
+])
+def test_non_operating_pipeline_contexts(line):
+    from jobagent.pipeline.qualifications import missing_ownership
+    assert not missing_ownership([line], [])
+
+
+@pytest.mark.parametrize("heading", [
+    "Required", "Required Skills", "Required Skills & Qualifications",
+    "Required Qualifications, Capabilities and Skills", "Required Background / Skills",
+    "Must Have Skills", "Must-haves", "Basic Qualifications", "Minimum Requirements for the Role",
+])
+def test_whole_required_labels_in_posting_and_site(heading):
+    from jobagent.pipeline.descriptions import qualification_inputs
+    from jobagent.pipeline.review_sections import sections
+    skill = "Strong knowledge of demand forecasting."
+    duty = "Analyze grocery orders."
+    for label in (heading, heading + ":", f"**{heading}**", f"**{heading}:**", f"**{heading}**:", f"__{heading}__"):
+        text = f"Responsibilities\n{duty}\n{label}\n{skill}\nPreferred qualifications\nExperience with ice cream."
+        assert qualification_inputs(text) == ([skill], duty)
+        assert [(s.kind, s.lines) for s in sections(text)][1] == ("required", (skill,))
+
+
+@pytest.mark.parametrize("heading", [
+    "Required to travel", "Required to travel twice a month.", "Required skills include data analysis.",
+    "Required Skills & Qualifications: You can communicate well.",
+    "Required: regular travel", "Who you are", "About you", "Skills",
+])
+def test_no_new_heading_for_sentence_or_generic_label(heading):
+    from jobagent.pipeline.descriptions import qualification_inputs
+    from jobagent.pipeline.review_sections import sections
+    text = f"Responsibilities\n{heading}\nAnalyze weekly sales."
+    required, duties = qualification_inputs(text)
+    assert "Analyze weekly sales." in duties and "Analyze weekly sales." not in required
+    if heading.startswith("Required"):
+        assert list(sections(text))[-1].kind == "duty"

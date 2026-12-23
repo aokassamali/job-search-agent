@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 import json
@@ -174,8 +175,8 @@ def test_full_shortlist_is_reserved_after_partial_fetch_and_delivered_at_seven(p
     base = Job(**postings[0])
     day = datetime.now(ZONE).date()
     for i in range(3):
-        assert save_jobs(pipeline.db, [replace(base, url=f"https://example.test/{i}", dedupe_key=str(i))]) == 1
-        assert save_job_score(pipeline.db, i+1, "fixture", dict(track="da", fit=8, work_alignment=6, reason="Fixture",
+        assert save_jobs(pipeline.db, [replace(base, title=f"Data Analyst {i}", url=f"https://example.test/{i}", dedupe_key=str(i))]) == 1
+        assert save_job_score(pipeline.db, i+1, "fixture", dict(track="da", fit=8, work_alignment=7, reason="Fixture",
                               evidence=[], flags=[], years_required=None, work_mode="remote"))
     monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [
         FetchResult(b, error="incomplete" if b == BOARDS[1] else None) for b in boards])
@@ -308,10 +309,10 @@ def test_sigkill_and_restart_keep_scores_delivery_one_notice_and_feedback(
 
     def score(model, candidate, profile, rubrics, progress=None):
         return {"track": "da", "fit": 9, "work_alignment": 8, "work_mode": "remote", "years_required": None,
-                "reason": "Product metrics", "evidence": ["Analyze metrics"], "flags": []}, [{"invalid_response": False}]
+                "reason": "Product metrics", "evidence": ["Analyze metrics"], "flags": []}
 
     monkeypatch.setattr("jobagent.scheduler.fetch_sources", fetch)
-    monkeypatch.setattr("jobagent.pipeline.triage.LocalModel.connect", lambda *a: SimpleNamespace(model="fixture"))
+    monkeypatch.setattr("jobagent.scheduler.nemotron.worker", lambda _: nullcontext(object()))
     monkeypatch.setattr("jobagent.pipeline.triage._score_job", score)
 
     class Channel:
@@ -373,7 +374,7 @@ def test_sigkill_and_restart_keep_scores_delivery_one_notice_and_feedback(
     counts = database_counts(pipeline.db)
     assert [counts[k] for k in ("jobs", "job_scores", "picks", "feedback")] == [2, 2, 2, 1]
     triaged = read_stages(pipeline.db, day)["triage"].counts
-    assert (triaged["scored"], triaged["calls"]) == (2, 2)
+    assert (triaged["scored"], triaged["calls"]) == (2, 4)
     assert triaged["outcomes"] == {"saved": 2, "rechecked": 0, "work": 2, "both": 2}
     with connect_db(pipeline.db) as conn:
         assert conn.execute("SELECT rank, delivered_at FROM picks ORDER BY rank").fetchall() == [

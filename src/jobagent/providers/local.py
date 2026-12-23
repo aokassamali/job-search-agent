@@ -68,7 +68,7 @@ class LocalModel:
             raise LocalModelError(f"The local server did not list model {model!r}.")
         return cls(client, url, model if model is not None else identifiers[0])
 
-    def complete(self, prompt: str, schema: dict, *, max_tokens: int = 384, metrics: dict | None = None) -> str:
+    def complete(self, prompt: str, schema: dict, *, max_tokens: int = 384, metrics: dict | None = None, timeout: float = COMPLETION_READ_SECONDS) -> str:
         payload = {
             "model": self.model,
             "messages": [
@@ -91,9 +91,11 @@ class LocalModel:
             payload["chat_template_kwargs"] = {"enable_thinking": True}
         if metrics is not None:
             metrics.update(reasoning_requested=self.reasoning, max_tokens=payload["max_tokens"])
-        timeout = httpx.Timeout(self.client.timeout)
-        timeout.read = COMPLETION_READ_SECONDS
-        data = _request(self.client, "POST", f"{self.base_url}/chat/completions", json=payload, timeout=timeout)
+        limits = httpx.Timeout(self.client.timeout)
+        limits.read = timeout
+        data = _request(self.client, "POST", f"{self.base_url}/chat/completions", json=payload, timeout=limits)
+        if data.get("truncated"):
+            raise ContextLimit("The local server truncated its input.")
         try:
             choice = data["choices"][0]
             message = choice["message"]

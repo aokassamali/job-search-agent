@@ -1,15 +1,22 @@
 """Read-only inventory and review progress for the local job database."""
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 
 from jobagent.db import SCORE_REVISION, connect_db
-from jobagent.pipeline.filters import filter_database, load_filter_policy
+from jobagent.pipeline.filters import filter_database, filter_session, load_filter_policy
+from jobagent.pipeline.triage import scoring_queue
 from jobagent.sources.himalayas import next_page
 
 
 def show_coverage(db_path: Path, config: Path, phrase: str | None = None) -> None:
     phrase = " ".join(phrase.casefold().split()) if phrase else None
-    waiting = {d.job.id for d in filter_database(db_path, load_filter_policy(config)) if d.eligible}
+    policy, now = load_filter_policy(config), datetime.now(UTC)
+    with filter_session():
+        tiers = scoring_queue(db_path, policy, now)
+        gigs = sum(d.reason == "freelance_gig" for d in filter_database(db_path, policy, now=now, include_scored=True))
+    print(f"Freelance AI gigs excluded (freelance_gig) · {gigs}")
+    waiting = {d.job.id for jobs in tiers.values() for d in jobs}
     with connect_db(db_path, read_only=True) as conn:
         conn.execute("BEGIN")
         jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
@@ -17,7 +24,7 @@ def show_coverage(db_path: Path, config: Path, phrase: str | None = None) -> Non
         delivered = {i for (i,) in conn.execute("""
             SELECT job_id FROM picks WHERE delivered_at IS NOT NULL
             UNION ALL SELECT job_id FROM stretch_picks WHERE delivered_at IS NOT NULL""")}
-        print(f"Local database · {jobs} full postings · {len(scored)} jobs scored on the current rubric · {len(delivered)} delivered")
+        print(f"Local database · {jobs} full postings · {len(scored)} jobs scored by Nemotron · {len(delivered)} delivered")
         hc_known = conn.execute("SELECT COUNT(*) FROM hiringcafe_seen").fetchone()[0]
         hc_waiting = conn.execute("SELECT COUNT(*) FROM hiringcafe_queue").fetchone()[0]
         print(f"HiringCafe · {hc_known} distinct IDs recorded · {hc_waiting} waiting for full descriptions")

@@ -10,14 +10,15 @@ from tempfile import TemporaryDirectory
 
 import httpx
 
-from jobagent.db import SCORE_REVISION, StoredJob, connect_db, stage_lock
+from jobagent.db import StoredJob, connect_db, stage_lock
 from jobagent.pipeline import annotations, experiment as xp, reviews, score_adapter
 from jobagent.pipeline.filters import EligibilityDecision, evaluate_job, load_filter_policy
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import CRITERIA_VERSION
 from jobagent.pipeline.selection import selection_rules
 from jobagent.pipeline.matching import Requirements
-from jobagent.pipeline.triage import CandidateProfile, _constraints, _load_settings, _read_rubric, _score_job, load_profile
+from jobagent.pipeline.triage import CandidateProfile, _load_settings, _read_rubric, load_profile
+from jobagent.pipeline.qwen_research import SCORE_REVISION, _constraints, _score_job
 from jobagent.providers.local import LocalModel
 from jobagent.providers import score_features
 from jobagent.providers.server import model_server
@@ -88,12 +89,12 @@ def summary(directory):
         yield f"Training {task} · " + (" · ".join(f"{n}/10 × {counts[n]}" for n in sorted(counts)) or "empty")
     if not train or not meta["counts"]["dev"]:
         yield "More independently rated employers needed for a train vs. development comparison."
-    if train and len({r["fit"] >= 8 for r in train}) < 2:
-        yield "Warning · training covers only one side of the 8/10 fit threshold."
+    if train and len({r["fit"] >= 7 for r in train}) < 2:
+        yield "Warning · training covers only one side of the 7/10 fit threshold."
 
 
 def replay(directory, split, config, context_size=8192):
-    """Run production hybrid scoring on frozen postings with no triage cache or trace writes."""
+    """Replay historical Qwen scoring on frozen postings with no triage cache or trace writes."""
     context = xp.load(directory, "context")
     cases = xp.load(directory, split)
     if not cases:
@@ -126,7 +127,7 @@ def replay(directory, split, config, context_size=8192):
                     else:
                         row["fit"] = score["fit"]
             rows.append(row)
-            print(f"Hybrid replay {index}/{len(cases)}", flush=True)
+            print(f"Historical Qwen replay {index}/{len(cases)}", flush=True)
     xp.save_predictions(directory, split, "hybrid", rows,
                         {"model_id_hash": xp.digest(model.model), "versions": context["score_version"]})
 
@@ -221,12 +222,12 @@ def smoke(config, size):
     ]
     for i, (split, work, fit, text) in enumerate(fixtures, 1):
         groups[split].append(({"job_id": i, "title": "Data Analyst", "location": "Seattle, WA", "text": text,
-                               "tracks": ["da"], "employer": f"fixture-{i}", "work_floor": 6},
+                               "tracks": ["da"], "employer": f"fixture-{i}", "work_floor": 7},
                               {"job_id": i, "work": work, "fit": fit}))
     with TemporaryDirectory() as temp:
         folder = Path(temp) / "smoke"
         xp.snapshot(folder, {"profile": asdict(load_profile(Path("sample_data/master_resume.yaml"))),
-                             "fit_floor": 8, "rubrics": {"da": "Prefer product experiments over routine reporting."},
+                             "fit_floor": 7, "rubrics": {"da": "Prefer product experiments over routine reporting."},
                              "score_version": [SCORE_REVISION, CRITERIA_VERSION]}, groups)
         train(folder, config, size)
         evaluate(folder, "dev", config, size)
@@ -236,7 +237,7 @@ def smoke(config, size):
 def run(args, db_path):
     if args.action == "smoke":
         db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with stage_lock(db_path, "triage_database"):
+        with stage_lock(db_path, "triage_database"), stage_lock(db_path, "models"):
             return smoke(args.config, args.context)
     folder = experiment_dir(db_path, args.name)
     if args.action == "prepare" or (args.action == "run" and not folder.exists()):
@@ -251,7 +252,7 @@ def run(args, db_path):
     split = "holdout" if args.final else "dev"
     if args.action == "report":
         return report(folder, split)
-    with stage_lock(db_path, "triage_database"):
+    with stage_lock(db_path, "triage_database"), stage_lock(db_path, "models"):
         if args.action == "hybrid":
             return replay(folder, split, args.config, args.context)
         if args.action == "train":

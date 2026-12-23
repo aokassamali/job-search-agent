@@ -1,66 +1,66 @@
 """Authenticated reading and decisions on already delivered jobs. No provider calls."""
 
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 import json
 import re
 import sqlite3
-from textwrap import shorten
 from urllib.parse import urlsplit
 
 from jobagent import applications, contact_cards, outreach, followups
-from jobagent.db import SKIP_REASONS, connect_db, save_feedback
-from jobagent.pipeline import availability
+from jobagent.db import SCORE_REVISION, SKIP_REASONS, connect_db, save_feedback, today_since
+from jobagent.pipeline import availability, notes
 from jobagent.pipeline.freshness import row_age
-from jobagent.pipeline.gaps import fit_limits
-from jobagent.pipeline.matching import fact_excerpt
+from jobagent.pipeline.gaps import GAPS, brief_requirement, posting_quote, unfinished_check, warnings
+from jobagent.pipeline.matching import fact_excerpt, terms
+from jobagent.pipeline.note_evidence import passage
 from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.professional import opening
-from jobagent.pipeline.qualifications import misattributed_ownership
 from jobagent.pipeline.review_sections import sections
 from jobagent.pipeline.triage import load_profile
-from jobagent.scheduler import empty_message, read_stages
+from jobagent.release import RELEASED
+from jobagent.scheduler import empty_message, read_stages, scoring_failure
 
 
 # Keep recovered deliveries under the original local pick date, including reopened skips from any date.
-_JOBS = """
+_JOBS = f"""
     WITH deliveries AS (
-        SELECT job_id,pick_date,rank,score_revision,0 AS close FROM picks
+        SELECT job_id,pick_date,rank,score_revision,0 AS close,delivered_at FROM picks
         WHERE delivered_at IS NOT NULL AND (pick_date BETWEEN :since AND :day OR job_id=:recover
             OR job_id IN (SELECT job_id FROM latest_decisions WHERE reopened))
         UNION ALL
-        SELECT job_id,pick_date,rank,NULL,1 FROM stretch_picks
+        SELECT job_id,pick_date,rank,NULL,1,delivered_at FROM stretch_picks
         WHERE delivered_at IS NOT NULL AND (pick_date BETWEEN :since AND :day OR job_id=:recover
             OR job_id IN (SELECT job_id FROM latest_decisions WHERE reopened))
         UNION ALL
-        SELECT :job,NULL,NULL,NULL,0 WHERE :tracked
+        SELECT :job,NULL,NULL,NULL,0,NULL WHERE :tracked
             AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=:job AND delivered_at IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id=:job AND delivered_at IS NOT NULL)
     )
-    SELECT j.id,j.company,j.title,j.location,j.posted_at,j.source,j.first_seen_at,j.url,
+    SELECT j.id,display_label(j.company) company,display_label(j.title) title,j.location,j.posted_at,j.source,j.first_seen_at,j.url,
            j.expires_at,j.salary_bands,d.pick_date,d.close,d.rank,a.status,a.destination,
-           CASE WHEN :job OR d.pick_date=:day THEN j.raw_text END raw_text,
-           s.fit,s.work_alignment,s.assessment,s.evidence,s.track,
-           ld.action decision,coalesce(ld.reopened,0) reopened,d.score_revision
+           CASE WHEN :job OR d.pick_date=:day OR d.close THEN j.raw_text END raw_text,
+           s.fit,s.work_alignment,s.assessment,s.evidence,s.track,s.score_revision AS scored_revision,
+           julianday(s.scored_at) <= julianday(d.delivered_at) AS original_score,
+           r.first_shown, CASE WHEN ld.id=r.later THEN NULL ELSE ld.action END decision,coalesce(ld.reopened,0) reopened,d.score_revision
     FROM deliveries d JOIN jobs j ON j.id=d.job_id
+    LEFT JOIN {RELEASED} r ON r.job_id=j.id
     LEFT JOIN latest_decisions ld ON ld.job_id=j.id
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
     LEFT JOIN job_scores s ON NOT EXISTS (
         SELECT 1 FROM blind_reviews b WHERE b.job_id=j.id AND b.rated_at IS NULL
     ) AND s.rowid=(
         SELECT rowid FROM job_scores WHERE job_id=d.job_id
-          AND (score_revision=d.score_revision OR (d.close AND fit=7) OR d.pick_date IS NULL)
-        ORDER BY julianday(scored_at) DESC,rowid DESC LIMIT 1
+          AND (score_revision IN (d.score_revision,:revision) OR d.close OR d.pick_date IS NULL)
+        ORDER BY score_revision=:revision DESC,julianday(scored_at) DESC,rowid DESC LIMIT 1
     )
     WHERE (:job IS NULL OR j.id=:job)
-      AND NOT (d.close AND d.pick_date=:day AND d.job_id IS NOT :recover AND EXISTS(
-          SELECT 1 FROM deliveries WHERE pick_date=:day AND close=0))
     ORDER BY d.pick_date DESC,d.close,d.rank
 """
 
 
 def _jobs(db, now, day, job=None, *, recover=None, tracked=False):
-    args = dict(since=str(day - timedelta(days=14)), day=str(day), job=job, recover=job if tracked else recover, tracked=tracked)
+    args = dict(revision=SCORE_REVISION, since=today_since(day), day=str(day), job=job, recover=job if tracked else recover, tracked=tracked)
     for record in db.execute(_JOBS, args):
         row = dict(record)
         row["closed"] = row["status"] == "closed" or (
@@ -85,108 +85,81 @@ def _age(row, now, zone):
 
 
 def _card(row, policy, now):
+    assessment = json.loads(row["assessment"] or "{}") if row["close"] else {}
+    close = bool(row["close"] and not assessment.get("credential_block"))
+    if close and row["scored_revision"] == SCORE_REVISION and (row["fit"] or 0) >= policy.minimum_resume_fit:
+        floor = policy.alignment_floor(row["location"], row["raw_text"], row["salary_bands"], policy.minimum_work_alignment)
+        close = (row["work_alignment"] or 0) < floor
     card = dict(id=row["id"], company=row["company"], title=row["title"], day=row["pick_date"],
-                close=bool(row["close"]), reopened=bool(row["reopened"]), decision=row["decision"], closed=row["closed"])
+                secondLook=row["first_shown"] if row["pick_date"] and not row["close"] else None,
+                close=close, stretch=bool(close and row["original_score"] and assessment.get("distributions")),
+                reopened=bool(row["reopened"]), decision=row["decision"], closed=row["closed"])
     if row["raw_text"] is not None:
         _, pay = assess_salary(row["salary_bands"], row["raw_text"], policy.minimum_annual_base_usd,
                                policy.markets, row["location"] or "", short=True)
         gap = None
-        if row["close"] and row["assessment"]:
-            gap = next(iter(_gaps(json.loads(row["assessment"]), " ".join(row["raw_text"].split()))), None)
+        if close and row["assessment"] and policy.notes == "model":
+            first = next(warnings(assessment, " ".join(row["raw_text"].split())), None)
+            if first:
+                gap = brief_requirement(first[0])
         card.update(location=row["location"], pay=pay, age=_age(row, now, policy.timezone),
-                    work=row["work_alignment"], fit=row["fit"], gap=gap)
+                    work=row["work_alignment"], fit=row["fit"], gap=gap,
+                    scorer=("Nemotron" if row["scored_revision"] == SCORE_REVISION else "Qwen") if row["fit"] else None)
     return card
 
 
-_GAP_NOTES = {
-    "tenure": "Your resume doesn't show enough years of relevant experience.",
-    "tool": "Your resume doesn't show how you've used this tool.",
-    "scope": "Your resume doesn't show work of similar scope.",
-    "ownership": "Your resume doesn't show that you led this work.",
-    "method": "Your resume doesn't show how you've used this method.",
-    "credential": "Your resume doesn't confirm this qualification.",
-    "other": "Your resume doesn't show enough experience with this work.",
-}
-_LIMIT_NOTES = {
-    "total tenure": "tenure", "specialist tenure": "tenure", "operating scope": "scope",
-    "uncovered requirement": "other",
-}
-
-
-def _quote(text, body):
-    line = " ".join(text.split()) if isinstance(text, str) else ""
-    return line if line and line in body else ""
-
-
-def _gaps(assessment, body):
-    """Translate saved checks for Today only. Reports and Discord have their own wording."""
-    if misattributed_ownership(assessment):
-        return []
-    lines = []
-    for check in sorted(assessment.get("checks", []), key=lambda c: c.get("type") != "required"):
-        category = check.get("gap")
-        if not category and check.get("support") not in ("partial", "missing", "unverified"):
-            continue
-        if line := _quote(check.get("requirement"), body):
-            note = _GAP_NOTES.get(category, _GAP_NOTES["other"])
-            quote = shorten(line, width=200, placeholder="…")
-            stop = "" if quote.endswith((".", "?", "!")) else "."
-            lines.append(f"Asks for “{quote}”{stop} {note}")
-    if lines:
-        return list(dict.fromkeys(lines))
-
-    # Older scores may have only a recognized limit or a count of matched skills.
-    limits = fit_limits(assessment)
-    for limit in sorted(limits):
-        label = limit.removeprefix("v3 flagged ").removeprefix("required ").removeprefix("duty ")
-        if note := _GAP_NOTES.get(_LIMIT_NOTES.get(label, label)):
-            lines.append("Check the job requirements. " + note)
-    if lines:
-        return list(dict.fromkeys(lines))
-    parts = assessment.get("components", {})
-    matched, total = parts.get("matched"), parts.get("targets")
-    if type(matched) is int and type(total) is int and 0 <= matched < total:
-        return [f"Your resume shows {matched} of {total} skill groups. Check which other skills the job requires."]
-    if "insufficient verified evidence" in limits:
-        return ["Some requirements couldn't be checked. Compare them with your resume before applying."]
-    if limits:
-        return ["The match is uncertain. Check the requirements against your resume before applying."]
-    return []
-
-
 def _reasons(row, resume_path):
-    """Show only verified posting lines and excerpts of facts cited by their saved checks."""
+    """Show only verified posting quotes and facts cited for that requirement."""
     if not row["assessment"]:
-        return [], []
+        return [], [], []
     assessment = json.loads(row["assessment"])
     body = " ".join(row["raw_text"].split())
-    why = {}
-    if duty := _quote(assessment.get("work_reason"), body):
-        why[duty] = None
-    checks = assessment.get("checks", [])
-    facts = None
-    for check in checks:
-        if check.get("gap") or check.get("support") not in ("meets", "exceeds", "supported"):
-            continue
-        if not (line := _quote(check.get("requirement"), body)):
-            continue
-        why.setdefault(line, None)
+    facts, origins = None, {}
+
+    def excerpt(check, line):
+        nonlocal facts, origins
         if not check.get("ids"):
-            continue
+            return None
         if facts is None:
             try:
-                facts = load_profile(resume_path).facts
+                profile = load_profile(resume_path)
+                facts, origins = profile.facts, profile.origins
             except (OSError, ValueError):
                 facts = {}
-        for key in check["ids"]:
-            if key in facts:
-                why[line] = fact_excerpt(facts[key], line, width=95)
-                break
-    if not checks and not row["close"]:
-        for entry in json.loads(row["evidence"]):
-            if line := _quote(entry, body):
-                why.setdefault(line, None)
-    return [dict(line=line, excerpt=excerpt) for line, excerpt in why.items()], _gaps(assessment, body)
+        if assessment.get("notes_version"):
+            key = check["ids"][0]
+            return passage(facts.get(key, ""), origins.get(key, ""), line)
+        cited = [facts[key] for key in check["ids"] if key in facts]
+        if not cited:
+            return None
+        query = terms(line).keys()
+        closest = max(cited, key=lambda fact: len(query & terms(fact).keys()))
+        return fact_excerpt(closest, line, width=95)
+
+    matches, unfinished = {}, {}
+    for check in assessment.get("checks", []):
+        line = posting_quote(check.get("requirement"), body)
+        if not line:
+            continue
+        if unfinished_check(check):
+            unfinished[line] = excerpt(check, line)
+        elif not check.get("gap") and check.get("support") in ("meets", "exceeds", "supported"):
+            fact = excerpt(check, line)
+            if fact or not assessment.get("notes_version"):
+                matches[line] = fact
+            else:
+                unfinished[line] = None
+
+    gaps = []
+    for line, check in warnings(assessment, body):
+        status = "Partial evidence of" if check["support"] == "partial" else "No clear evidence of"
+        gaps.append(dict(line=brief_requirement(line), note=check.get("note") or f"{status} {GAPS[check['gap']].lower()}.",
+                         excerpt=excerpt(check, line)))
+
+    def pairs(group):
+        return [dict(line=line, excerpt=fact) for line, fact in group.items()]
+
+    return pairs(matches), gaps, pairs(unfinished)
 
 
 def _apply(row):
@@ -209,7 +182,18 @@ def _people(db, now, job):
 
 def _detail(db, row, policy, now, resume_path):
     ctx = opening(row)
-    why, gaps = _reasons(row, resume_path)
+    assessment = json.loads(row["assessment"] or "{}")
+    rules = policy.notes == "rules"
+    pending = not rules and row["scored_revision"] == SCORE_REVISION and "checks" not in assessment
+    if rules and row["fit"]:
+        try:
+            profile = load_profile(resume_path)
+        except (OSError, ValueError):
+            profile = None
+        why, gaps = notes.rules(row["raw_text"], profile)
+        unfinished = []
+    else:
+        why, gaps, unfinished = _reasons(row, resume_path)
     fields = ("id", "evidence", "version", "profile", "name", "role", "note", "shared", "email", "x",
               "emailAdded", "xAdded", "state", "available")
     events = outreach.histories(db, row["id"])
@@ -224,7 +208,9 @@ def _detail(db, row, policy, now, resume_path):
     method = tracking.research_method(row, now, policy.timezone, submitted, outreach.terminal(db, ref),
                                       db.execute("SELECT 1 FROM application_links WHERE job_id=?", (ref,)).fetchone())
     return dict(**_card(row, policy, now), ref=ref, method=method, history=history, feedback=outreach.FEEDBACK, zone=str(policy.timezone),
-                version=followups.revision(db, ref), why=why, gaps=gaps, apply=_apply(row),
+                version=followups.revision(db, ref), why=why, gaps=gaps, unfinished=unfinished,
+                apply=_apply(row), rules=rules, notesPending=pending,
+                credential=None if rules else (assessment.get("credential_block") or {}).get("reason"),
                 sections=[asdict(s) for s in sections(row["raw_text"])],
                 team=ctx["team"] or ctx["department"] or ctx["discipline"] or row["title"],
                 people=people, final=outreach.terminal(db, row["id"]))
@@ -251,6 +237,8 @@ def _undoable(db):
     if not saved or saved["undone"]:
         return None
     job = saved["job_id"]
+    if db.execute(f"SELECT 1 FROM {RELEASED} WHERE job_id=? AND later=?", (job, saved["feedback_id"])).fetchone():
+        return None
     latest = db.execute("""SELECT id,discord_interaction_id FROM feedback
                            WHERE job_id=? ORDER BY id DESC LIMIT 1""", (job,)).fetchone()
     changed = db.execute("SELECT 1 FROM tracking_changes WHERE ref=? AND id>?", (str(job), saved["change_id"])).fetchone()
@@ -361,11 +349,15 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
             last = _undoable(db)
             previous = None
             if last and not any(j["id"] == last["job_id"] for j in picks + earlier):
-                previous = dict(db.execute("SELECT id,company,title FROM jobs WHERE id=?",
+                previous = dict(db.execute("SELECT id,display_label(company) company,display_label(title) title FROM jobs WHERE id=?",
                                            (last["job_id"],)).fetchone(), decision=last["action"])
-            return dict(day=str(day), picks=picks, earlier=earlier, previous=previous, reasons=SKIP_REASONS,
+            stages = read_stages(path, day)
+            empty = empty_message(stages) if not picks else ""
+            if not earlier and not any(not j["closed"] and not j["decision"] for j in picks):
+                empty = scoring_failure(stages) or "New jobs arrive at 7:00 AM."
+            return dict(scoringFailure=scoring_failure(stages), day=str(day), picks=picks, earlier=earlier, previous=previous, reasons=SKIP_REASONS,
                         due=len(followups.pending(followups.plan(db, now, zone, policy.void_after_days))),
-                        empty="" if picks else empty_message(read_stages(path, day)))
+                        empty=empty)
         job = data.get("id")
         if type(job) is not int or not 0 < job < 2**63:
             raise ValueError("Choose a delivered job.")

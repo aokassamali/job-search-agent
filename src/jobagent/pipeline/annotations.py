@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import sqlite3
 
+from jobagent.release import EXPOSED
 from jobagent.db import connect_db
 from jobagent.pipeline.review_criteria import candidates
 from jobagent.pipeline.titles import words
@@ -75,11 +76,9 @@ def repair_checks(db, version):
 
 
 def _blind(db, key):
-    return db.execute("""SELECT snapshot FROM blind_reviews WHERE job_id=?1
+    return db.execute(f"""SELECT snapshot FROM blind_reviews WHERE job_id=?1
         AND independent=1 AND passed=0 AND rated_at IS NOT NULL
-        AND NOT EXISTS(SELECT 1 FROM picks WHERE job_id=?1
-            UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1
-            UNION ALL SELECT 1 FROM card_ratings WHERE job_id=?1)""", (key,)).fetchone()
+        AND NOT EXISTS(SELECT 1 FROM ({EXPOSED}) WHERE job_id=?1)""", (key,)).fetchone()
 
 
 def offer(db, key, total=None):

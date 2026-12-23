@@ -236,3 +236,41 @@ def test_fetch_rejects_invalid_board_config(tmp_path, capsys):
     assert main(["--data-dir", str(tmp_path), "fetch", "--boards", str(path)]) == 1
     assert "valid board slug" in capsys.readouterr().err
     assert not (tmp_path / "agent.db").exists()
+
+
+def test_same_employer_title_and_city_can_have_different_duties(database):
+    board = Board("Orchard", "greenhouse", "orchard")
+    listings = [normalize_posting(board, RawPosting("Data Analyst", f"https://orchard.example/{i}",
+                line, ("Seattle, WA",))) for i, line in enumerate([
+                    "Estimate the water needs of apple trees.",
+                    "Build a scheduling tool for delivery routes.",
+                ])]
+    assert save_jobs(database, listings) == 2
+    assert save_jobs(database, listings) == 0
+
+
+def test_html_labels_preserve_original_keys_and_legacy_rows(database):
+    from dataclasses import replace
+    from jobagent.pipeline.normalize import display_label
+    from jobagent.pipeline.identity import posting_aliases
+
+    board = Board("Orchard &amp; Co.", "greenhouse", "orchard")
+    posting = RawPosting("Data Analyst &#x2013; Fruit &amp; Seeds", "https://boards.greenhouse.io/orchard/jobs/5678",
+                         "Measure crop yields.", ("Seattle, WA",))
+    clean = normalize_posting(board, posting)
+    assert (clean.company, clean.title) == ("Orchard & Co.", "Data Analyst – Fruit & Seeds")
+    assert json.loads(clean.dedupe_key)[:2] == [board.name.lower(), posting.title.lower()]
+    assert display_label("R&D &copycat &amp;amp;") == "R&D &copycat &amp;"
+    legacy = replace(clean, company=board.name, title=posting.title)
+    assert posting_aliases(legacy) <= posting_aliases(clean)
+    assert save_jobs(database, [legacy]) == 1
+    with connect_db(database) as db:
+        db.execute("""INSERT INTO job_scores(job_id,track,model,score_revision,fit,work_alignment,reason,evidence,flags)
+                   VALUES(1,'da','fictional',6,8,7,'Sample','[]','[]')""")
+    assert save_jobs(database, [clean]) == 0
+    again = normalize_posting(board, replace(posting, url="https://boards.greenhouse.io/orchard/jobs/5679"))
+    assert save_jobs(database, [again]) == 0
+    with connect_db(database) as db:
+        assert db.execute("SELECT company,title,dedupe_key FROM jobs").fetchall() == [
+            (board.name, posting.title, legacy.dedupe_key)]
+        assert db.execute("SELECT fit FROM job_scores").fetchall() == [(8,)]

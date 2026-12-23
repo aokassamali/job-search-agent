@@ -26,14 +26,14 @@ A normal morning:
 | LinkedIn inbox | Never opened by the agent. LinkedIn notification emails are read through Gmail. |
 | Apollo | No API. Its free tier requires a work email. |
 | Email lookup | Optional Hunter button, only if Hunter accepts the owner's Gmail sign-up. |
-| Scoring | Same model, cutoffs, sources and three-pick limit. Milestone 4c corrects two rules that wrongly held jobs at fit 7. |
+| Scoring | Milestone 4d. Nemotron, trained on the owner's ratings, scores work and fit. Work and fit must both reach 7. Today quotes the posting and shows rule checks by default. Qwen notes are optional. Sources and the three-pick limit stay the same. |
 
 ## Out of scope
 
 - Sending messages, submitting applications or replying to email
 - Automating LinkedIn or Apollo in a browser
 - Phone access, hosting or a public address
-- Changing the scoring model or using application outcomes as training labels
+- Training a new scoring model or using application outcomes as training labels
 - New Python dependencies or a JavaScript build step
 
 ## How it works
@@ -64,7 +64,7 @@ The delivery time on the pick determines when a job counts as shown. Older Disco
 
 | Page | What it shows |
 | --- | --- |
-| Today | Today's picks, then picks from the last 14 days that are still open and undecided. Near matches are labeled when no job qualified. |
+| Today | Today's picks, then picks from the last 14 days that are still open and undecided. A Stretch can accompany the picks. A Second look shows the original date. |
 | Applied | Open applications, with follow-ups due first, then conversations, fresh applications and the void. |
 | People | Everyone contacted or who wrote first, with the next follow-up date. |
 | Archive | Rejected, withdrawn, accepted and skipped jobs. Any of them can be reopened. |
@@ -97,12 +97,61 @@ A warning means the scorer checked a requirement and found a gap. It never means
 - Everyday tools such as Git, code review participation, Office and Jira are never warnings.
 - The list shows only "Close match", without a gap sentence.
 
-Two scoring rules change with this:
+Three scoring rules change with this milestone.
 
-- A mention of code review no longer counts as something the owner must have led.
-- The pipeline rule covers data, ETL and model pipelines the person in the role runs. Sales, acquisition and corporate development pipelines, and work another team does, don't count.
+- Code reviews require prior leadership only when the role guides others, conducts reviews for a team or sets its standards. Conducting design and code reviews and helping engineers make architecture decisions counts. Participation and Git proficiency alone carry no ownership limit.
+- Pipeline ownership requires a build or operating duty for the person in the role. Look for pipelines anywhere in the verb's list of objects in the same clause. The type can be clear from what they do, such as processing images or automating model training. Commercial pipelines, pipeline reporting, reviews and forecasts, knowing best practices, another person's work and supervised assistance don't count.
+- A heading on its own line can mark required qualifications. Recognize **Required**, **Required Skills**, **Required Skills & Qualifications**, **Required Qualifications, Capabilities and Skills**, **Required Background / Skills**, **Must Have Skills**, **Must-haves**, **Basic Qualifications** and **Minimum Requirements for the Role**, with or without bold marks or a colon. A sentence starting with “Required” stays a sentence.
 
-Both rules capped fit at 7 and stopped the remaining checks. After the change, open jobs held back by them are checked again in full with the same model and cutoffs. A job becomes a pick only if it reaches the normal cutoff.
+The two ownership errors could cap fit at 7 and stop the remaining checks. The heading error could make a must-have look like a duty. Recheck only affected scores when an old ownership limit falls away or a newly recognized heading changes a requirement. Unshown jobs still follow the usual freshness, eligibility and selection rules.
+
+Nightly triage and the manual recheck start with up to ten affected, delivered close matches still visible on Today, including the previous 14 local days. Posting age alone does not disqualify them. Later is allowed. Exclude normal picks, closed or expired jobs and any application, skip or tracking history. Recheck eligibility when saving so a decision made during scoring wins. A failed check leaves the old score in place and the rest of the run continues.
+
+Save the previous scores and show the latest assessment on the original card. Drop “Close match” only when both the fit and local work cutoffs are met. Keep the delivery date and position. This separate pass never takes a seat, creates a pick or sends a notice.
+
+### Nemotron chooses the jobs
+
+The owner approved this switch on 2026-12-22. Until now the live agent scored every job with an untrained Qwen 3.5 4B and hand-written limits. On 39 jobs the owner had rated, which neither scorer was trained on, that combination approved none of the 13 good ones. Nemotron 3.5 Decision 8B with the small layer trained on the owner's ratings picked eight, and all eight were good. The sample covers three days, so the live results still need watching.
+
+**Scoring**
+
+- Nemotron reads the title, posting, goals and resume facts exactly as it did in training and returns odds for each score from 1 to 10 for work and for fit. The trained layer adjusts those odds. The score is the most likely value.
+- A job qualifies when work and fit are both at least 7 in every accepted location. Match odds are P(work ≥ 7) × P(fit ≥ 7). Other installations can opt into a higher secondary work floor.
+- Three regular seats are available. A separate **Stretch** can appear even with all three seats filled. It needs work ≥ 8, fit exactly 6, at least a 30% chance of fit ≥ 7 and no credential block. Apply the same freshness and odds order. Store at most one a day in `stretch_picks` and count it separately in the morning notice.
+- Compare normalized titles and similar descriptions across employers and boards. Keep different duties and locations separate. Prefer the direct employer listing and then the earlier posting. Exclude copies of anything shown, applied to or skipped.
+- Fresher groups still come first (24 hours, 3 days, 7 days, older). Inside a group, the best match odds win instead of the newest posting.
+- Every eligible job in a freshness group is scored before that group fills a seat. Older groups are scored only while seats are open. One night scores at most 400 jobs.
+- Only a clearly mandatory missing degree, license or already-held clearance can block a score. Respect preferred headings in flattened text, sentence-level preferences and alternatives accepting lower degrees or experience. An obtainable clearance is insufficient to block. Keep unclear cases for review. Existing location, pay, age and required-years filters still apply.
+- Judge each clearance clause separately. Block only clear requirements to hold a clearance already. Recognize optional headings, alternative routes across bullets, experience substitutions and education discounts. State abbreviations alone carry no degree requirement.
+- Decode HTML references in company names and titles at intake and for saved displays. Preserve the original identity keys. Default `selection.include_freelance_gigs` to false. Exclude and count `freelance_gig` only for explicit freelance or independent contractor arrangements paired with AI model training or output evaluation.
+- Prefer a location field for hybrid, remote and on-site labels. Only use description wording about the role’s working arrangement.
+- A posting too long for the model is set aside and counted. It is never cut short.
+
+**Notes**
+
+- Default to `selection.notes = "rules"`. Review found that model notes still paired requirements with unrelated résumé evidence. Skip Qwen entirely in the nightly run. There is no pending notes count, missing-notes notice or unfinished disclosure in this mode.
+- **Main requirements** quotes up to six required lines directly from the posting. If none are available, quote duties. **Check first** shows at most three warnings about a credential or clearance, documented years, an absent named tool or ownership. Use “Check whether this is required.” for ambiguous credentials. Leave out résumé excerpts and inferred matches.
+- In both modes strip list numbers and omit questions, recruiter and agency terms, legal and accessibility boilerplate, URLs, language boilerplate, culture blurbs and role introductions. Use individual duty and qualification sentences in postings without headings.
+- In `"model"` mode Qwen runs after Nemotron exits, only for jobs about to be shown and undecided jobs still on Today without current notes. Allow 20 jobs before 06:45. Select at most ten real requirements and duties per job, required first, then specific duties. Omit everyday tools, general traits, pay, benefits, locations, application instructions, legal text and company descriptions. Send up to six at a time with the most relevant résumé facts first.
+- In model mode **What matches** pairs at most five specific all or most verdicts with matching résumé passages. Validate citations by skill family or distinctive shared terms, falling back to retrieved evidence. Names, titles, dates and generic terms do not count. Use a fact at most twice. Put unsupported claims and failed checks in the closed disclosure.
+- In model mode **Worth checking** gives up to three notes in order of missing credentials, documented years, absent required tools, ownership duties, then required lines rated some or none. Use missing-part wording only when grounded in the requirement. Notes never affect scoring, order or delivery. Report pending counts and causes in health.
+
+**Running it**
+
+- After Nemotron exits, wait up to 30 seconds for memory to recover and log the outcome. Check available graphics memory before starting Qwen.
+- Nemotron uses the settings already checked on the owner's PC: 10 layers on the graphics card, the rest on the processor at low priority with four threads.
+- The private manifest checks the model, executable, trained layer and both ten-point scales. Require heads, rank and snapshot, validate both matrices for each task and ignore extra export metadata. Require `scorer install --labels PATH`. A private `scorer check --reference PATH` reports counts and maximum distribution differences only and requires at least 95% mode agreement on each task. Keep private files and wording out of the repository and logs.
+- A Nemotron startup failure still allows the scheduled board fetch. Retry scoring until 06:30, then report once in health and on Today. Qwen never substitutes as scorer.
+- The site names the model behind each score.
+- Old Qwen scores stay in the database but no longer choose jobs. There is no schema change, so returning to the earlier version needs only the earlier code.
+
+#### Release undecided Qwen deliveries once
+
+- `jobagent site release-undecided` previews how many deliveries would return to the pool. Require `--yes` to move them. Include every delivered regular or stretch pick originally scored below revision 6, even outside the 14-day view. Keep Nemotron deliveries in place. Exclude any job ever applied to, skipped or tracked as an application. Later and contact activity alone leave it eligible.
+- Preserve the exact receipts together in one private `runs` record. Repeat safely. `--undo` previews restoration and `--undo --yes` restores jobs without a subsequent pick, decision or application tracking. Do not change the schema, feedback, ratings, contacts or reminders. Continue resolving old Discord buttons. Keep these jobs out of blind Practice.
+- Remove released jobs from Today and the morning count. With nothing left to decide, Today says “New jobs arrive at 7:00 AM.” Preserve any scoring failure explanation.
+- Check released candidates first on the next run within the existing budget. Require both scores to reach 7, the same credential and eligibility checks, a current posting and a verified link. Take at most one of the three seats per day for the highest match odds among qualifying released jobs, before freshness ordering. Exclude duplicate copies. Fill all remaining seats normally. A released job cannot use the separate stretch slot.
+- On re-selection show “Second look” and the original date on Today. The new delivery follows the normal decision flow. Test release, safe undo, contact and Practice isolation, Discord actions, scoring priority, duplicate handling and the daily limit.
 
 ### Contact card
 
@@ -180,7 +229,8 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4 | Applied, People, Archive, Outcomes, follow-ups and the void | `pytest tests/test_followups.py` covers both reminders, weekends, the 07:00 count, snooze, one item per job, the void, automatic rejection, late replies, older applications, undo, reopening and counts. Click through the demo from pick to archive |
 | | **Go live.** Back up the database, merge, restart, test the Discord link | One real morning with one message and working pages |
 | 4b | Layout for wide windows | Browser checks at 2560, 1920, 1440 and 1100 pixels on every page: no empty half, no sideways scroll, nothing covered by the color picker, keyboard order and focus kept. The owner checks it on their monitor |
-| 4c | Fair warnings and the two rule corrections | `pytest tests/test_site_today.py tests/test_triage.py` covers unfinished checks, the three-warning limit, everyday tools, code review, both kinds of pipeline, another team's work and real ownership gaps that must still count. Compare the affected jobs before and after |
+| 4c | Fair warnings and three scoring corrections | `pytest tests/test_site_today.py tests/test_triage.py tests/test_assessment.py` covers unfinished checks, the three-warning limit, everyday tools, review leadership, technical and commercial pipelines, required headings and targeted rechecks. Check score changes, concurrent decisions, seats and delivery history |
+| 4d | Nemotron chooses the jobs | Compare requests and arithmetic with fictional labels. Verify private reference counts, tier completion, restart limits, distinct openings, a separate stretch, credential routes, both notes modes, encoded names, freelance filtering and board fetch during an outage. |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

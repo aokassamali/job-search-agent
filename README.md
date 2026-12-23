@@ -14,19 +14,23 @@ It never applies to a job or messages anyone. The owner does both.
 flowchart LR
     A[Job boards and<br>search feeds] --> B[Clean up and<br>remove duplicates]
     B --> C[Rules: title, place,<br>pay, experience, age]
-    C --> D[Local model scores<br>work and résumé fit]
+    C --> D[Nemotron scores<br>work and résumé fit]
     D --> E[Check that the<br>posting is still open]
     E --> F[Up to three picks]
-    F --> G[Private site]
+    F --> G[Private site with<br>posting requirements]
     F --> H[One Discord message]
     G --> I[Applications, contacts<br>and outcomes]
 ```
 
 1. **Search.** Pulls from Greenhouse, Lever and Ashby boards, HiringCafe, Himalayas and optional feeds within daily request limits. One failing source doesn't stop the others.
 2. **Screen.** Plain rules drop postings with the wrong title, place, pay, experience or age before any model runs.
-3. **Score.** A 4B-parameter model on the local GPU rates how well the work matches the owner's goals and how well the résumé supports the requirements. Each score has to quote the posting, and made-up quotes are rejected.
-4. **Deliver.** Picks are saved locally first, so a Discord outage can't hide them.
+3. **Score.** Nemotron 3.5 Decision 8B uses a private scoring layer and private rating scales. Work and résumé fit must both reach 7/10 in every market. Fresher groups come first, then the highest odds of meeting both thresholds. Missing mandatory credentials block selection.
+4. **Deliver.** Keep up to three distinct picks and one optional **Stretch** with work at least 8, fit 6 and a 30% or higher chance of fit reaching 7. Today quotes the main requirements and flags specific issues to check. Model notes are off by default because some résumé citations were unrelated. Jobs stay available locally if Discord is down.
 5. **Track.** The site reminds the owner to follow up after five business days, moves quiet applications to **The void** after two weeks and counts them as rejected after three more months. A late reply brings one back in a click.
+
+The default search excludes freelance AI training and output review gigs. See [selection settings](docs/setup.md#requirements-and-freelance-work) to include them or enable optional model notes.
+
+After switching scorers, you can [release undecided Qwen picks](docs/setup.md#release-undecided-qwen-picks) once. Up to one qualifying job a day can return as a **Second look** in one of the three seats.
 
 ![The Applied page, grouped into applications that need attention, active conversations and fresh applications](docs/images/applied.png)
 
@@ -39,11 +43,11 @@ flowchart LR
 - **Few dependencies.** The site is plain HTML, CSS and JavaScript on Python's standard HTTP server, with no build step.
 - **Tested.** 1,227 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
 
-## Could a fine-tuned model do better?
+## How the scorer learns from ratings
 
 The project also tests whether personal ratings can improve the scorer. The owner rates postings without seeing the model's scores, and whole employers are held out so a model can't benefit from recognizing a company.
 
-On 39 development postings from 33 employers, two fine-tuned Qwen models had smaller scoring errors than a lighter Qwen baseline that trains only a small scoring layer. They still found fewer good jobs in the daily top three. No fine-tuned model met the bar set in advance, so the live scorer stayed as it was. The sample is small, and the final holdout remains unopened.
+The first Qwen experiments reduced scoring errors but missed good jobs in the daily top three. The owner later approved Nemotron with a private rank-eight layer. [Install and check the scorer](docs/setup.md#install-the-nemotron-scorer) before running live triage. Keep the layer, personal ratings and model files outside version control.
 
 Read the [full results and limits](docs/scoring-research.md), the [fine-tuning setup](docs/qlora.md) and [how ratings are collected](docs/reviews.md).
 

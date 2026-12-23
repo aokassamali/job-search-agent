@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from jobagent import applications, contact_cards, outreach, followups, tracking, review_web, today as today_page
 from jobagent.db import SCORE_REVISION, connect_db, initialize_db
 from jobagent.pipeline import review_desk, reviews
+from jobagent.providers import nemotron
 from jobagent.pipeline.contact_rank import Contact, opening_key
 
 
@@ -99,6 +100,15 @@ _DETAILS = {
         ["Maintain the operating model", "Analyze pricing and unit economics", "Prepare monthly business reviews"],
         ["2 to 5 years in finance, consulting, or business operations", "Advanced spreadsheet modeling"],
         "Experience at a software company", ""),
+    5: ("San Francisco, CA", 10,
+        "Oak and Anchor ships small furniture kits. Help our dispatchers decide when to combine orders "
+        "and when a second truck is worth the cost.",
+        ["Compare shipping prices under three route plans.",
+         "Explain changes in delivery times to dispatchers.",
+         "Use shipment records to estimate late delivery costs."],
+        ["Experience with statistical modeling of delivery delays.",
+         "Evaluate demand forecasts in Python.", "Use SQL to investigate fulfillment errors."],
+        "Experience working in a warehouse.", "$110,000 to $135,000"),
 }
 
 
@@ -127,7 +137,22 @@ def _description(job, company, focus):
         )
     assessment = dict(work_reason=work[0], checks=[
         dict(requirement=needs[1], support="meets", type="required", ids=["demo-3" if job == 3 else "demo-1"]),
-        dict(requirement=extra, support="partial", type="preferred", gap="scope")])
+        dict(requirement=needs[0], support="partial", type="required", gap="scope", note="Not clear from your resume.")])
+    if job == 5:
+        assessment["checks"] = [
+            dict(requirement=needs[1], support="meets", type="required", ids=["demo-2"]),
+            dict(requirement=needs[0], support="partial", type="required", gap="method", ids=[],
+                 note="Not clear from your resume: statistical modeling of delivery delays."),
+            dict(requirement=needs[2], support="unverified", type="required", ids=["demo-1"]),
+            dict(requirement=work[0], support="unverified", type="duty", ids=["demo-3"]),
+            dict(requirement=work[1], support="unverified", type="duty", ids=["demo-2"]),
+            dict(requirement=work[2], support="unverified", type="duty", ids=[]),
+        ]
+    assessment.update(scorer=nemotron.NAME, match=.65)
+    for check in assessment["checks"]:
+        check["covered"] = {"meets": "most", "partial": "some"}.get(check["support"])
+    if job == 3:
+        del assessment["checks"]
     return place, hours, body, assessment
 
 
@@ -190,13 +215,16 @@ def seed(path, *, now=None):
             posted = (delivered - timedelta(hours=hours)).isoformat()
             url = f"https://example.com/jobs/{job}"
             db.execute("""INSERT INTO jobs(id,source,company,title,location,url,raw_text,posted_at,first_seen_at,dedupe_key)
-                          VALUES(?,'demo',?,?,?,?,?,?,?,?)""",
-                       (job, company, title, place, url, body, posted, posted, url))
+                          VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                       (job, "demo", company, title, place, url, body, posted, posted, url))
             applications.index_link(db, job, url)
-            fit = 7 if job == 5 or age is None else 9 if job == 2 else 8
+            if job == 5:
+                assessment.update(match=.32, distributions={"fit": [0]*5 + [.6, .4, 0, 0, 0],
+                                                            "work": [0]*5 + [.2, 0, .8, 0, 0]})
+            fit = 6 if job == 5 or age is None else 9 if job == 2 else 8
             db.execute("""INSERT INTO job_scores(job_id,model,track,fit,work_alignment,score_revision,reason,
-                          evidence,assessment,scored_at) VALUES(?,'demo',?,?,?,?,?,?,?,?)""",
-                       (job, track, fit, 9 if job == 1 else 8, SCORE_REVISION, f"Experience analyzing {focus}.",
+                          evidence,assessment,scored_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                       (job, nemotron.NAME, track, fit, 9 if job == 1 else 8, SCORE_REVISION, f"Experience analyzing {focus}.",
                         json.dumps([assessment["work_reason"]]), json.dumps(assessment), posted))
             if age is None:
                 continue

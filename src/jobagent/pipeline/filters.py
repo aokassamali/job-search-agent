@@ -47,6 +47,10 @@ class FilterPolicy:
     secondary_alignment: int = 0
     void_after_days: int = 14
     reject_after_days: int = 90
+    minimum_resume_fit: int = 7
+    minimum_work_alignment: int = 7
+    notes: Literal["rules", "model"] = "rules"
+    include_freelance_gigs: bool = False
 
     def alignment_floor(self, location, description, salary_bands, base):
         if not self.secondary_alignment:
@@ -158,8 +162,64 @@ def load_filter_policy(path: Path) -> FilterPolicy:
         raise ValueError("followups.void_after_days must be a whole number from 7 to 90.")
     if type(reject) is not int or reject != 0 and not 30 <= reject <= 365:
         raise ValueError("followups.reject_after_days must be 0 or a whole number from 30 to 365.")
+    stretch_rule(config["selection"])
+    notes = config["selection"].get("notes", "rules")
+    gigs = config["selection"].get("include_freelance_gigs", False)
+    if notes not in ("rules", "model"):
+        raise ValueError("selection.notes must be rules or model.")
+    if type(gigs) is not bool:
+        raise ValueError("selection.include_freelance_gigs must be true or false.")
     return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config),
-                        tuple(dict.fromkeys(markets)), floor, tuple(core), secondary, quiet, reject)
+                        tuple(dict.fromkeys(markets)), floor, tuple(core), secondary, quiet, reject,
+                        *score_cutoffs(config["selection"]), notes, gigs)
+
+
+def integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:
+    value = settings.get(name, default)
+    if type(value) is not int or not lower <= value <= upper:
+        requirement = f"equal {lower}" if lower == upper else f"be an integer from {lower} to {upper}"
+        raise ValueError(f"selection.{name} must {requirement}.")
+    return value
+
+
+@dataclass(frozen=True)
+class StretchRule:
+    work: int
+    fit: int
+    probability: float
+    limit: int
+
+    def accepts(self, row):
+        if row["work_alignment"] < self.work or row["fit"] != self.fit:
+            return False
+        fit = json.loads(row["assessment"]).get("distributions", {}).get("fit", [])
+        return len(fit) == 10 and sum(fit[6:]) >= self.probability
+
+
+def stretch_rule(settings):
+    options = settings.get("stretch", {})
+    if not isinstance(options, dict) or options.keys() - {
+        "minimum_work_alignment", "resume_fit", "minimum_fit_probability", "max_daily",
+    }:
+        raise ValueError("Invalid selection.stretch settings.")
+    probability = options.get("minimum_fit_probability", .30)
+    if type(probability) not in (int, float) or not 0 <= probability <= 1:
+        raise ValueError("selection.stretch.minimum_fit_probability must be between zero and one.")
+    return StretchRule(integer_setting(options, "minimum_work_alignment", 8, 1, 10),
+                       integer_setting(options, "resume_fit", 6, 1, 6), probability,
+                       integer_setting(options, "max_daily", 1, 0, 1))
+
+
+def score_cutoffs(settings):
+    scale = settings.get("score_scale", 5 if "minimum_fit" in settings else 10)  # Configs written before schema 5 use five-point cutoffs.
+    if type(scale) is not int or scale not in (5, 10):
+        raise ValueError("selection.score_scale must be 5 or 10.")
+    multiplier = 10 // scale
+    min_fit = multiplier * integer_setting(
+        settings, "minimum_resume_fit", settings.get("minimum_fit", 7 // multiplier), 1, scale,
+    )
+    min_alignment = multiplier * integer_setting(settings, "minimum_work_alignment", 7 // multiplier, 1, scale)
+    return max(7, min_fit), max(7, min_alignment)
 
 
 def experience_ceiling(config: dict) -> float:
@@ -206,15 +266,15 @@ def filter_session():
         cache.cache_clear()
 
 
-def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scored_years: float | None = None) -> EligibilityDecision:
+def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scored_years: float | None = None, delivered=False) -> EligibilityDecision:
     posting = job.posting
     ats, effort = application_effort(posting.url, posting.ats or posting.source)
-    if job.already_seen:
+    if job.already_seen and not delivered:
         return EligibilityDecision(job, ats, effort, "already_seen")
 
     if posting.expires_at is not None and posting.expires_at <= (cutoff + timedelta(days=policy.max_age_days)).timestamp():
         return EligibilityDecision(job, ats, effort, "closed")
-    if posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
+    if not delivered and posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
         return EligibilityDecision(job, ats, effort, "too_old")
 
     # A changed listing, policy or experience estimate must get a fresh decision.
@@ -222,7 +282,34 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
     return EligibilityDecision(job, ats, effort, *check(posting, policy, scored_years))
 
 
+_FREELANCE = re.compile(r"\b(?:independent contractors?|freelanc(?:e|ers?|ing))\b", re.I)
+_AI_TASK = re.compile(
+    r"\b(?:assess|evaluat|review|rat|rank|grad|annotat|compar|train|fine[- ]?tun)(?:e|es|s|ing|ion)?\s+"
+    r"(?:the quality of |the |our )?(?:"
+    r"AI[- ]generated (?:materials?|content|responses?|answers?|outputs?|text|code)|"
+    r"(?:(?:AI |language )?model|AI|LLM)[ -](?:outputs?|answers?|responses?|predictions?)|"
+    r"(?:generative AI|AI|machine learning|(?:large )?language) models?|LLMs?)\b", re.I,
+)
+
+
+def freelance_gig(title, text):
+    """Require both the worker's arrangement and an explicit AI task."""
+    body = title + "\n" + text
+    if not _FREELANCE.search(body) or not _AI_TASK.search(body):
+        return False
+    for clause in re.split(r"[.!?;\n]", body):
+        if _FREELANCE.search(clause) and not re.search(
+            r"\b(?:no|not|never|manage|oversee|coordinate|work with|support|used by|team of|customers are|"
+            r"services for|tools for|marketplace for)\s+(?:an? |our )?(?:independent contractor|freelanc)",
+            clause, re.I,
+        ):
+            return True
+    return False
+
+
 def _check_content(posting, policy, scored_years):
+    if not policy.include_freelance_gigs and freelance_gig(posting.title, posting.raw_text):
+        return ("freelance_gig",)
     title = f" {words(posting.title)} "
     title_matches = {track.name for track in policy.tracks if track.matches(title)}
     if operations_research_title(posting.title):

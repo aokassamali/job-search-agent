@@ -234,7 +234,7 @@ const captions = {
   "Affiliation": "Shared background", "Outreach age": "Time since outreach", "Review": "Contacts to review",
   "Shown": "Jobs shown", "Contacted": "People contacted", "Response hours, median": "Median hours to reply",
   "Age-eligible linked applications": "Recent postings when you applied",
-  main: "Pick", stretch: "Close match", external: "Pasted link", unknown: "Unknown", da: "Data analysis",
+  main: "Pick", stretch: "Stretch", external: "Pasted link", unknown: "Unknown", da: "Data analysis",
   ds: "Data science", biz: "Business and finance", mle: "Machine learning", demo: "Demo", email: "Email",
   "positive reply": "Positive reply", "followed up": "Followed up", "recruiter screen": "Recruiter screen"
 };

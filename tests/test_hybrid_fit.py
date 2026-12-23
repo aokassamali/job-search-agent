@@ -1,23 +1,18 @@
 """Controlled before/after checks. The job text, model verdicts and résumé are synthetic."""
 
-from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 import json
 
 import pytest
 
-from jobagent.cli import main
-from jobagent.db import SCORE_REVISION, StoredJob, connect_db, read_stored_jobs, save_job_score, save_jobs
-from jobagent.pipeline import availability
+from jobagent.db import StoredJob
 from jobagent.pipeline.audit import audit_summary
 from jobagent.pipeline.filters import EligibilityDecision
 from jobagent.pipeline.fit import classical_fit
 from jobagent.pipeline.matching import Requirements
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.qualifications import CRITERIA_VERSION
-from jobagent.pipeline.triage import CandidateProfile, _score_job, triage_database
-from test_triage import _answer, _mock_local_model
+from jobagent.pipeline.qwen_research import CandidateProfile, _score_job
+from test_qwen_research import _answer
 
 
 TASKS = ["Analyze product metrics with SQL.", "Design controlled experiments on pricing.",
@@ -263,71 +258,6 @@ def test_remaining_uncovered_requirement_preserves_cap(score):
     assert result["fit"] == 7 and "Coverage gap" in result["reason"]
 
 
-def test_recheck_retries_only_eligible_unseen_misses_once_without_reserving_or_sending(
-    database, sample_data, postings, monkeypatch, capsys,
-):
-    base = replace(Job(**postings[0]), raw_text=BODY)
-    for i in range(1, 11):
-        location = "Boston, MA" if i == 6 else "Toronto, Canada" if i == 8 else base.location
-        save_jobs(database, [replace(base, title=f"Data Analyst {i}", dedupe_key=str(i),
-                                     location=location, url=f"https://example.test/posting/{i}")])
-        if i == 10:
-            continue
-        assessment = {"criteria_version": 2, "checks": [{"support": "unverified"}, {"gap": "other"}]}
-        if i == 7:
-            assessment["checks"][1]["gap"] = "tenure"
-        save_job_score(database, i, "fixture-local", dict(
-            assessment=assessment, track="da", fit=4 if i == 9 else 6, work_alignment=7, years_required=None,
-            work_mode="hybrid", reason="old", evidence=[], flags=[],
-        ))
-    with connect_db(database) as db:
-        db.execute("INSERT INTO feedback(job_id,action) VALUES (2,'applied'),(3,'skip')")
-        db.execute("INSERT INTO picks(job_id,pick_date,track,rank,score_revision,discord_message_id) "
-                   "VALUES(4,'2026-01-01','da',1,?,'1234')", (SCORE_REVISION,))
-        db.execute("INSERT INTO job_availability SELECT id, url, 'closed','fixture', url, 0, ? FROM jobs WHERE id=5",
-                   ((datetime.now(UTC) + timedelta(days=1)).timestamp(),))
-
-    path = database.parent / "master_resume.yaml"
-    path.write_text(json.dumps({"professional_experience_years": 4, "bullets": [
-        {"id": k, "text": text, "kind": "employment"} for k, text in FACTS.items()]}))
-    started, probed = [], []
-
-    @contextmanager
-    def server(settings, project_dir):
-        started.append(project_dir)
-        yield
-
-    def serve(stage, schema, requests):
-        return json.loads(reviewer.complete(requests[-1]["messages"][-1]["content"], schema))
-
-    def check(url, title, now):
-        probed.append(url)
-        return availability.Availability("active", "fixture", url)
-
-    reviewer = Reviewer(TASKS[-1], "other", "slides", "partial", 8, None)
-    monkeypatch.setattr(availability, "probe", check)
-    monkeypatch.setattr("jobagent.cli.model_server", server)
-    requests = _mock_local_model(monkeypatch, serve)
-    config = sample_data.parent / "config.yaml"
-    args = ["--data-dir", str(database.parent), "triage", "--config", str(config), "--recheck-misses"]
-    assert main(args) == 0
-    report = capsys.readouterr().out
-    assert "#1 · fit 6 → 8" in report and "1 verified job available" in report and "/posting/1" in report
-    assert main(args) == 0
-    assert "queued 0" in capsys.readouterr().out
-    assert started == [config.parent] and len(requests) == 4 and len(probed) == 1
-    with connect_db(database, read_only=True) as db:
-        assert db.execute("SELECT COUNT(*) FROM picks").fetchone()[0] == 1
-        assert db.execute("SELECT COUNT(*) FROM job_scores").fetchone()[0] == 9
-        assert db.execute("SELECT COUNT(*) FROM feedback").fetchone()[0] == 2
-        old = json.loads(db.execute("SELECT assessment FROM job_scores WHERE job_id=1").fetchone()[0])
-        assert old["previous"] == {"fit": 6, "work_alignment": 7}
-        assert old["criteria_version"] == CRITERIA_VERSION
-    assert not next(read_stored_jobs(database)).recheck
-    # Normal triage still picks up a fresh job that the targeted run left untouched.
-    assert triage_database(database, config, path).scored == 1
-
-
 def test_named_tools_keep_conjunctions_and_ignore_unrelated_or():
     from jobagent.pipeline.fit import named_skill_gap
 
@@ -340,62 +270,6 @@ def test_named_tools_keep_conjunctions_and_ignore_unrelated_or():
     assert not named_skill_gap("Power BI, Tableau or similar tools.", "Designed Looker dashboards.")
 
 
-def test_previous_hybrid_misses_use_local_evidence_before_loading_model(
-    database, sample_data, postings, monkeypatch, capsys,
-):
-    line = "Proficiency with SQL and Python."
-    missing = "Proficiency with SQL and Kubernetes."
-    base = Job(**postings[0])
-    for i in range(1, 8):
-        criterion = missing if i == 2 else line
-        posting = replace(base, title=f"Product Analyst {i}", dedupe_key=str(i), url=f"https://example.org/{i}",
-                          raw_text=BODY + "\nRequirements\n" + criterion)
-        assert save_jobs(database, [posting]) == 1
-        parts = {"decision": "blended" if i == 5 else "limited", "second_look": i == 3}
-        assessment = {"criteria_version": 3, "components": parts,
-                      "checks": [{"type": "required", "requirement": criterion,
-                                  "gap": "tenure" if i == 4 else "tool", "support": "partial"},
-                                 {"type": "duty", "requirement": TASKS[1], "support": "unverified"}]}
-        assert save_job_score(database, i, "fixture-local", dict(
-            assessment=assessment, track="da", fit=8 if i == 7 else 6, work_alignment=7,
-            years_required=None, work_mode="remote", reason="prior", evidence=[], flags=[]))
-    with connect_db(database) as db:
-        db.execute("INSERT INTO feedback(job_id,action) VALUES(6,'applied')")
-    profile = database.parent / "master_resume.yaml"
-    profile.write_text(json.dumps({"bullets": [{"id": k, "text": text} for k, text in FACTS.items()]}))
-    reviewer = Reviewer(line, "tool", "forecast", "meets", 7, None)
-    def serve(stage, schema, requests):
-        return json.loads(reviewer.complete(requests[-1]["messages"][-1]["content"], schema))
-
-    starts = []
-    @contextmanager
-    def server(settings, project_dir):
-        starts.append(project_dir)
-        yield
-
-    requests = _mock_local_model(monkeypatch, serve)
-    monkeypatch.setattr("jobagent.cli.model_server", server)
-    args = ["--data-dir", str(database.parent), "triage", "--config", str(sample_data.parent / "config.yaml"),
-            "--recheck-misses"]
-    assert main(args) == 0
-    report = capsys.readouterr().out
-    assert "checked locally 2 · skipped by local screen 1" in report
-    assert "Local skips · required gap 1" in report
-    assert "This command · 1 saved rechecks" in report and "previously scored" in report
-    assert "#1 · fit 6 → 8" in report and "Triage queued 1" in report
-    assert "Second reviews 1 · blended 1" in report and "2 verified jobs available" in report
-    assert main(args) == 0
-    repeat = capsys.readouterr().out
-    assert "Triage queued 0" in repeat and "This command · 0 saved rechecks" in repeat
-    assert "Second reviews" not in repeat
-    assert len(starts) == 1 and len(requests) == 4
-    with connect_db(database, read_only=True) as db:
-        assert db.execute("SELECT job_id FROM job_scores WHERE json_extract(assessment,'$.criteria_version')=?",
-                          (CRITERIA_VERSION,)).fetchall() == [(1,)]
-        assert db.execute("SELECT job_id FROM feedback").fetchall() == [(6,)]
-        assert not db.execute("SELECT * FROM picks").fetchall()
-
-
 def test_unrelated_keyword_lists_cannot_cover_one_missing_duty(score):
     body = "Responsibilities\nAnalyze product KPIs.\nBuild forecasts.\nPrepare weekly materials for regional leaders."
     facts = dict.fromkeys(FACTS, "Prepared presentations.")
@@ -404,45 +278,6 @@ def test_unrelated_keyword_lists_cannot_cover_one_missing_duty(score):
     assert result["assessment"]["components"]["matched"] == 2
     assert result["assessment"]["components"]["decision"] == "unresolved"
     assert result["fit"] < 8
-
-
-def test_automatic_recheck_requires_completed_scope_verification_and_survives_retry(
-    database, sample_data, postings, monkeypatch,
-):
-    base = replace(Job(**postings[0]), raw_text=BODY)
-    save_jobs(database, [base])
-    save_job_score(database, 1, "fixture-local", dict(
-        assessment={"criteria_version": 2, "checks": [{"support": "unverified"}, {"gap": "scope"}]},
-        track="da", fit=6, work_alignment=8, years_required=None, work_mode="remote",
-        reason="old", evidence=[], flags=[],
-    ))
-    profile = database.parent / "master_resume.yaml"
-    profile.write_text(json.dumps({"bullets": [{"id": k, "text": text} for k, text in FACTS.items()]}))
-    config = sample_data.parent / "config.yaml"
-    reviewer = Reviewer(TASKS[-1], "scope", "slides", "partial", 8, None)
-    broken = True
-
-    def serve(stage, schema, requests):
-        if stage == "scope" and broken:
-            return {}
-        return json.loads(reviewer.complete(requests[-1]["messages"][-1]["content"], schema))
-
-    calls = _mock_local_model(monkeypatch, serve)
-    deferred = {}
-    run = triage_database(database, config, profile, report_deferred=deferred.__setitem__)
-    assert run.scored == 0 and deferred == {1: "scope validation"}
-    assert triage_database(database, config, profile, skip_ids=deferred).queued == 0
-    with connect_db(database, read_only=True) as db:
-        assert db.execute("SELECT fit FROM job_scores").fetchall() == [(6,)]
-        assert db.execute("SELECT count(*) FROM picks").fetchone() == (0,)
-    calls.clear()
-    broken = False
-    # The following night, a normal run recovers. Work is reused and the old fit is kept for comparison.
-    assert triage_database(database, config, profile).scored == 1
-    assert [call["stage"] for call in calls] == ["qualifications", "evidence", "scope"]
-    assert triage_database(database, config, profile).queued == 0
-    with connect_db(database, read_only=True) as db:
-        assert db.execute("SELECT fit, json_extract(assessment, '$.previous.fit') FROM job_scores").fetchall() == [(8, 6)]
 
 
 # Numeric coverage values mirror the two live reports. These are constructed
@@ -546,67 +381,6 @@ def test_two_disputed_criteria_can_go_straight_to_verification(postings):
     assert [a["stage"] for a in attempts] == ["work", "qualifications", "evidence", "scope"]
     assert result["fit"] == 8 and result["assessment"]["components"]["initial_fit"] == 5
     assert len(attempts[-1]["reviewed_ids"]) == 2
-
-
-def test_scheduled_rechecks_see_v4_conflicts_and_one_ordinary_duty_but_keep_real_limits(
-    database, sample_data, postings, monkeypatch,
-):
-    base = Job(**postings[0])
-    final = "Analyze credit allocation with SQL."
-    # Two flagged checks, a single ordinary duty with no direct retrieval hit,
-    # an explicit hard gap and an earlier evidence rejection.
-    for i in range(1, 6):
-        text = f"Requirements\n{TRANSFER}\nResponsibilities\n{TASKS[1]}\n{final}"
-        checks = [{"requirement": TRANSFER, "gap": "scope"}, {"requirement": TASKS[1], "gap": "method"},
-                  {"requirement": final, "support": "unverified"}]
-        if i == 2:
-            text = BODY
-            checks = [{"requirement": TASKS[-1], "gap": "other"}, {"requirement": TASKS[0]}]
-        if i == 3:
-            text += "\nRequirements\n5 years of relevant experience."
-        save_jobs(database, [replace(base, raw_text=text, dedupe_key=str(i), title=f"Data Analyst {i}",
-                                     url=f"https://example.test/analyst/{i}")])
-        parts = {"decision": "limited", "second_look": i == 4}
-        if i == 5:
-            parts["limits"] = ["specialist tenure"]
-        score = dict(track="da", fit=6 if i == 2 else 5, work_alignment=8, years_required=None,
-                     work_mode="remote", reason="old", evidence=[], flags=[],
-                     assessment={"criteria_version": 4, "components": parts, "checks": checks})
-        assert save_job_score(database, i, "fixture-local", score)
-    facts = {**FACTS, "study": RELATED, "metrics": "Queried lending limits and borrower balances with SQL."}
-    path = database.parent / "master_resume.yaml"
-    path.write_text(json.dumps({"professional_experience_years": 4, "bullets": [
-        {"id": key, "text": text, "kind": "employment"} for key, text in facts.items()]}))
-
-    def serve(stage, schema, requests):
-        if stage == "fact_search":
-            return {"matches": [["study"]]}
-        answer = _answer(stage, schema)
-        if stage == "qualifications":
-            lines = json.loads(requests[-1]["messages"][-1]["content"].split("Job criteria by number\n")[1].splitlines()[0])
-            for check in answer["checks"]:
-                line = lines[str(check["requirement"])]
-                if line in (TRANSFER, TASKS[-1]) or (TRANSFER in lines.values() and line == TASKS[1]):
-                    check.update(resume_id=None, material_gap="scope")
-                else:
-                    check["resume_id"] = {TASKS[1]: "experiments", TASKS[2]: "forecast"}.get(line, "metrics")
-        return answer
-
-    calls = _mock_local_model(monkeypatch, serve)
-    args = database, sample_data.parent / "config.yaml", path
-    run = triage_database(*args)
-    assert (run.screened_rechecks, run.skipped_rechecks, run.scored) == (3, 1, 2)
-    assert run.skip_reasons == {"fixed qualification limit": 1}
-    assert sum(call["stage"] == "fact_search" for call in calls) == 1
-    calls.clear()
-    assert triage_database(*args).queued == 0 and not calls
-    with connect_db(database, read_only=True) as db:
-        rows = db.execute("SELECT job_id, fit, json_extract(assessment,'$.criteria_version') FROM job_scores ORDER BY job_id").fetchall()
-        # The ordinary duty stays in the denominator. With five of six skills
-        # and three of four checks, the actual weighted score rounds to seven.
-        assert rows == [(1, 8, CRITERIA_VERSION), (2, 7, CRITERIA_VERSION), (3, 5, 4), (4, 5, 4), (5, 5, 4)]
-        assert db.execute("SELECT json_extract(assessment,'$.components.decision') FROM job_scores WHERE job_id=2").fetchone() == ("blended",)
-        assert db.execute("SELECT count(*) FROM picks").fetchone() == (0,)
 
 
 def test_exact_graduation_cohort_cannot_be_met_with_an_unrelated_job_date(score):

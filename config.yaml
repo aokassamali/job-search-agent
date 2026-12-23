@@ -6,19 +6,26 @@
   },
   "followups": {"void_after_days": 14, "reject_after_days": 90},
   "selection": {
+    "notes": "rules",
+    "include_freelance_gigs": false,
     "posting_max_age_days": 30,
     "unshown_retention_days": 14,
     "score_scale": 10,
-    "minimum_resume_fit": 8,
-    "minimum_work_alignment": 6,
+    "minimum_resume_fit": 7,
+    "minimum_work_alignment": 7,
     "maximum_required_experience_years": 5,
     "minimum_annual_base_usd": 80000,
-    "max_daily_picks": 3
+    "max_daily_picks": 3,
+    "stretch": {
+      "minimum_work_alignment": 8,
+      "resume_fit": 6,
+      "minimum_fit_probability": 0.30,
+      "max_daily": 1
+    }
   },
   "location": {
     "radius_miles": 50,
     "core_markets": ["sf_bay", "san_diego", "nyc", "chicago", "seattle"],
-    "secondary_minimum_work_alignment": 8,
     "markets": ["nyc", "central_nj", "south_jersey", "seattle", "boston", "chicago", "nova", "dc", "austin", "dallas", "houston", "raleigh", "atlanta", "los_angeles", "orange_county", "san_diego", "twin_cities", "denver", "boulder", "colorado_springs", "fort_collins", "sf_bay"]
   },
   "nextplay": {

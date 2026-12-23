@@ -232,13 +232,29 @@ def _history_since_day(channel, day: str):
 def _daily_notice(db_path, settings, now):
     from jobagent import review_web
 
-    stages = read_stages(db_path, now.astimezone(settings.zone).date())
+    from jobagent.db import connect_db
+    from jobagent.release import RELEASED
+
+    day = now.astimezone(settings.zone).date()
+    stages = read_stages(db_path, day)
     counts = stages["post"].counts
     parts = []
-    if jobs := counts.get("picks"):
-        parts.append("1 job is ready." if jobs == 1 else f"{jobs} jobs are ready.")
-    if matches := counts.get("stretches"):
-        parts.append("1 close match is ready." if matches == 1 else f"{matches} close matches are ready.")
+    jobs, stretches = counts.get("picks", 0), counts.get("stretches", 0)
+    # A notice can be retried after a release or undo. Preserve historical
+    # stage counts, but describe only deliveries that still exist today.
+    with connect_db(db_path, read_only=True) as db:
+        if db.execute(f"SELECT 1 FROM {RELEASED} WHERE first_shown=?", (str(day),)).fetchone():
+            jobs, stretches = db.execute("""SELECT
+                (SELECT count(*) FROM picks WHERE pick_date=?1 AND delivered_at IS NOT NULL),
+                (SELECT count(*) FROM stretch_picks WHERE pick_date=?1 AND delivered_at IS NOT NULL)""",
+                (str(day),)).fetchone()
+    ready = []
+    if jobs:
+        ready.append("1 job" if jobs == 1 else f"{jobs} jobs")
+    if stretches:
+        ready.append("1 stretch" if stretches == 1 else f"{stretches} stretches")
+    if ready:
+        parts.append(" and ".join(ready) + (" is ready." if jobs + stretches == 1 else " are ready."))
     if due := len(outreach.inbox(db_path, now, zone=settings.zone, void_after_days=settings.void_after_days)):
         parts.append("1 follow-up due." if due == 1 else f"{due} follow-ups due.")
     if not parts:

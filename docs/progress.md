@@ -798,3 +798,66 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 - All four scripts passed `node --check`. All 1,262 tests passed in four parallel groups (352, 200, 323 and 387) with separate `--basetemp` folders. The sandbox blocked TCP, so HTTP tests used temporary local pipes. The existing warnings concerned `audioop` and fork in a multithreaded process.
 - In headless Chromium at 1699px and 1700px, a full minute elapsed after selecting a demo job. New picks appeared, the selected job moved into **Still to decide**, and its button kept focus. The page, rail and wide list kept their scroll positions. Further refreshes checked the second contact, focus on the rail and the fallback to the list when **Later** disappeared.
 - Real TCP and native Tab and Page Down events remain unchecked here. Site 4c warning and scoring changes are deferred.
+
+## Site 4c
+
+**Reviewed on 2026-12-22. All 1,502 tests passed.**
+
+- Criteria version 7 distinguishes review leadership from participation and checks who builds or operates a technical pipeline. Business pipelines, reporting, supervised help and another person's work no longer trigger that ownership limit. Metrics and production model ownership keep their existing rules.
+- Scoring and site sections recognize standalone required headings, including bold and colon variants. Affected unshown jobs use the existing recheck queue. The comparison looks for a retired ownership finding or a newly mandatory criterion. A cached pass awaiting review cannot take a slot. The model, cutoffs, sources, freshness and availability checks, and daily limit are unchanged.
+- **What matches** shows confirmed checks with cited résumé excerpts. **Worth checking** shows up to three finished gaps, required ones first. One closed disclosure contains unfinished checks. Routine tools alone appear in neither list. Discord and near-miss reports use confirmed gaps without private evidence. Old scores keep unrelated valid warnings when a retired limit is hidden.
+- A fictional posting previously held at fit 7 by its Git line passed the normal cutoff with six completed checks under the fake model. Missing review leadership, technical pipeline operation, metrics ownership and production model ownership each still capped fit. The recheck tests cover previous scores, unchanged jobs, closed and stale jobs, low work scores, earlier picks, applications and skips.
+- The fictional Oak and Anchor posting in the demo shows a match, a partial gap and four unfinished checks. Headless Chromium checked the disclosure, evidence labels, idle refresh guard and horizontal clearance at 2560, 1920, 1700, 1699, 1440, 1100 and 390 pixels with offline demo responses.
+- All four scripts passed `node --check`. All 1,410 tests passed in four parallel groups (388, 200, 428 and 394) with separate `--basetemp` folders. The sandbox blocked TCP, so HTTP tests used temporary local pipes. The existing warnings concerned `audioop` and fork in a multithreaded process.
+- Real sockets, live model results and the impact on the owner's saved jobs remain unchecked here. No live recheck or rollout ran.
+
+### Site 4c review follow-up
+
+- The owner confirmed the initial 1,410 tests with real sockets. Comparing saved jobs identified missed technical pipeline duties and delivered close matches that still showed their original scores.
+- The pipeline check now follows a build or operating verb through its list of objects in the same clause. Fictional examples cover processing images, model training automation, coordinated duties, commercial pipelines, reporting, indirect assignments and supervised work. Conducting design and code reviews while helping teams make architecture decisions also counts as leadership.
+- Nightly triage and `--recheck-misses` start with up to ten affected close matches still on Today. The nightly cap spans discovery pages and restarts. Later stays eligible. The writer repeats the eligibility check in its transaction. Tests cover the local date window, a posting beyond the freshness limit, normal picks, applications, skips, tracking, closed and expired jobs, and a decision during inference.
+- A fictional 90-day-old posting delivered 14 days earlier rose from fit 7 to 8 and kept its date and Later choice. Today uses the latest scores and warnings and removes the label only when both cutoffs are met. Other tests cover lower and unchanged fit, the secondary market floor, a full shortlist, failed inference and a failed write. Three fresh jobs still filled the three available seats. Delivery receipts and notices stayed unchanged.
+- All 1,502 tests passed in four parallel groups (397, 200, 484 and 421) with separate `--basetemp` folders. `git diff --check` passed. The sandbox blocked TCP, so HTTP fixtures used temporary local pipes. Real sockets, the installed model and private saved jobs remain unchecked for these fixes. No live recheck or rollout ran.
+
+## Site 4d
+
+**Reviewed on 2026-12-22.** The full suite passed again outside the sandbox with real sockets (1,734 tests). On the owner's PC the installed scorer matched the research distributions on 20 of 20 work and 20 of 20 fit examples (largest gap 0.026). It needs about 4.6 GB of graphics memory at ten layers.
+
+**Known gaps.** The text rule for degrees and clearances was corrected twice and still misjudges some postings. On 1,129 open jobs it blocks 69 (143 with the previous rule). At least 9 of those are preferences or alternatives, and at least 7 postings with a real requirement get through. All 7 blocked jobs that Nemotron had rated received a fit of 1, so the rule rarely decides a pick. In a follow-up sample Nemotron gave a fit of 1 to 20 of 25 degree blocks, but it doesn't treat a missing clearance as disqualifying (fits of 6 and 7 among four missed postings). None of the seven missed postings reached 7/7. Next step: consider a **Check first** warning for degrees and keep the block for clearances. Some company boilerplate still appears under **Main requirements**.
+
+- Nemotron 3.5 Decision 8B scores complete postings with a private rank-eight layer. Revision 6 alone competes for seats. Earlier scores and delivery receipts stay in schema 29. Undecided jobs on Today upgrade first in place. The new path replaces the 4c criteria-change screen, its separate ten-job close-match recheck and Qwen scoring checkpoints. Historical Qwen scoring remains available for explicit research comparisons.
+- Complete every freshness tier before picking from it, order by match odds, and reserve up to 400 attempts across stages and restarts. Defer overlong inputs until they change. The optional reviewer breaks ties only within the same tier and odds. Use four threads in place of the sweep’s six.
+- The first build passed 1,528 tests. The owner’s review identified the need for the exact private rating scales, better credential and evidence checks, duplicate handling and a separate stretch.
+
+### Site 4d review follow-up
+
+- Installation now requires a private labels file. The installer saves it and the layer with mode 600 and verifies their fingerprints on every start. The reference check reports mode agreement and the largest probability difference separately for work and fit. Fictional tests compare the request bytes and arithmetic to the sweep, including the 95% agreement boundary.
+- Use work 7 and fit 7 everywhere by default. Compare normalized titles, locations and similar posting text across company names and boards. Prefer direct employer pages and earlier postings. Separate different duties at import, and exclude copies of deliveries, applications and skips when filling seats.
+- Deliver up to three picks and one verified **Stretch** with work ≥ 8, fit 6 and P(fit ≥ 7) ≥ 30%. The additional job has its own receipt, card label and count in the morning notice. The demo shows a fictional stretch.
+- Preferred headings, including inline sections, degree alternatives and optional credentials stay out of blocking decisions. Require clear evidence that a clearance must already be held. Use location and explicit working arrangements for job mode. Fictional tests cover one-paragraph postings and a high score with a preferred graduate degree.
+- Send Qwen up to ten substantive requirements and duties in batches of six. Order facts by relevance, check citations and retrieved alternatives for a shared skill or distinctive term, and show at most five specific matches with at most two uses of each fact. Prioritize factual warnings ahead of model concerns. Qwen has no effect on scores or delivery.
+- Keep fetching boards during a scoring outage and retry Nemotron until 06:30 Pacific. Keep only the latest run’s sanitized server diagnostics. A 30-second GPU recovery timeout is informational. Qwen uses a separate free-memory check set to 5,000 MiB, matching Nemotron’s threshold. Record pending notes and their cause in health. Allow up to 20 jobs before 06:45.
+- On 2026-12-22 all 1,639 tests passed with one pytest runner under `nice -n 19 ionice -c3`. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed.
+- This sandbox denied TCP sockets. HTTP fixtures used a temporary local pipe transport outside the repository. Live Discord, real sockets, CUDA memory behavior and the private reference set remain unchecked here. No installation, private scoring, or live service run took place.
+
+### One-time release of undecided Qwen picks
+
+**Reviewed on 2026-12-22.** Release and undo restored a copy of the inventory exactly.
+
+- Added `jobagent site release-undecided` to preview the count. With `--yes`, the command moves pre-revision-6 deliveries into one private `runs` row. It preserves the original receipts for `--undo --yes`, old Discord buttons and Practice exclusions. Undo skips jobs picked again, decided or tracked since release. No schema, feedback or preference changes are needed.
+- Stretch receipts lack a revision, so the command uses the score history at delivery. An earlier Later action or contact by itself leaves the job eligible. Applications, skips, tracking, People and follow-ups stay in place.
+- Nemotron checks eligible returns first. The best qualifying match by odds can take one of three regular seats each day. Existing age, link, credential, duplicate and eligibility checks still apply. Today labels a return **Second look** with the original date and says “New jobs arrive at 7:00 AM.” when nothing remains to decide.
+- Fictional tests cover the revision boundary, exact undo, repeated commands, old Discord decisions, a skip during inference, contact reminders, blind sampling, duplicate copies, failed links, daily seats, notice counts and the Today display.
+- On 2026-12-22 all 1,655 tests passed with a single pytest runner under `nice -n 19 ionice -c3`. The only warning was Discord’s existing `audioop` deprecation. `git diff --check` passed.
+- The sandbox blocked TCP, so HTTP fixtures used temporary local pipes. Real sockets, a live browser, Discord, the installed models and the private inventory remain unchecked. No live release or undo ran.
+
+### Site 4d final review fixes
+
+**Reviewed on 2026-12-22.** See the known gaps at the top of this section.
+
+- The installer accepts extra training metadata alongside the required heads, rank and snapshot. Both tasks still pass the same shape, field and numeric checks.
+- Model notes are off by default because they paired some job requirements with unrelated résumé lines. In `selection.notes = "rules"`, Today quotes up to six main requirements or duties and computes at most three checks when the job opens. It ignores stored model claims. The nightly run skips Qwen and pending-note notices. The opt-in `"model"` path keeps the limited batches, citation checks and health reporting.
+- Both modes filter boilerplate and list numbers before choosing lines. Postings without headings use their own sentences. A shared table of fictional cases exercises preferences, equivalent experience, alternative degrees, ambiguous credentials and clearance requirements in separate clauses. Unclear requirements prompt a question and leave the score eligible.
+- Decode company names and titles at intake and on saved displays. Preserve feed keys, prior aliases and scores. With `selection.include_freelance_gigs = false`, exclude explicit freelance AI training or output review and count `freelance_gig` in coverage.
+- On 2026-12-22 all 1,734 tests passed with one pytest process under `nice -n 19 ionice -c3`. The only warning was the existing Discord dependency’s `audioop` deprecation. `git diff --check` passed.
+- The sandbox denied TCP sockets. The HTTP fixtures used temporary local pipes outside the repository. Real sockets, a live browser, Discord, the private layer and postings, and GPU inference remain unchecked. No live installation or scoring ran.

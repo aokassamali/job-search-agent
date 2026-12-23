@@ -17,7 +17,8 @@ from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import delivery_picks, select_daily
 from jobagent.pipeline.source_pilot import SCHEMA, store_records
-from jobagent.pipeline.triage import _scope_gap, _origin
+from jobagent.pipeline.qwen_research import _scope_gap
+from jobagent.pipeline.triage import _origin
 from jobagent.sources.common import html_to_text
 from jobagent.sources.pilot_feeds import freehire_record, headcount_record
 
@@ -164,8 +165,8 @@ def test_oracle_and_ukg_use_specific_requisition_and_status():
         ("Remote, US", "Must reside in Texas.", None),
     ],
 )
-def test_location_and_work_floor(sample_data, location, description, tier):
-    policy = load_filter_policy(sample_data.parent / "config.yaml")
+def test_location_and_work_floor(sample_data, location, description, tier, market_config):
+    policy = load_filter_policy(market_config)
     status = classify_location(location, description, markets=policy.markets)
     actual = (
         policy.alignment_floor(location, description, None, 6)
@@ -175,8 +176,8 @@ def test_location_and_work_floor(sample_data, location, description, tier):
     assert actual == tier
 
 
-def test_core_location_and_salary_must_apply_to_same_option(sample_data):
-    policy = load_filter_policy(sample_data.parent / "config.yaml")
+def test_core_location_and_salary_must_apply_to_same_option(sample_data, market_config):
+    policy = load_filter_policy(market_config)
     from jobagent.pipeline.pay import annual_band, encode_bands
 
     pay = encode_bands(
@@ -219,9 +220,9 @@ def candidates(db, postings, specs):
             c.execute("UPDATE job_scores SET scored_at=? WHERE job_id=?", (NOW.isoformat(), i))
 
 
-def test_finalists_backfill_cache_and_recheck_at_delivery(database, postings, sample_data, monkeypatch):
-    config = sample_data.parent / "config.yaml"
-    locations = [("Richardson, TX", 7, 9), ("Seattle, WA", 8, 7), ("US", 10, 10)]
+def test_finalists_backfill_cache_and_recheck_at_delivery(database, postings, sample_data, monkeypatch, market_config):
+    config = market_config
+    locations = [("Richardson, TX", 7, 9), ("Seattle, WA", 8, 6), ("US", 10, 10)]
     candidates(database, postings, [*locations, *[("Boston, MA", 8, 8)] * 7])
     calls = []
     results = {4: "closed", 5: "unverified"}
@@ -254,7 +255,7 @@ def test_link_change_invalidates_verification_but_transient_retry_waits(
     database, postings, sample_data, monkeypatch
 ):
     config = sample_data.parent / "config.yaml"
-    candidates(database, postings, [("Seattle, WA", 6, 8)])
+    candidates(database, postings, [("Seattle, WA", 7, 8)])
     checks = []
 
     def probe(url, title, now):
@@ -330,8 +331,8 @@ def test_headcount_uses_the_worksite_for_the_selected_live_application():
     assert headcount_record({**item, "postings": rows[:1]}).job.expires_at == 0
 
 
-def test_audit_preserves_scores_messages_and_earlier_revision(database, postings, sample_data):
-    config = sample_data.parent / "config.yaml"
+def test_audit_preserves_scores_messages_and_earlier_revision(database, postings, sample_data, market_config):
+    config = market_config
     candidates(database, postings, [("Richardson, TX", 8, 8)])
     select_daily(database, config, set(), now=NOW)
     with connect_db(database) as c:
@@ -449,7 +450,7 @@ class OptimisticModel:
 def test_calibrated_cases_through_scoring(case, track, body, fact, origin, high_work, fit_range, postings):
     from jobagent.db import StoredJob
     from jobagent.pipeline.filters import EligibilityDecision
-    from jobagent.pipeline.triage import CandidateProfile, _score_job
+    from jobagent.pipeline.qwen_research import CandidateProfile, _score_job
 
     role = replace(Job(**postings[0]), raw_text=body)
     decision = EligibilityDecision(
@@ -512,6 +513,7 @@ def test_project_scope_and_specialist_tenure_require_explicit_evidence():
 
 def test_newest_first_scores_beyond_failed_verifications(database, postings, sample_data, monkeypatch):
     from jobagent.pipeline import triage
+    from contextlib import nullcontext
 
     base = Job(**postings[0])
     for i in range(7):
@@ -534,16 +536,16 @@ def test_newest_first_scores_beyond_failed_verifications(database, postings, sam
         return dict(
             track="da",
             fit=8,
-            work_alignment=6,
+            work_alignment=7,
             reason="Matched.",
             evidence=[],
             flags=[],
             years_required=None,
             work_mode="remote",
-        ), []
+        )
 
     monkeypatch.setattr(triage, "_score_job", grade)
-    monkeypatch.setattr(triage.LocalModel, "connect", lambda *a: OptimisticModel("da", "example"))
+    monkeypatch.setattr(triage.nemotron, "worker", lambda _: nullcontext(object()))
     monkeypatch.setattr(
         av,
         "probe",
@@ -553,7 +555,7 @@ def test_newest_first_scores_beyond_failed_verifications(database, postings, sam
     )
     config = sample_data.parent / "config.yaml"
     run = triage.triage_database(database, config, sample_data / "master_resume.yaml", now=NOW)
-    assert run.shortlist_full and set(calls) == set(range(1, 6))
+    assert run.shortlist_full and set(calls) == set(range(1, 8))
     assert [p.job_id for p in select_daily(database, config, set(), now=NOW).picks] == [2, 4, 5]
 
 
@@ -577,7 +579,7 @@ def test_related_roles_or_company_wide_application_button_cannot_prove_the_job_i
 
 
 def test_commercial_forecast_does_not_prove_specialist_tenure_or_bi_skills():
-    from jobagent.pipeline.triage import _named_skill_gap
+    from jobagent.pipeline.qwen_research import _named_skill_gap
 
     fact = "Strategy Associate Apr 2022 – Jul 2023. Created a market sizing forecast."
     assert _scope_gap("4 years of machine learning engineering experience.", fact, "Employment")
@@ -624,7 +626,7 @@ def test_v12_migration_preserves_old_receipt_and_does_not_send_a_fourth_card(dat
     from jobagent.db import initialize_db
 
     config = sample_data.parent / "config.yaml"
-    candidates(database, postings, [("Seattle, WA", 6, 8)] * 5)
+    candidates(database, postings, [("Seattle, WA", 7, 8)] * 5)
     select_daily(database, config, set(), now=NOW)
     with connect_db(database) as c:
         c.execute("UPDATE picks SET discord_message_id=CAST(job_id+100 AS TEXT),score_revision=2")
@@ -651,7 +653,7 @@ def test_unscored_orphaned_reservation_does_not_use_a_slot(database, postings, s
 
 def test_active_cache_cannot_outlive_posted_deadline(database, postings, sample_data, monkeypatch):
     config = sample_data.parent / "config.yaml"
-    candidates(database, postings, [("Seattle, WA", 6, 8)])
+    candidates(database, postings, [("Seattle, WA", 7, 8)])
     calls = []
 
     def check(url, title, stamp):
@@ -672,7 +674,7 @@ def test_active_cache_cannot_outlive_posted_deadline(database, postings, sample_
 def test_generic_traits_and_section_labels_alone_cannot_establish_competitive_fit(postings):
     from jobagent.db import StoredJob
     from jobagent.pipeline.filters import EligibilityDecision
-    from jobagent.pipeline.triage import CandidateProfile, _score_job
+    from jobagent.pipeline.qwen_research import CandidateProfile, _score_job
 
     body = "*QUALIFICATIONS*\nStrong analytical skills.\nCommunication skills.\nModel Serving Performance:"
     job = replace(Job(**postings[0]), raw_text=body)
@@ -697,7 +699,7 @@ class MultiCitationModel(OptimisticModel):
 def score_posting(postings, sample_data):
     from jobagent.db import StoredJob
     from jobagent.pipeline.filters import evaluate_job
-    from jobagent.pipeline.triage import CandidateProfile, _score_job
+    from jobagent.pipeline.qwen_research import CandidateProfile, _score_job
 
     policy = load_filter_policy(sample_data.parent / "config.yaml")
 

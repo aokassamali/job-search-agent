@@ -69,3 +69,13 @@ def suggestions(database, monkeypatch):
                         [person("Data Scientist, Credit Risk"), person("Data Science Recruiter", "bob")]
                         if kind.endswith("/search") else [])
     return contacts.research(database, [1], outreach.ZONE)[0]
+
+
+@pytest.fixture
+def market_config(tmp_path, sample_data):
+    """Exercise the optional higher city floor independently of the default."""
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["location"]["secondary_minimum_work_alignment"] = 8
+    path = tmp_path / "markets.yaml"
+    path.write_text(json.dumps(config))
+    return path

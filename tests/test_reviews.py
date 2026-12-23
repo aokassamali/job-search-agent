@@ -129,7 +129,7 @@ def test_snapshot_and_export_preserve_source_and_keep_evaluation_separate(databa
 
 def test_review_pass_and_label_never_change_production_or_mark_applied(database, add, config):
     for i in range(1, 4):
-        add(i, fit=8)
+        add(i, fit=8, title=f"Data Analyst {i}")
     reviews.batch(database, config, now=NOW)
     assert "practice only" in reviews.record(database, 1)
     assert "Already passed" in reviews.record(database, 1, 9, 8)

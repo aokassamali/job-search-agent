@@ -34,11 +34,11 @@ DISCORD_DAILY_CHANNEL_ID=your_numeric_daily_channel_id
 At 07:00 Pacific the scheduler rechecks the shortlist and saves delivery in SQLite. Today can show the jobs immediately. Contact preparation gets up to 60 seconds before the bot sends one plain message to `#daily`. For example, with three jobs and two follow-ups due, the notice looks like this.
 
 ```text
-<@101> 3 jobs are ready. 2 follow-ups due.
+<@101> 3 jobs and 1 stretch are ready. 2 follow-ups due.
 http://127.0.0.1:8791/
 ```
 
-The mention is limited to the configured owner. A zero count is omitted. If only verified stretches qualify, the notice calls them close matches. Follow-ups alone also trigger a mention. With nothing to report the bot sends **No matches today.** without a mention, followed by any shortfall or deferred scoring explanation.
+The mention is limited to the configured owner. A zero count is omitted. One optional stretch is counted separately. A [released Qwen job](setup.md#release-undecided-qwen-picks) leaves the count until it is picked again. A Second look counts as one regular job. Existing Discord cards still accept decisions. Follow-ups alone also trigger a mention. When scoring fails, the notice still reports follow-ups or explains the outage. On a completed night with nothing to report the bot sends **No matches today.** without a mention, followed by any shortfall or deferred scoring explanation.
 
 The plain link uses the saved site port, or 8791 by default. A test message in the daily channel on 2026-12-22 confirmed that the link opens from Discord on the owner's PC. It contains no access key. After deployment, open the private link from `uv run --offline --no-sync jobagent site --link` in the same browser once. The morning link then opens [Today](outreach.md#daily-use) at `/`. Applied, People, Archive, Outcomes and Practice share the sign-in. Today and earlier Discord cards use the same saved decisions.
 

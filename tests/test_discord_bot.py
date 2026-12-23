@@ -1,4 +1,5 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -233,13 +234,12 @@ def test_upgrade_keeps_existing_cards_and_feedback_links(database, sample_data, 
         with connect_db(database) as connection:
             connection.execute("UPDATE picks SET score_revision = 0")
             connection.execute("UPDATE job_scores SET score_revision = 0, fit = 4, work_alignment = 3")
-        assert save_job_score(database, retained, "fixture-model", {
+        assert not save_job_score(database, retained, "fixture-model", {
             "track": "ds", "fit": 9, "work_alignment": 8, "years_required": None, "work_mode": "hybrid",
             "reason": "Designed product experiments.", "evidence": ["Design controlled experiments"], "flags": [],
         }, pick_date="2026-12-09")
         selected = select_daily(database, config, set(), now=NOW)
-        assert [(p.job_id, p.rank, p.track, p.work_alignment, p.fit) for p in selected.picks] == [
-            (retained, 1, "ds", 8, 9)]
+        assert [(p.job_id, p.rank, p.track, p.work_alignment, p.fit) for p in selected.picks] == []
         replacement = add_pick("biz")
         channel = DailyChannel()
         for item in (original, superseded):
@@ -249,8 +249,8 @@ def test_upgrade_keeps_existing_cards_and_feedback_links(database, sample_data, 
             assert (await _deliver(database, sample_data, channel)).status == "succeeded"
         assert len(channel.posts) == 3 and original.edits == superseded.edits == 0
         saved, receipts = read_daily_picks(database, config, now=NOW)
-        assert [(p.job_id, p.rank) for p in saved.picks] == [(retained, 1), (replacement, 3)]
-        assert receipts == {retained: saved.date, replacement: NOW.isoformat()}
+        assert [(p.job_id, p.rank) for p in saved.picks] == [(replacement, 3)]
+        assert receipts == {replacement: NOW.isoformat()}
         assert card_job(database, original.id) == retained
 
         click = FakeInteraction(210, superseded)
@@ -436,7 +436,7 @@ def test_discord_login_serializes_buttons_and_deduplication_nonce(database, samp
 
 @pytest.fixture
 def add_stretch(database, postings):
-    def add(i, *, raw="Use SQL for product analysis.", line="Use SQL for product analysis.", gap="scope", fit=7):
+    def add(i, *, raw="Use SQL for product analysis.", line="Use SQL for product analysis.", gap="scope", fit=6):
         job = replace(Job(**postings[0]), title=f"Data Analyst {i}", posted_at=f"2026-12-0{9-i}",
                       raw_text="Responsibilities\n" + raw, url=f"https://example.org/j/{i}",
                       dedupe_key=f"stretch-{i}", location="San Francisco, CA")
@@ -446,8 +446,8 @@ def add_stretch(database, postings):
         assert save_job_score(database, key, "test", {
             "track": "da", "fit": fit, "work_alignment": 8, "years_required": None, "work_mode": "hybrid",
             "flags": [], "reason": "Private reason", "evidence": ["Private evidence"],
-            "assessment": {"criteria_version": 5, "checks": [
-                {"type": "duty", "gap": gap, "requirement": line, "resume_id": "private-id"}]},
+            "assessment": {"distributions": {"fit": [0]*5 + [.6, .4, 0, 0, 0]}, "criteria_version": 5, "checks": [
+                {"type": "duty", "support": "partial", "gap": gap, "requirement": line, "resume_id": "private-id"}]},
         })
         with connect_db(database) as db:
             db.execute("UPDATE job_scores SET scored_at=? WHERE job_id=?", (NOW.isoformat(), key))
@@ -472,19 +472,27 @@ def test_stretches_separate_verified_limited_and_actionable(database, sample_dat
     monkeypatch.setattr(availability, "probe", probe)
     first, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
     assert not linked and not first.picks
-    assert [p.job_id for p in first.stretches] == ids[2:5]
-    assert checked == [f"Data Analyst {i}" for i in range(5)]
+    assert [p.job_id for p in first.stretches] == ids[2:3]
+    assert checked == [f"Data Analyst {i}" for i in range(3)]
+    assert first.stretches[0].reason == "Fit is one point below the cutoff."
+    settings = json.loads(cfg.read_text())
+    settings["selection"]["notes"] = "model"
+    model_config = database.parent / "model-notes.yaml"
+    model_config.write_text(json.dumps(settings))
+    with_notes, _ = delivery_picks(database, model_config, now=NOW, live_at=NOW)
+    model_pick, = with_notes.stretches
+    assert model_pick.job_id == first.stretches[0].job_id
+    assert "scope" in model_pick.reason and "Use SQL" in model_pick.reason and "private" not in model_pick.reason.lower()
 
     async def run():
         assert (await _deliver(database, sample_data, channel)).status == "succeeded"
         notice, = channel.posts
-        assert "3 close matches" in notice.content and "private" not in notice.content.lower()
+        assert "1 stretch" in notice.content and "private" not in notice.content.lower()
         for rank, pick in enumerate(first.stretches, 1):
-            assert pick.rank == rank and pick.fit == 7 and not pick.outreach
-            assert "scope" in pick.reason and "Use SQL" in pick.reason and "private" not in pick.reason.lower()
+            assert pick.rank == rank and pick.fit == 6 and not pick.outreach
         with connect_db(database) as db:
             assert db.execute("SELECT job_id FROM stretch_picks WHERE delivered_at IS NOT NULL ORDER BY rank").fetchall() == [
-                (i,) for i in ids[2:5]]
+                (i,) for i in ids[2:3]]
         assert _feedback(database) == []
         msg = _legacy_card(database, ids[2], stretch=True)
         await _click(msg.view, "Applied", FakeInteraction(900, msg, user_id=777))
@@ -495,30 +503,31 @@ def test_stretches_separate_verified_limited_and_actionable(database, sample_dat
         assert not retry.stretches and not retry.picks and not saved
         assert (await _deliver(database, sample_data, channel)).status == "succeeded"
         assert len(channel.posts) == 1
-        assert len(checked) == 5
-        assert [j.id for j in read_stored_jobs(database, include_scored=True) if j.already_seen] == ids[2:5]
+        assert len(checked) == 3
+        assert [j.id for j in read_stored_jobs(database, include_scored=True) if j.already_seen] == ids[2:3]
         with connect_db(database) as db:
             assert db.execute("SELECT * FROM picks").fetchall() == []
             assert db.execute("SELECT * FROM shortlist_reviews").fetchall() == []
-            assert db.execute("SELECT DISTINCT fit FROM job_scores").fetchall() == [(7,)]
+            assert db.execute("SELECT DISTINCT fit FROM job_scores").fetchall() == [(6,)]
         tomorrow = NOW + timedelta(days=1)
         next_day, _ = delivery_picks(database, cfg, now=tomorrow, live_at=tomorrow)
-        assert [p.job_id for p in next_day.stretches] == ids[5:]
+        assert [p.job_id for p in next_day.stretches] == ids[3:4]
     asyncio.run(run())
 
 
-def test_stretches_ignore_missing_or_stale_gap_and_never_fill_main_vacancies(database, sample_data, add_stretch):
+def test_stretches_survive_missing_or_stale_gap_and_never_fill_main_vacancies(database, sample_data, add_stretch):
     from jobagent.pipeline.selection import delivery_picks
     cfg = sample_data.parent / "config.yaml"
-    add_stretch(0, line="Untrusted private statement")
+    one = add_stretch(0, line="Untrusted private statement")
     old = "Our analysts own reporting and metrics. You build models."
-    add_stretch(1, raw=old, line=old, gap="ownership")
+    two = add_stretch(1, raw=old, line=old, gap="ownership")
     third = add_stretch(2)
     first, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
-    assert [p.job_id for p in first.stretches] == [third]
+    assert {p.job_id for p in first.stretches} == {one}
+    assert all("Untrusted" not in p.reason for p in first.stretches)
     main = add_stretch(3, fit=8)
     second, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
-    assert [p.job_id for p in second.picks] == [main] and not second.stretches
+    assert [p.job_id for p in second.picks] == [main] and [p.job_id for p in second.stretches] == [one]
 
 
 def test_stretch_receipts_survive_interruption_and_preserve_daily_limit(database, sample_data, add_stretch):
@@ -529,11 +538,11 @@ def test_stretch_receipts_survive_interruption_and_preserve_daily_limit(database
     # Resume an earlier partial delivery with a legacy receipt for just rank one.
     save_delivery(database, replace(first, stretches=first.stretches[:1]), NOW)
     retry, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
-    assert [p.rank for p in retry.stretches] == [2, 3]
+    assert [p.rank for p in retry.stretches] == []
     for _ in range(2):
-        assert save_delivery(database, retry, NOW + timedelta(minutes=1))["stretches"] == 3
+        assert save_delivery(database, retry, NOW + timedelta(minutes=1))["stretches"] == 1
     with connect_db(database) as db:
-        assert [r[0] for r in db.execute("SELECT job_id FROM stretch_picks ORDER BY rank")] == ids[:3]
+        assert [r[0] for r in db.execute("SELECT job_id FROM stretch_picks ORDER BY rank")] == ids[:1]
         assert db.execute("SELECT delivered_at FROM stretch_picks WHERE rank=1").fetchone() == (NOW.isoformat(),)
 
 

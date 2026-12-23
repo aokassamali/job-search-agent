@@ -18,6 +18,7 @@ from jobagent.pipeline.contact_fields import handle
 from jobagent.pipeline.contact_rank import Contact, research
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.gaps import GAPS, gap_description
+from jobagent.pipeline.qualifications import CRITERIA_VERSION
 from jobagent.pipeline.matching import fact_excerpt
 from jobagent.pipeline.normalize import Job, normalize_job
 from jobagent.pipeline.professional import profile, publication
@@ -36,7 +37,7 @@ SITE = Path(__file__).parents[1] / "src/jobagent/site"
 
 @pytest.fixture
 def act(database):
-    policy = load_filter_policy(demo.seed(database, now=NOW))
+    policy = replace(load_filter_policy(demo.seed(database, now=NOW)), notes="model")
 
     def request(action="list", job=1, *, now=NOW, **args):
         return today.respond(database, policy, dict(action=action, id=job, **args), now=now)
@@ -278,7 +279,7 @@ def test_delivered_cards_lazy_description_pay_and_evidence(database, act, monkey
     detail = act("detail")
     assert detail["pay"] == a["pay"] and detail["why"][-1]["line"] == "Strong SQL and Python"
     assert "SQL and Python" in detail["why"][-1]["excerpt"] and "demo-1" not in str(detail)
-    assert "Marketplace or payments experience" in detail["gaps"][0]
+    assert detail["gaps"] and "Marketplace or payments experience" not in str(detail["gaps"])
     with connect_db(database) as db:
         raw, = db.execute("SELECT raw_text FROM jobs WHERE id=1").fetchone()
         assert all(line in str(detail["sections"]).replace("\\'", "'") for line in raw.splitlines())
@@ -290,11 +291,14 @@ def test_delivered_cards_lazy_description_pay_and_evidence(database, act, monkey
     assert act()["picks"][0]["pay"] == "from $141,000" and act()["due"] == 1
     for job in (1, 3):
         item = act("detail", job)
-        assert not item["why"] and not item["gaps"] and "Unverified" not in str(item)
+        assert not item["why"] and not item["gaps"] and not item["unfinished"] and "Unverified" not in str(item)
 
 
 def test_resume_excerpt_uses_config_directory_and_only_cited_facts(database):
     config = demo.seed(database)
+    settings = json.loads(config.read_text())
+    settings["selection"]["notes"] = "model"
+    config.write_text(json.dumps(settings))
     folder = config.parent / "settings"
     folder.mkdir()
     config = config.rename(folder / "config.yaml")
@@ -319,54 +323,48 @@ def test_resume_excerpt_uses_config_directory_and_only_cited_facts(database):
         assert why() == [dict(line=line, excerpt=None)]
         resume.unlink()
         assert why() == [dict(line=line, excerpt=None)]
-    script = (SITE / "today.js").read_text()
-    assert '"excerpt muted small", "Your resume: " + item.excerpt' in script
     assert ".excerpt { display: block" in (SITE / "today.css").read_text()
 
 
-@pytest.mark.parametrize("category,phrase", [
-    ("tenure", "years"), ("tool", "this tool"), ("scope", "work of similar scope"),
-    ("ownership", "led this work"), ("method", "this method"), ("credential", "qualification"),
-    ("other", "experience with this work"),
-])
-def test_gap_wording_is_local_to_today(database, act, category, phrase):
+@pytest.mark.parametrize("category", GAPS)
+def test_only_finished_warnings_use_neutral_wording(database, act, category):
     line = "Marketplace or payments experience"
     check = dict(requirement=line, gap=category, support="missing", type="required")
-    assessment = json.dumps(dict(checks=[check], criteria_version=6))
+    assessment = json.dumps(dict(checks=[check], criteria_version=CRITERIA_VERSION))
     with connect_db(database) as db:
         db.execute("UPDATE job_scores SET assessment=? WHERE job_id=1", (assessment,))
     gap, = act("detail")["gaps"]
-    assert gap.startswith(f"Asks for “{line}”. Your resume ") and phrase in gap and gap.endswith(".")
+    assert gap["line"] == line and gap["excerpt"] is None
+    assert GAPS[category].lower() in gap["note"] and "led this work" not in gap["note"]
     assert gap_description(dict(raw_text=line, assessment=assessment)) == (
         f"{GAPS[category]} not fully documented · “{line}”")
 
 
-@pytest.mark.parametrize("parts,phrase", [
-    (dict(limits=["required tool"]), "this tool"), (dict(limits=["duty ownership"]), "led this work"),
-    (dict(limits=["total tenure"]), "years"), (dict(limits=["operating scope"]), "similar scope"),
-    (dict(limits=["uncovered requirement"]), "experience with this work"),
-    (dict(decision="incomplete"), "couldn't be checked"), (dict(decision="unresolved"), "uncertain"),
-    (dict(matched=2, targets=5), "2 of 5 skill groups"),
+@pytest.mark.parametrize("parts", [
+    dict(limits=["required tool"]), dict(limits=["duty ownership"]), dict(limits=["total tenure"]),
+    dict(limits=["operating scope"]), dict(limits=["uncovered requirement"]), dict(decision="incomplete"),
+    dict(decision="unresolved"), dict(matched=2, targets=5),
 ])
-def test_gap_fallbacks_on_close_card_and_detail(database, act, parts, phrase):
+def test_limits_and_skill_counts_do_not_create_warnings(database, act, parts):
+    assessment = json.dumps(dict(components=parts))
     with connect_db(database) as db:
         db.execute("UPDATE stretch_picks SET pick_date=? WHERE job_id=5", (str(DAY),))
         db.execute("UPDATE picks SET delivered_at=NULL WHERE pick_date=?", (str(DAY),))
-        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=5", (json.dumps(dict(components=parts)),))
-    gap, = act("detail", 5)["gaps"]
-    assert act()["picks"][0]["gap"] == gap
-    assert phrase in gap and gap.count(".") == 2 and "·" not in gap
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=5", (assessment,))
+    assert not act("detail", 5)["gaps"]
+    assert act()["picks"][0]["gap"] is None
+    assert gap_description(dict(raw_text="Write reports.", assessment=assessment)) is None
 
 
-def test_close_matches_only_when_no_main_and_empty_discord_reason(database, act):
+def test_stretch_alongside_main_and_empty_discord_reason(database, act):
     with connect_db(database) as db:
         db.execute("UPDATE stretch_picks SET pick_date=? WHERE job_id=5", (str(DAY),))
-    assert [j["id"] for j in act()["picks"]] == [1, 2, 3]
+    assert [j["id"] for j in act()["picks"]] == [1, 2, 3, 5]
     with connect_db(database) as db:
         db.execute("UPDATE picks SET delivered_at=NULL WHERE pick_date=?", (str(DAY),))
     close, = act()["picks"]
-    assert close["close"] and close["fit"] == 7 and "statistical modeling" in close["gap"]
-    assert act("detail", 5)["gaps"][0] == close["gap"]
+    assert close["close"] and close["fit"] == 6 and "statistical modeling" in close["gap"]
+    assert act("detail", 5)["gaps"][0]["line"] == close["gap"]
     with pytest.raises(ValueError):
         act("detail", 1)
     act("applied", 5, receipt="close-123")
@@ -380,6 +378,53 @@ def test_close_matches_only_when_no_main_and_empty_discord_reason(database, act)
     notice, _ = discord_bot._daily_notice(database, discord_bot.DiscordSettings("fixture", 1, 2), NOW)
     assert act()["empty"] == notice == ("No matches today.\nTwo openings closed.\n"
                                        "1 posting was deferred until the next nightly run.")
+
+
+@pytest.mark.parametrize("fit,work,close", [(7, 7, False), (9, 6, True), (6, 8, True), (5, 9, True)])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_close_match_shows_latest_score_gaps_and_original_date(database, act, fit, work, close, earlier):
+    line = "Build demand forecasts for new stores."
+    assessment = dict(criteria_version=CRITERIA_VERSION, previous=dict(fit=7, work_alignment=8),
+                      checks=[dict(requirement=line, type="required", support="partial", gap="method")])
+    with connect_db(database) as db:
+        if not earlier:
+            db.execute("UPDATE stretch_picks SET pick_date=? WHERE job_id=5", (str(DAY),))
+            db.execute("UPDATE picks SET delivered_at=NULL WHERE pick_date=?", (str(DAY),))
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=5", (line,))
+    key = "earlier" if earlier else "picks"
+    before = act()[key]
+    assert next(j for j in before if j["id"] == 5)["close"]
+    with connect_db(database) as db:
+        # Leave the old 6 in place to catch a lookup that still filters by fit.
+        db.execute("""INSERT INTO job_scores(job_id,model,track,fit,work_alignment,score_revision,reason,
+                      evidence,assessment,scored_at) VALUES(5,'updated','da',?,?,?,'Updated','[]',?,?)""",
+                   (fit, work, SCORE_REVISION, json.dumps(assessment), NOW.isoformat()))
+    after = act()[key]
+    assert [(j["day"], j["id"]) for j in after] == [(j["day"], j["id"]) for j in before]
+    detail = act("detail", 5)
+    card = next(j for j in after if j["id"] == 5)
+    assert detail["day"] == card["day"] and detail["close"] is card["close"] is close
+    assert (detail["fit"], detail["work"]) == (fit, work)
+    assert [warning["line"] for warning in detail["gaps"]] == [line]
+    assert card["gap"] == (line if close else None)
+    assert applications.rate_card(database, 5, 7, 6)
+    with connect_db(database) as db:
+        assert db.execute("SELECT agent_fit,agent_work FROM card_ratings WHERE job_id=5").fetchone() == (fit, work)
+
+
+def test_close_match_respects_configured_fit_and_secondary_market_floor(database, act, sample_data):
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["location"]["secondary_minimum_work_alignment"] = 8
+    config["selection"].update(minimum_resume_fit=9, minimum_work_alignment=5)
+    path = database.parent / "thresholds.yaml"
+    path.write_text(json.dumps(config))
+    policy = load_filter_policy(path)
+    for fit, work, close in [(8, 9, True), (9, 7, True), (9, 8, False)]:
+        with connect_db(database) as db:
+            db.execute("UPDATE jobs SET location='Denver, CO',raw_text='Work on site in Denver.' WHERE id=5")
+            db.execute("UPDATE job_scores SET fit=?,work_alignment=? WHERE job_id=5", (fit, work))
+        result = today.respond(database, policy, dict(action="list"), now=NOW)
+        assert next(j for j in result["earlier"] if j["id"] == 5)["close"] is close
 
 
 def test_previous_fourteen_local_days_and_later(database, act):
@@ -558,7 +603,7 @@ def test_drawn_job_scores_and_reasons_blind_until_passed(database, config, add):
             {"support":"meets","requirement":"Analyze weekly product usage","ids":["secret-key"]}]}'""")
     (database.parent / "master_resume.yaml").write_text(json.dumps({
         "bullets": [{"id": "secret-key", "text": "Private product usage research."}]}))
-    policy = load_filter_policy(config)
+    policy = replace(load_filter_policy(config), notes="model")
     for action in ("list", "detail"):
         result = today.respond(database, policy, dict(action=action, id=1), now=NOW)
         card = result["picks"][0] if action == "list" else result
@@ -968,3 +1013,185 @@ def test_schema_28_preserves_history_and_rolls_back_all_changes(database, postin
             assert db.execute("SELECT state FROM application_events").fetchone() == ("interview",)
         if version == 27:
             assert db.execute("SELECT delivered_at FROM picks WHERE job_id=1").fetchone() == (NOW.isoformat(),)
+
+
+def _replace_checks(database, checks, *, job=1, version=CRITERIA_VERSION, **extra):
+    body = "\n".join(["Responsibilities", *[c["requirement"] for c in checks]])
+    raw = json.dumps(dict(criteria_version=version, checks=checks, **extra))
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=?", (body, job))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=?", (raw, job))
+    return dict(raw_text=body, assessment=raw)
+
+
+def test_required_warnings_first_brief_and_only_cited(database, act):
+    first = "Evaluate demand forecasts for neighborhood stores"
+    long = first + ", including " + "individual scenarios for every product and every region " * 4
+    checks = [
+        dict(requirement="Prepare a quarterly summary.", type="duty", support="partial", gap="scope"),
+        dict(requirement="Analyze sales trends.", type="duty", support="missing", gap="other"),
+        dict(requirement=long, type="required", support="partial", gap="method",
+             ids=["unknown", "demo-3", "demo-2"], retrieved=["demo-1"]),
+        dict(requirement="Hold a current food safety license.", type="required", support="missing", gap="credential"),
+        dict(requirement="Prepare a quarterly summary.", type="duty", support="partial", gap="scope"),
+        dict(requirement="Collect weather records.", support="missing"),
+        dict(requirement="Research customer needs.", support="partial"),
+        dict(requirement="Measure customer retention.", support="meets", ids=["demo-1"]),
+    ]
+    row = _replace_checks(database, checks)
+    result = act("detail")
+    assert [item["line"] for item in result["gaps"]] == [first + "…", checks[3]["requirement"], checks[0]["requirement"]]
+    partial, missing, _ = result["gaps"]
+    assert "Partial" in partial["note"] and "Evaluated demand forecasts" in partial["excerpt"]
+    assert "No clear evidence" in missing["note"] and missing["excerpt"] is None
+    assert "retention" in result["why"][0]["excerpt"] and "demo-" not in str(result)
+    public = gap_description(row)
+    assert first in public and "Evaluated demand" not in public
+    assert "including" not in public and "demo-" not in public
+    with connect_db(database) as db:
+        assert db.execute("SELECT assessment FROM job_scores WHERE job_id=1").fetchone()[0] == row["assessment"]
+
+
+@pytest.mark.parametrize("count", [1, 5])
+def test_unverified_only_is_a_closed_disclosure_on_today_and_tracking(database, act, count):
+    checks = [dict(requirement=f"Evaluate demand forecasts for store {i}.", support="unverified", gap="method",
+                   type="required", ids=["demo-2"] if i else [], retrieved=["demo-1"]) for i in range(count)]
+    for job in (1, 7):
+        row = _replace_checks(database, checks, job=job, work_reason=checks[0]["requirement"],
+                              components={"limits": ["required method"]})
+        assert gap_description(row) is None
+    result = act("detail")
+    tracked = tracking.respond(database, replace(load_filter_policy(database.parent / "config.yaml"), notes="model"),
+                               dict(action="detail", ref="7"), now=NOW)
+    assert not tracked["gaps"] and not tracked["why"] and tracked["unfinished"] == result["unfinished"]
+    assert not result["why"] and not result["gaps"]
+    assert [r["line"] for r in result["unfinished"]] == [c["requirement"] for c in checks]
+    assert result["unfinished"][0]["excerpt"] is None
+    assert "demo-" not in str(result)
+    label = "1 requirement wasn't fully checked" if count == 1 else "5 requirements weren't fully checked"
+    site_script("", """
+        const body = article(job);
+        assert.ok(!body.children.some(e => e.className==="why"));
+        const panels = findAll(body, "details").filter(e => e.className==="unfinished");
+        assert.equal(panels.length, 1);
+        const panel = panels[0];
+        assert.ok(!panel.open);
+        assert.equal(panel.children[0].textContent, label);
+        assert.equal(findAll(panel, "li").length, job.unfinished.length);
+        assert.doesNotMatch(panel.textContent, /retention|Worth checking|demo-/);
+        if (job.unfinished.length>1) assert.match(panel.textContent, /Closest on your resume: +Evaluated demand/);
+        const empty = article({...job,unfinished:[]});
+        assert.ok(!empty.children.some(e => ["why","unfinished"].includes(e.className)));
+    """, job=result, label=label)
+
+
+def test_demo_demonstrates_each_kind_of_evidence(act):
+    site_script("", """
+        const body = article(job);
+        const reasons = body.children.find(child=>child.className==="why");
+        assert.deepEqual(findAll(reasons,"h3").map(h=>h.textContent), ["What matches","Worth checking"]);
+        assert.match(reasons.textContent, /Evaluate demand forecasts in Python. *Your resume: +Evaluated demand/);
+        assert.match(reasons.textContent, /Not clear from your resume: statistical modeling of delivery delays/);
+        assert.doesNotMatch(reasons.textContent, /Closest on your resume/);
+        assert.match(pickCard(job).textContent, /Stretch/);
+        const pending = body.children.find(child=>child.className==="unfinished");
+        assert.equal(pending.tag, "details");
+        assert.ok(!pending.open);
+        assert.ok(!reasons.textContent.includes(job.unfinished[0].line));
+    """, job=act("detail", 5))
+
+
+@pytest.mark.parametrize("line", [
+    "Proficiency with Git version control and code review.", "GitHub", "Version control (Git)",
+    "Must be proficient with Git.", "Participate in others’ code reviews.",
+    "Participate in peer code reviews.", "Taking part in code reviews.",
+    "Basic proficiency in Microsoft Office (Excel, Word, PowerPoint).", "MS Office Suite",
+    "Excel basics", "Knowledge of Word and PowerPoint.", "Experience with Google Workspace.",
+    "Familiarity with Jira and Slack", "Git, GitHub, Jira, Slack", "Code review participation",
+])
+def test_everyday_tools_never_warn_or_count_as_unfinished(line, tmp_path):
+    from jobagent.pipeline.matching import Requirements
+    assert not Requirements.extract("Required\n" + line).required
+    for support in ("partial", "missing", "unverified"):
+        check = dict(requirement=line, gap="tool", support=support)
+        row = dict(raw_text=line, assessment=json.dumps(dict(checks=[check], components={"limits": ["required tool"]})))
+        assert today._reasons(row, tmp_path / "missing") == ([], [], [])
+        assert gap_description(row) is None
+
+
+@pytest.mark.parametrize("line", [
+    "Use Git and Python for simulation.", "Proficiency in SQL, Jira and Slack.",
+    "Experience with Google Workspace and data modeling.", "Advanced Excel macros and PowerPoint.",
+    "Lead code reviews for the analytics team.", "Participate in code reviews and build statistical models.",
+    "Implement a GitHub Actions deployment workflow.", "Maintain data pipelines using Git.",
+    "Git, SQL", "Jira and Python", "Excel and SQL",
+])
+def test_substantive_skills_survive_alongside_tools(line, tmp_path):
+    from jobagent.pipeline.matching import Requirements
+    assert line in Requirements.extract("Required\n" + line).required
+    for support in ("partial", "unverified"):
+        check = dict(requirement=line, gap="method", support=support)
+        row = dict(raw_text=line, assessment=json.dumps(dict(checks=[check])))
+        _, warnings, pending = today._reasons(row, tmp_path / "missing")
+        assert bool(warnings) == bool(gap_description(row)) == (support == "partial")
+        assert bool(pending) == (support == "unverified")
+
+
+@pytest.mark.parametrize("line", [
+    "Apply software engineering practices that include code review.",
+    "Use Python and participate in code reviews.", "Maintain the pipeline of qualified leads.",
+    "Own acquisition pipeline reporting.", "Rely on a Data Engineer to operate production pipelines.",
+    "Help maintain ETL pipelines under a mentor's guidance.",
+])
+def test_retired_limit_hidden_before_recheck_but_real_gap_kept(database, act, line):
+    obsolete = dict(requirement=line, gap="ownership", support="missing", type="required")
+    actual = dict(requirement="Own renewal metrics.", gap="ownership", support="partial", type="duty")
+    row = _replace_checks(database, [obsolete], version=6, components={"limits": ["ownership"]})
+    assert not act("detail")["gaps"] and gap_description(row) is None
+    row = _replace_checks(database, [obsolete, actual], version=6)
+    warning, = act("detail")["gaps"]
+    assert warning["line"] == actual["requirement"] and warning["line"] in gap_description(row)
+
+
+def test_demo_pending_notes_and_scorer_keep_the_description(act):
+    job = act("detail", 3)
+    assert job["notesPending"] and job["sections"] and job["scorer"] == "Nemotron"
+    site_script("", """
+        const body = article(job);
+        assert.match(body.textContent, /Scored by Nemotron/);
+        assert.match(body.textContent, /Notes aren't ready yet\\./);
+        assert.ok(!body.children.find(child => child.className === "why"));
+        assert.ok(body.textContent.includes(job.sections[0].lines[0]));
+        const old = article({...job,scorer:"Qwen",notesPending:false});
+        assert.match(old.textContent, /Scored by Qwen/);
+        assert.ok(!old.textContent.includes("Notes aren't ready yet."));
+    """, job=job)
+
+
+def test_default_rules_hide_saved_model_notes_and_decode_legacy_labels(database):
+    policy = load_filter_policy(demo.seed(database, now=NOW))
+    assert policy.notes == "rules"
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET company='Orchard &amp; Co.', title='Analyst &#38; Planner' WHERE id=1")
+        text = "Required\nKnowledge of Tableau.\nExperience writing SQL queries.\n5. Ability to model harvests."
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=1", (text,))
+        assessment = json.dumps(dict(checks=[
+            dict(requirement="Knowledge of Tableau.", support="meets", ids=["demo-3"]),
+            dict(requirement="Ability to model harvests.", support="missing", gap="other",
+                 note="Not clear from your resume.")], notes_version=2))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=1", (assessment,))
+    detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
+    board = tracking.respond(database, policy, dict(action="list"), now=NOW)
+    listing = today.respond(database, policy, dict(action="list"), now=NOW)
+    for item in (detail, listing["picks"][0], next(row for row in board["jobs"] if row["ref"] == "1")):
+        assert item["company"] == "Orchard & Co." and item["title"] == "Analyst & Planner"
+    assert detail["rules"] and not detail["notesPending"] and not detail["unfinished"]
+    assert all(set(item) == {"line"} and item["line"] in text for item in detail["why"])
+    assert detail["gaps"] == [{"line": "Knowledge of Tableau.", "note": "Tableau isn't on your resume."}]
+    assert "Not clear" not in str(detail) and "demo-3" not in str(detail)
+    site_script("", """
+        const body = article(job);
+        const panel = body.children.find(e => e.className==="why");
+        assert.deepEqual(findAll(panel, "h3").map(h=>h.textContent), ["Main requirements","Check first"]);
+        assert.doesNotMatch(body.textContent, /Your resume:|Notes aren't ready|What matches|Worth checking/);
+    """, job=detail)
