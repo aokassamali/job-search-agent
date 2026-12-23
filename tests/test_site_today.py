@@ -26,7 +26,7 @@ from jobagent.providers.contacts import EMAIL, PROFILE, SEARCH
 from jobagent.sources.common import RawPosting
 from test_delivery import legacy_database
 from test_reviews import add, config
-from test_site import TODAY, TRACKER, client
+from test_site import TODAY, TRACKER, client, site_script
 
 ZONE = outreach.ZONE
 NOW = datetime(2026, 12, 23, 2, tzinfo=UTC)  # Tuesday afternoon Pacific
@@ -45,6 +45,223 @@ def act(database):
 
 def person_args(card):
     return dict(contact=card["id"], version=card["version"])
+
+
+@pytest.mark.parametrize("tail,expected", [
+    (["Job Info", "Job Identification", "38094", "Job Category", "Analytics",
+      "Posting Date", "12/22/2026", "Location", "New York, NY"], []),
+    (["JOB INFO", "Job Identification:", "38094", "Job Category"], []),
+    (["Job ID", "AB-423", "Job Schedule", "Full time"], []),
+    (["Job Info", "Job Category", "Operations", "Job Type", "Hybrid"], []),
+    (["Job Info", "Job ID", "T-31", "Locations", "River Bend, OR", "Fairview, WA", "Job Shift", "Day"], []),
+    (["Job Info", "Job ID", "T-31", "Locations", "River Bend, OR", "Write reports"], None),
+    (["Job Info", "Job ID", "T-31", "Locations", "Write reports", "Fairview, WA"], None),
+    (["Job Info", "Job ID", "T-31", "Job Category", "Analytics", "Fairview, WA"], None),
+    (["Job Info", "Job ID", "T-31", "Locations", "River Bend, OR", "Training", "Fairview, WA"], None),
+    (["SQL", "R", "Write tests", "Lead reviews"], None),
+    (["Job Identification", "38094"], None),
+    (["Job Info", "Job Category", "Design", "Write code", "Run tests"], None),
+    (["Job Info", "Job ID", "38094", "Job Category", "Analytics", "Ask questions."], None),
+    (["Job Info", "Job ID", "38094", "Job Category", "Design", "Benefits", "Dental", "Vision"], None),
+    (["(Philadelphia, PA", "Jersey City, NJ", "Simsbury, CT)"],
+     ["(Philadelphia, PA, Jersey City, NJ, Simsbury, CT)"]),
+    (["Offices (St. Paul, MN", "New York, NY)", "SQL"], ["Offices (St. Paul, MN, New York, NY)", "SQL"]),
+    (["(Philadelphia, PA", "Write SQL", "Simsbury, CT)"], None),
+    (["(Philadelphia, PA", "Jersey City, NJ"], None),
+])
+def test_display_only_posting_cleanup(database, act, tail, expected):
+    bullets = ["Strong SQL and Python", "Build models", "Write clearly"]
+    raw = "\n".join(["Requirements", *bullets, *tail])
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=1", (raw,))
+    detail = act("detail")
+    assert detail["why"][-1]["line"] == bullets[0]
+    site_script("", """
+        const before = JSON.stringify(job);
+        const sections = displaySections(job.sections);
+        assert.deepEqual(sections.flatMap(s => [s.heading, ...s.lines].filter(Boolean)), expected);
+        const posting = article(job).children.find(child=>child.className==="description");
+        assert.deepEqual(findAll(posting, "li").slice(0,3).map(li=>li.textContent), expected.slice(1,4));
+        assert.equal(JSON.stringify(job), before);
+    """, job=detail, expected=["Requirements", *bullets, *(tail if expected is None else expected)])
+    with connect_db(database) as db:
+        assert db.execute("SELECT raw_text FROM jobs WHERE id=1").fetchone()[0] == raw
+
+
+def test_locations_footer_at_end_of_about_section(database, act):
+    about = "ABOUT COPPER HARVEST"
+    intro = "We run neighborhood seed exchanges. " + "Each shop has a volunteer coordinator. " * 12
+    footer = ["Job Info", "Job Identification", "12345", "Job Category", "Data Science",
+              "Posting Date", "12/21/2026", "Job Schedule", "Full time", "Locations",
+              "100 Main Street, Philadelphia, PA, 19103, US", "New York, NY, United States",
+              "Simsbury, CT, United States", "Philadelphia, PA, United States", "Whitehouse Station, NJ, United States"]
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=1", ("\n".join([about, intro, *footer]),))
+    section, = act("detail")["sections"]
+    assert section["heading"] == about and list(section["lines"][1:]) == footer
+    site_script("", """
+        const displayed = displaySections([source]);
+        assert.deepEqual(displayed, [{...source, lines:[source.lines[0]]}]);
+        assert.equal(source.lines.at(-1), "Whitehouse Station, NJ, United States");
+    """, source=section)
+
+
+@pytest.mark.parametrize("heading,count", [
+    ("In this role, you will", 9), ("Required", 8), ("How You'll Contribute", 14), ("Primary Duties", 7),
+])
+def test_bullets_follow_short_posting_lines_even_with_other_kind(heading, count):
+    lines = ["Measure supply costs.", "Plan deliveries", "Test models with Python and R.",
+             "Explain a forecast. Describe the largest source of uncertainty.",
+             "Compare changes in inventory across regions every week.", "Write clear notes", "Review the results."]
+    section = dict(kind="other", heading=heading, lines=["Your work includes:", *(lines * 2)[:count]])
+    site_script("", """
+        const [title, intro, list] = descriptionSection(source).children;
+        assert.equal(title.tag, "h3");
+        assert.equal(intro.tag, "p");
+        assert.equal(intro.textContent, source.lines[0]);
+        assert.equal(list.tag, "ul");
+        assert.deepEqual(list.children.map(li=>li.textContent), source.lines.slice(1));
+    """, source=section)
+
+
+def test_paragraphs_and_lists_in_the_same_posting(act):
+    site_script("", """
+        const intro = job.sections.find(s=>s.heading==="About the role");
+        assert.equal(intro.kind, "duty");
+        const prose = [
+          intro,
+          {heading:"Our work", lines:["We run a bakery. Each shift starts early.",
+            "You will rotate between shops. We will cover travel.", "Meet the team."]},
+          {heading:"Work", lines:["A long statement ".repeat(18),"Another long statement ".repeat(15),"Visit shops"]},
+          {heading:"Daily routine", lines:["Track costs","Meet vendors"]},
+          {heading:"Salary range", lines:["North region","82,000 to 96,000","South region","72,000 to 84,000"]},
+          {heading:"Equal employment opportunity", lines:["We consider all applicants.","We value inclusion.","Ask for assistance."]},
+          {heading:"Offices", lines:["17 Mock Street","River Bend, OR 97000","Fairview, WA, United States"]}
+        ];
+        for (const item of prose) {
+          const section=descriptionSection({...item, kind:"duty"});
+          assert.deepEqual(findAll(section, "p").map(p=>p.textContent), item.lines);
+          assert.equal(findAll(section, "li").length, 0);
+        }
+        const tasks = ["Calculate unit costs", "Improve forecasts", "Write reports"];
+        const other = ["The pay range is $65,000 to $80,000.", "We are an equal opportunity employer.",
+          "17 Mock Street, River Bend, OR, 97000, US"];
+        const mixed = descriptionSection({heading:"Job",kind:"other",lines:[...tasks,...other]});
+        assert.deepEqual(findAll(mixed,"li").map(li=>li.textContent), tasks);
+        assert.deepEqual(findAll(mixed,"p").map(p=>p.textContent), other);
+    """, job=act("detail"))
+
+
+def test_today_selects_earlier_row_without_replacing_the_list(act):
+    listing = act()
+    details = {j["id"]: act("detail", j["id"]) for j in listing["picks"] + listing["earlier"]}
+    assert sum(len(line) for s in details[1]["sections"] for line in s["lines"]) > 3000
+    site_script("", """
+        site.request = async q => q.action === "list" ? fixture : details[q.id];
+        await refresh();
+        assert.equal(currentJob, 1);
+        const first = nodes.picks.children[0], earlier = nodes.rows.children.at(-1);
+        assert.equal(first["aria-pressed"], "true");
+        assert.equal(earlier.tag, "button");
+        assert.equal(findAll(earlier, "button").length, 1);
+        nodes.lane.scrollTop = 140;
+        earlier.focus();
+        await earlier.onclick();
+        assert.equal(currentJob, 5);
+        assert.equal(nodes.rows.children.at(-1), earlier);
+        assert.equal(earlier["aria-pressed"], "true");
+        assert.equal(first["aria-pressed"], "false");
+        assert.equal(nodes.lane.scrollTop, 140);
+        assert.ok(nodes.detail.scrolled);
+        assert.equal(document.activeElement, earlier);
+        for (const matches of [false,true]) {
+          screen.matches = matches;
+          const card = textContent(pickCard({...fixture.picks[0],close:true,gap:"Long explanation"}));
+          assert.match(card, /Close match/);
+          assert.doesNotMatch(card, /Long explanation/);
+        }
+        window.scrollY = 250;
+        await refresh({reopen:currentJob, idle:true});
+        assert.equal(currentJob, 5);
+        assert.equal(window.scrollY, 250);
+        assert.equal(nodes.lane.scrollTop, 140);
+    """, wide=True, fixture=listing, details=details)
+
+
+@pytest.mark.parametrize("wide", [True, False])
+def test_minute_refresh_with_focused_pick_and_new_delivery(act, wide):
+    listing = act()
+    details = {j["id"]: act("detail", j["id"]) for j in listing["picks"]}
+    site_script("", """
+        await settle();
+        const tick = async () => { intervals.get(60000)(); await settle(); };
+        const chosen = nodes.picks.children[1];
+        chosen.focus();
+        await chosen.onclick();
+        assert.equal(currentJob, 2);
+        assert.equal(site.idle(), true);
+        const rail = () => document.querySelector(".rail");
+        window.scrollY=360;
+        nodes.lane.scrollTop=125;
+        rail().scrollTop=55;
+        const next = {...fixture.picks[0], id:24, title:"New planning role"};
+        fixture = {...fixture, day:"2026-12-23", picks:[next],
+          earlier:[fixture.picks[2], fixture.picks[0], fixture.picks[1], ...fixture.earlier]};
+        await tick();
+        assert.match(textContent(nodes.picks), /New planning role/);
+        assert.equal(currentJob, 2);
+        assert.equal(nodes.rows.children[2]["aria-pressed"], "true");
+        assert.equal(document.activeElement, nodes.rows.children[2]);
+        assert.deepEqual(document.activeElement.focusOptions, {preventScroll:true});
+        assert.deepEqual([window.scrollY,nodes.lane.scrollTop,rail().scrollTop], [360,125,55]);
+        rail().focus();
+        await tick();
+        assert.equal(document.activeElement, rail());
+        const apply = () => findAll(rail(),"a").find(a=>a.className==="apply primary");
+        apply().focus();
+        await tick();
+        assert.equal(document.activeElement, apply());
+        const later = () => findAll(rail(),"button").find(b=>b.textContent==="Later");
+        later().focus();
+        await tick();
+        assert.equal(document.activeElement, later());
+        details[2].decision = "later";
+        await tick();
+        assert.equal(later(), undefined);
+        assert.equal(document.activeElement, nodes.lane);
+        assert.deepEqual(nodes.lane.focusOptions, {preventScroll:true});
+        assert.deepEqual([window.scrollY,nodes.lane.scrollTop,rail().scrollTop], [360,125,55]);
+    """, wide=wide, fixture=listing, details=details, boot="""
+        get("demo").hidden = true;
+        site.request = async q => q.action === "list" ? fixture : details[q.id];
+    """)
+
+
+def test_idle_refresh_respects_changes_during_the_request(act):
+    site_script("", """
+        site.request = async q => q.action === "list" ? fixture : job;
+        await refresh();
+        const second = job.people[1];
+        await openJob(job.id, second.id);
+        const edit = () => findAll(nodes.detail, "button").find(b=>b["aria-label"]==="Add email");
+        edit().focus();
+        await refresh({reopen:currentJob, idle:true});
+        assert.equal(document.activeElement, edit());
+        assert.ok(textContent(nodes.detail).includes(second.name));
+
+        let finish;
+        site.request = async q => q.action === "list" ? fixture : new Promise(resolve=>finish=resolve);
+        const pending = refresh({reopen:currentJob, idle:true});
+        await settle();
+        const select = findAll(nodes.detail, "select")[0];
+        select.focus();
+        window.scrollY = 400;
+        finish(job);
+        await pending;
+        assert.equal(document.activeElement, select);
+        assert.ok(select.isConnected);
+        assert.equal(window.scrollY, 400);
+    """, wide=True, fixture=act(), job=act("detail"))
 
 
 def test_delivered_cards_lazy_description_pay_and_evidence(database, act, monkeypatch):

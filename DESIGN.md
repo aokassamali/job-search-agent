@@ -28,6 +28,8 @@ The service hosts one site on `127.0.0.1` at the saved port, initially 8791. Tod
 
 Every page, including the locked screen, uses bundled Alegreya, a shared logo and a picker for six color sets. The browser remembers the choice across pages and updates other open tabs on the same origin. **Black Cloud, Red Fire** is the default and replaces old light and dark preferences. The site serves its own fonts and can display optional local artwork. The pages work without it.
 
+At 1700 CSS pixels and wider, Today, Applied and Archive show a job list, the selected posting and its actions side by side. The list and actions stay in view while the posting scrolls. People pairs contact cards and Outcomes places the weekly chart and counts beside the rates table. Narrower windows keep Today's cards above the posting and open tracked jobs inside their rows. Practice keeps its own layout. The browser joins split place lists and hides recognizable posting footers only for display. Stored text and evidence stay intact.
+
 Today groups deliveries by local pick date and lists open, undecided picks and close matches from the previous 14 days. Only open, undecided picks count toward today's badge and headline or come up next automatically. A closed pick remains available to open, mark applied or skip. Today loads the saved sections on demand and checks scoring evidence against the posting. The salary summary uses the existing base pay screen. The browser opens the saved employer destination or posting only on a click. The site shares the Discord decision transaction. Schema 28 keeps retry receipts after undo and checks for a later application status, outreach or decision before deleting just the selected feedback event.
 
 Practice excludes reserved and delivered picks and close matches. If an opening drawn for Practice later appears elsewhere on the site, the site withholds model scores from the opening and its statistics until the owner rates or passes it. Practice shows only the owner's ratings. The offline `jobagent site --demo` uses temporary fictional records, a fresh key and port 8793 by default.
@@ -78,6 +80,7 @@ APScheduler checks the latest due local night once per minute and on startup. SQ
 | Site 3b | Shared site theme | Six remembered color sets, bundled Alegreya, a logo and optional local artwork |
 | Site 4 | Applied, People, Archive and Outcomes | Shared calendar, quiet periods, automatic rejection, late replies, reopening and counts |
 | Site rollout | Back up, merge and restart after Site 4 | Check one real morning notice and the linked pages |
+| Site 4b | Layout for wide windows | Check all six pages, the 1700px breakpoint, selection, scrolling and color picker clearance |
 | Site 5 | Gmail sign-in and matching | Confirm read-only access, bounded matching and metadata storage |
 | Site 6 | Gmail suggestions and the 17:00 check | Confirm or dismiss suggestions and verify notification rules |
 | Site 7 | Optional Hunter email lookup | Owner-initiated requests only, with a monthly cap |

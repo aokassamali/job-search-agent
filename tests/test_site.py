@@ -665,6 +665,12 @@ def test_site_navigation_legacy_fragment_and_shared_details(database, config):
         assert before.status_code == 302 and before.headers["location"] == "/applied"
         protected(before)
         assert http.get("/board", headers={"Host": "localhost"}).status_code == 404
+        for route in ("/applied", "/archive"):
+            linked = http.get(route + "?job=123")
+            protected(linked)
+            assert linked.content == http.get(route).content
+            for query in ("?job=0", "?job=-3", "?job=123&other=4", "?key=secret"):
+                assert http.get(route + query).status_code == 404
         for asset in ("/tracker.js", "/tracker.css"):
             assert http.get(asset).status_code == 404
         for route in PAGES:
@@ -706,33 +712,81 @@ def test_tracking_detail_edit_and_two_tabs(database, config, suggestions):
         assert "sections" not in latest["jobs"][0]
 
 
-@pytest.mark.parametrize("page", ["applied", "people", "archive", "outcomes"])
-def test_tracking_script_renders_demo_without_network(database, page):
+def site_script(page, check, *, wide=False, search="", boot="", **fixtures):
+    """Run the site's real renderers against local response data, without browser packages."""
     if not shutil.which("node"):
         pytest.skip("Node is needed to exercise browser scripts")
-    from jobagent import demo
-    from jobagent.pipeline.filters import load_filter_policy
-    policy = load_filter_policy(demo.seed(database))
-    data = demo.tracker(database, policy, dict(action="list"))
-    details = {ref: demo.tracker(database, policy, dict(action="detail", ref=ref))
-               for ref in ("1", "7", "20", "21")}
-    # Test the actual text-node rendering with local response data. No browser packages.
     env = r"""
     const assert = require("node:assert/strict"), nodes = {};
-    const site = {unlocked:false, emailAddress:address=>address, badge:()=>{}};
+    const window = {scrollY:0, scrollTo(x,y){this.scrollY=y;}, addEventListener(){}};
+    const screen = {matches:isWide, addEventListener(event,fn){this[event]=fn;}};
+    globalThis.matchMedia = () => screen;
+    const setTimeout = () => 0;
+    const intervals = new Map(), setInterval = (fn, ms) => intervals.set(ms, fn);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const ResizeObserver = class {observe(){}};
+    const innerHeight=900, getComputedStyle=()=>({position:"sticky"});
     function element(tag) {
-      return {tag, hidden:false, children:[], value:"", textContent:"",
-        append(...items) {this.children.push(...items);},
+      return {tag, hidden:false, children:[], value:"", scrollTop:0, dataset:{},
+        style:{setProperty(){}}, classList:{toggle(){}}, addEventListener(){},
+        get isConnected(){return this===document.body || !!this.parentElement?.isConnected;},
+        get textContent(){return this.label ?? this.children.map(textContent).join("");},
+        set textContent(text){this.label=text;},
+        getAttribute(k){return this[k];},
+        append(...items) {
+          for (const child of items) {
+            if (child && typeof child === "object") {
+              if (child.parentElement) child.remove();
+              child.parentElement=this;
+            }
+            this.children.push(child);
+          }
+        },
+        remove(){this.parentElement.children=this.parentElement.children.filter(c=>c!==this);this.parentElement=null;},
+        closest(cls){return "."+this.className === cls ? this : this.parentElement.closest(cls);},
+        getBoundingClientRect(){return {top:-40};},
+        scrollIntoView(){this.scrolled=true;},
+        close(){this.open=false;},
+        focus(opts){this.focusOptions=opts; document.activeElement=this;},
+        get options(){return this.children;},
         add(item) {this.append(item);},
         setAttribute(k,v) {this[k]=v;},
-        replaceChildren(...items) {this.children=items;}};
+        replaceChildren(...items) {
+          for (const child of this.children) if (child?.parentElement) child.parentElement=null;
+          this.children=[]; this.append(...items);
+        }};
     }
-    const document = {getElementById:id=>id==="open-job" ? null : nodes[id] ??= element(id),
+    const document = {getElementById:id=>id==="open-job" ?
+        findAll(nodes.board, "section").find(e=>e.id===id) : nodes[id] ??= element(id),
+      body:element("body"), documentElement:element("html"), addEventListener(){},
+      querySelectorAll(selector) {
+        if (!selector.startsWith("#workspace")) return [];
+        return ["button","a","summary","aside"].flatMap(tag=>findAll(nodes.workspace, tag));
+      },
+      querySelector(selector) {
+        if (selector===".rail") return findAll(nodes.workspace,"aside")[0];
+        if (selector===".brand .logo-tile") return {cloneNode:()=>element("svg")};
+        if (selector===".board") return nodes.board;
+        const active=this.activeElement;
+        if (active && (selector.includes(active.tag+":focus") ||
+            (selector.includes("#workspace :focus") && active.isConnected))) return active;
+        return selector.includes("dialog[open]") && get("dialog").open ||
+          selector.includes("details[open]") && findAll(nodes.workspace,"details").find(el=>el.open);
+      },
       createElement:element, createElementNS:(_,name)=>element(name)};
+    const get = document.getElementById;
+    document.body.append(get("workspace"));
+    get("workspace").append(get("board"));
+    get("board").append(get("lane"),get("detail"));
+    get("lane").append(get("groups"),get("picks"),get("rows"),get("previous"),get("reverse"));
+    get("color-menu").hidden=true;
+    get("color-menu").querySelectorAll=()=>[Object.assign(element("button"),{value:"1",prepend(){}})];
+    get("theme").prepend=()=>{};
+    const localStorage={getItem:name=>startPage && name==="review-access" ? "demo" : null};
     function Option(text, value) {this.textContent=text; this.value=value;}
     function textContent(item) {
       if (item && typeof item==="object")
-        return [item.textContent,...(item.children||[]).map(textContent)].join(" ");
+        return [item.tag ? item.label : item.textContent,...(item.children||[]).map(textContent)].join(" ");
       return String(item ?? "");
     }
     function findAll(item, tag) {
@@ -740,9 +794,88 @@ def test_tracking_script_renders_demo_without_network(database, page):
     }
     const buttons = item => findAll(item, "button").map(node => textContent(node).trim());
     """
+    assets = web._assets(True)
+    source = "Object.assign(globalThis," + json.dumps(dict(
+        fixtures, location=dict(pathname="/" + page, search=search, hash=""), isWide=wide, startPage=bool(boot))) + ");\n"
+    source += env + assets["/site.js"][0].decode() + "\n" + boot + "\n" + assets["/today.js"][0].decode()
+    if page:
+        source += assets["/tracking.js"][0].decode()
+    source += "\n(async () => {\n" + check + "\n})().catch(e=>{console.error(e);process.exitCode=1});"
+    subprocess.run(["node"], input=source, text=True, check=True)
+
+
+def test_idle_refresh_pauses_for_editors_and_open_controls():
+    site_script("", """
+        const editor = element("div");
+        editor.isContentEditable = true;
+        for (const item of [element("input"), element("textarea"), element("select"), editor]) {
+          get("workspace").append(item);
+          item.focus();
+          assert.equal(site.idle(), false);
+        }
+        const disclosure = element("details"), summary = element("summary");
+        get("workspace").append(disclosure);
+        disclosure.append(summary);
+        summary.focus();
+        assert.equal(site.idle(), true);
+        disclosure.open = true;
+        assert.equal(site.idle(), false);
+        disclosure.open = false;
+        get("dialog").open = true;
+        assert.equal(site.idle(), false);
+        get("dialog").open = false;
+        get("color-menu").hidden = false;
+        assert.equal(site.idle(), false);
+        get("color-menu").hidden = true;
+        assert.equal(site.idle(), true);
+        document.hidden = true;
+        assert.equal(site.idle(), false);
+    """)
+
+
+def test_tracking_inline_details_and_slow_search(database):
+    from jobagent import demo
+    from jobagent.pipeline.filters import load_filter_policy
+    policy = load_filter_policy(demo.seed(database))
+    listing = demo.tracker(database, policy, dict(action="list"))
+    details = {ref: demo.tracker(database, policy, dict(action="detail", ref=ref)) for ref in ("6", "15")}
+    site_script("applied", """
+        site.request = async q => details[q.ref];
+        await loadTracking(fixture);
+        assert.equal(get("open-job"), undefined);
+        const row = openings[0].button;
+        await row.onclick();
+        assert.equal(get("open-job").parentElement, row.closest(".entry"));
+        assert.equal(row["aria-expanded"], "true");
+        await row.onclick();
+        assert.equal(get("open-job"), undefined);
+        assert.equal(document.activeElement, row);
+        screen.matches = true;
+        let resolve;
+        site.request = q => q.ref === "6" ? new Promise(done=>resolve=done) : details[q.ref];
+        nodes.search.value = "Harbor Paper";
+        const pending = nodes.search.oninput();
+        nodes.search.value = "Cedar Finch";
+        await nodes.search.oninput();
+        resolve(details["6"]);
+        await pending;
+        assert.equal(openRef, "15");
+        assert.match(textContent(get("open-job")), /Cedar Finch/);
+        assert.equal(findAll(nodes.board, "article").length, 1);
+    """, fixture=listing, details=details)
+
+
+@pytest.mark.parametrize("page", ["applied", "people", "archive", "outcomes"])
+def test_tracking_script_renders_demo_without_network(database, page):
+    from jobagent import demo
+    from jobagent.pipeline.filters import load_filter_policy
+    policy = load_filter_policy(demo.seed(database))
+    data = demo.tracker(database, policy, dict(action="list"))
+    details = {ref: demo.tracker(database, policy, dict(action="detail", ref=ref))
+               for ref in ("1", "7", "20", "21")}
     check = r"""
-    (async () => {
       await loadTracking(fixture);
+      assert.equal(get("open-job"), undefined);
       const text = () => textContent(nodes.groups);
       assert.doesNotMatch(text(), /undefined|How did it end|No response|·|New from your inbox/);
       if (view !== "outcomes") {
@@ -809,10 +942,5 @@ def test_tracking_script_renders_demo_without_network(database, page):
         assert.match(text(), /Leo Placeholder.*Update.*Give feedback.*Follow up today.*Copy email.*X/);
         assert.doesNotMatch(text(), /Noor Mockup/);
       }
-    })().catch(e=>{console.error(e);process.exitCode=1});
     """
-    assets = web._assets(True)
-    source = ('const location = {pathname: "/' + page + '"}, fixture=' + json.dumps(data) +
-              ", details=" + json.dumps(details) + ";\n"
-              + env + assets["/today.js"][0].decode() + assets["/tracking.js"][0].decode() + check)
-    subprocess.run(["node"], input=source, text=True, check=True)
+    site_script(page, check, fixture=data, details=details)

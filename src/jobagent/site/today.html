@@ -9,11 +9,16 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5v.1M12 3 2.5 20h19z"/></svg>
     <span id="needs"></span><span>Open Applied</span>
   </a>
-  <div id="picks" class="picks" aria-label="Today's jobs"></div>
-  <div id="detail"></div>
-  <section id="earlier" hidden>
-    <h3>Earlier picks you haven't decided on</h3>
-    <div class="panel" id="rows"></div>
-  </section>
-  <div id="previous" hidden></div>
+  <div class="board today">
+    <div id="lane" class="lane" role="region" aria-label="Jobs" tabindex="0">
+      <h2 class="today-title">Today</h2>
+      <div id="picks" class="picks" role="region" aria-label="Today's jobs" tabindex="-1"></div>
+      <section id="earlier" hidden>
+        <h2>Still to decide</h2>
+        <div class="panel" id="rows"></div>
+      </section>
+      <div id="previous" hidden></div>
+    </div>
+    <div id="detail"></div>
+  </div>
 </main>

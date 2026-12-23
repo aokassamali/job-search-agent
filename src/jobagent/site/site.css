@@ -100,7 +100,7 @@ body:not([data-page=practice]) main {
   padding: 30px var(--gutter) var(--bottom-space);
   overflow-wrap: anywhere;
 }
-.read section h3, #earlier h3, #posting h2, .section h2, .panelTitle, .person > .bar {
+.read section h3, #earlier h2, #posting h2, .section h2, .panelTitle, .person > .bar {
   border-bottom: 1px solid var(--head); padding-bottom: 5px;
 }
 .read .why h3 { border: 0; padding: 0; }
@@ -144,12 +144,17 @@ svg.logo-tile { width: 32px; height: 32px; flex: none; background: var(--head); 
 #access .command { display: block; white-space: nowrap; overflow-x: auto; margin: .85rem 0; }
 
 .color-picker { position: fixed; bottom: 20px; right: 20px; z-index: 10; max-width: calc(100vw - 40px); }
+/* Practice already reserves this space in its own full-height frame. */
+body[data-page=practice] .color-picker { position: absolute; }
 .color-picker button {
   display: flex; align-items: center; justify-content: flex-start; gap: 12px;
   text-align: left; padding: 6px 12px 6px 6px; min-height: 46px; font-size: 17px;
   color: var(--text); background: var(--ground); border: 1px solid transparent;
 }
 #theme { border-color: var(--meta); }
+.color-picker.compact { right: 10px; }
+.compact #theme { padding: 3px; min-height: 40px; }
+.compact #color-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #theme:hover { border-color: var(--head); }
 #color-menu {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: max-content;
@@ -159,6 +164,10 @@ svg.logo-tile { width: 32px; height: 32px; flex: none; background: var(--head); 
 #color-menu button { width: 100%; }
 #color-menu button:hover { border-color: var(--head); }
 #color-menu [aria-pressed=true] { background: var(--soft); font-weight: 700; }
+@media (min-width: 1700px) {
+  body:not([data-page=practice]) main { max-width: none; padding: 26px 34px var(--bottom-space); }
+  body:not([data-page=practice]) .page-head { min-height: 84px; margin-bottom: 14px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .changing-colors, .changing-colors * {
     transition: color .6s, background-color .6s, border-color .6s, fill .6s, box-shadow .6s, opacity .6s;
@@ -182,4 +191,6 @@ svg.logo-tile { width: 32px; height: 32px; flex: none; background: var(--head); 
   .side a { font-size: 17px; padding-inline: .4rem; }
   .side a svg { display: none; }
   #access { padding: 1rem; }
+  #color-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #theme { padding: 6px; }
 }

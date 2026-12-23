@@ -54,12 +54,38 @@ _APPLICATIONS = {6: "applied", 7: "interview", 8: "rejected", 9: "recruiter scre
 
 _DETAILS = {
     1: ("US remote", 6, "Ribbon Works helps independent shops sell online. You'll be the first data scientist "
-        "on the checkout team, working with two product managers and six engineers.",
+        "on the checkout team, working with two product managers and six engineers.\n"
+        "Our shops sell everything from handmade notebooks to replacement parts for old bicycles. Some ship "
+        "a handful of orders a week. Others take hundreds in the hour after a new collection goes live. "
+        "A single checkout average can hide very different experiences for those two groups.\n"
+        "Last spring we tried showing delivery dates before a shopper enters a street address. More people "
+        "started checkout, but small shops received more questions about shipping. We want to know which "
+        "promises we can make reliably and where a range of dates would serve shoppers better.\n"
+        "About the team\n"
+        "You'll report to the experimentation lead. On Mondays we read a few support conversations together "
+        "and pick a question to investigate. Most of the week is yours to plan. On Fridays we share a short "
+        "note with the merchants who helped us test a change.\n"
+        "The engineers own the event stream and the data warehouse. You'll work with them on definitions, "
+        "check that new events tell the story you expect and make it possible to repeat last month's analysis "
+        "even after a new checkout design ships.",
         ["Own experiment design for checkout and pricing, from hypothesis to decision",
          "Define the metrics the team is measured on, and keep them honest",
-         "Build models that explain why shoppers leave before paying", "Present findings to leadership every month"],
+         "Build models that explain why shoppers leave before paying",
+         "Trace a purchase from cart to receipt with an engineer. Look for missing payment attempts and "
+         "duplicate orders, then agree on a check that will catch the next recording error.",
+         "Compare how first-time buyers and returning customers use saved addresses. Look at both completed "
+         "orders and requests to correct a shipment after payment.",
+         "Plan a pilot with a small group of merchants before opening a test to every shop. Decide how long "
+         "to run it and which signs of customer frustration should stop it early.",
+         "Write a short decision memo after each test. Explain what changed, what remains uncertain and "
+         "which question the team should take up next.",
+         "Present findings to leadership every month"],
         ["3 or more years in product analytics or data science", "Strong SQL and Python",
-         "Experience designing and reading A/B tests", "Clear writing for people who don't work in data"],
+         "Experience designing and reading A/B tests", "Clear writing for people who don't work in data",
+         "Experience investigating a surprising result by checking the underlying records and talking to "
+         "the people who collected them",
+         "Comfort choosing between a quick estimate for an everyday decision and a longer study for a change "
+         "that affects every merchant"],
         "Marketplace or payments experience", "$135,000 to $160,000"),
     2: ("New York, hybrid", 14, "Juniper Kite lends to small businesses. The risk team decides who gets "
         "approved and at what price. You'll spend three days a week in the New York office.",
@@ -87,6 +113,18 @@ def _description(job, company, focus):
                       "Nice to have", extra, "Compensation and benefits",
                       *([f"Base salary {salary} per year."] if salary else []),
                       "We offer equity, health coverage and two team weeks a year."])
+    if job == 1:
+        body += (
+            "\nWe also cover a home office setup and an annual learning budget. Our team weeks rotate between "
+            "regional offices. We arrange travel and provide a remote option for anyone who can't attend."
+            "\nInterview process"
+            "\nThe first conversation is a half hour with the hiring manager about a recent decision you helped "
+            "a team make. Bring an example you can discuss without sharing confidential material."
+            "\nNext, we'll look at a small set of fictional orders together. You'll have time to ask questions, "
+            "sketch a comparison and talk through what the data can tell us. There is no take-home assignment."
+            "\nThe final visit includes a conversation with a product manager and an engineer. We'll leave time "
+            "for your questions about the role, the team and the shops we serve."
+        )
     assessment = dict(work_reason=work[0], checks=[
         dict(requirement=needs[1], support="meets", type="required", ids=["demo-3" if job == 3 else "demo-1"]),
         dict(requirement=extra, support="partial", type="preferred", gap="scope")])

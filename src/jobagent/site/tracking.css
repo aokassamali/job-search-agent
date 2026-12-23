@@ -11,7 +11,7 @@
 .line.people { grid-template-columns: minmax(0,1.1fr) minmax(0,.9fr) minmax(0,1.1fr) 256px; }
 .ask { color: var(--due); font-weight: 600; }
 .act { gap: 7px; justify-content: flex-end; }
-main > .act { margin-top: 12px; }
+#groups > .act { margin-top: 12px; }
 .line button, .line select { font-size: 16px; padding: .32rem .62rem; max-width: 100%; }
 .line .opening {
   display: block; background: none; border: 0; padding: 0; font-weight: 700;
@@ -59,4 +59,34 @@ td:nth-last-child(-n+2), th:nth-last-child(-n+2) { white-space: nowrap; text-ali
 }
 @media (max-width: 600px) {
   .funnel, .totals { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (min-width: 1700px) {
+  .board { --list-width: min(30vw, 560px); }
+  .board .detail { grid-template-columns: minmax(0, 1fr) min(20vw, 372px); }
+  .board:not(:has(.entry)) { display: block; }
+  .board:not(:has(.entry)) .lane { position: static; max-height: none; }
+  .board .tools { margin-bottom: 16px; max-width: var(--list-width); }
+  #search { width: 100%; }
+  .lane .line { grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 13px 17px; }
+  .lane .act { justify-content: flex-start; }
+  .lane .entry:has(.opening[aria-expanded=true]) {
+    background: var(--soft); box-shadow: inset 3px 0 0 var(--head);
+  }
+  .board > .opened { padding: 0; }
+  .board > .opened > button { display: none; }
+  .people > .group > .panel:has(.entry) {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+    background: none; border: 0;
+  }
+  .people .entry { background: var(--panel); border: 1px solid var(--line); }
+  .people .entry:has(.opened) { grid-column: 1 / -1; }
+  .line.people {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 26px; padding: 20px 26px;
+  }
+  .entry:has(.opened) .line.people { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .people .role { gap: 8px; }
+  .people .act, .people .email { justify-content: flex-start; }
+  .outcomes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 28px; }
+  .outcomes > .group { margin: 0; }
+  .rates p { max-width: 72ch; }
 }

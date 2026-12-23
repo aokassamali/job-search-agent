@@ -778,3 +778,23 @@ The owner approved the rollout after Site 4. On 2026-12-22 the live installation
 - The former README is now the [setup guide](setup.md). The new README introduces the project with screenshots of the fictional demo.
 
 Still to check by hand: the first 07:00 notice and its link, the buttons on an earlier Discord card, the health message and practice delivery.
+
+## Site 4b
+
+**Passed review on 2026-12-22 after one round of fixes.** The review ran all 1,262 tests with real sockets and checked every page in a browser at 2560, 1920, 1440 and 1100 pixels. The fixes restored the idle refresh after a click, removed a posting footer with several locations and chose bullets from the text. The owner still needs to look at it on their monitor.
+
+- At 1700px and wider, Today, Applied and Archive show a scrollable list, one selected job and its actions. Applied and Archive open the first visible job unless a selection or a link such as `/applied?job=7` identifies another visible job. A group change keeps the job open. Filtering it out selects the first result. Narrow windows keep inline tracking details.
+- The posting uses two columns on wide screens. People pairs contact cards and Outcomes puts the weekly chart and counts beside the rates. The picker uses a small tile in the margin when full-width rows would pass under it. Practice keeps its own reading and rating layout.
+- Cards show **Close match** without the gap sentence. Display cleanup joins split parenthesized place lists and drops recognized runs of trailing posting fields. It leaves saved text and evidence intact. The fictional Ribbon Works demo has a longer posting.
+- Extended the offline Node harness and the site, Today and follow-up tests. All four scripts passed `node --check`. All 1,246 tests passed in four parallel groups (338, 200, 322 and 386) with separate `--basetemp` folders. The sandbox blocked TCP, so HTTP tests used temporary local pipes. The existing warnings concerned `audioop` and fork in a multithreaded process.
+- Checked all six pages in headless Chromium with offline demo responses at 2560×1280, 1920×1080, 1700×900, 1699×900, 1440×900 and 1100×900, plus narrower and shorter windows. No horizontal page overflow or picker collisions appeared at the top or end. Checked column breaks, focus rings, independent pane scrolling, selection, search, a status change, Undo, and typed values through resizing. Synthetic masks verified artwork placement behind the panels.
+- The owner reported that all 1,246 tests and browser checks at 2560, 1920, 1440 and 1100 passed. The initial focus check missed that leaving a job button focused prevented the minute refresh from running.
+
+### Site 4b — Round 1
+
+- The minute refresh now runs with a job, action, link or pane focused. It keeps the selected job and contact, restores the matching control without scrolling, and falls back to the list if the control disappears. Editing, open dialogs, the color menu and open disclosures still pause refresh.
+- The posting renderer accepts multiple values under a recognized location label only when every value looks like a place or address. A test covers the five-location footer inside a long About section. Ambiguous tails stay visible.
+- Sections with at least three lines use bullets when most items are short fragments or single sentences. Introductions ending in a colon, pay ranges, legal text, addresses and multi-sentence prose sections stay in paragraphs. These display changes leave saved text and evidence alone.
+- All four scripts passed `node --check`. All 1,262 tests passed in four parallel groups (352, 200, 323 and 387) with separate `--basetemp` folders. The sandbox blocked TCP, so HTTP tests used temporary local pipes. The existing warnings concerned `audioop` and fork in a multithreaded process.
+- In headless Chromium at 1699px and 1700px, a full minute elapsed after selecting a demo job. New picks appeared, the selected job moved into **Still to decide**, and its button kept focus. The page, rail and wide list kept their scroll positions. Further refreshes checked the second contact, focus on the rail and the fallback to the list when **Later** disappeared.
+- Real TCP and native Tab and Page Down events remain unchecked here. Site 4c warning and scoring changes are deferred.
