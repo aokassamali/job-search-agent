@@ -926,7 +926,7 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 
 ## Site 4g
 
-**Reviewed on 2026-12-23.** Through systemd on the owner's PC, the previous release failed to read free graphics memory and this one succeeded. All 2,093 tests passed again in two halves with real sockets. A full rating through systemd is still to be checked.
+**Reviewed on 2026-12-23.** Through systemd on the owner's PC, the previous release failed to read free graphics memory and this one succeeded. All 2,093 tests passed again in two halves with real sockets. After going live, a full rating of a fictional job through systemd loaded the model, returned both scores and released the graphics memory in 22 seconds.
 
 **When scoring can't start, 2026-12-23.** The WSL user service can have a shorter `PATH` than the terminal. Nemotron now tries `nvidia-smi` on that path first, then the executable in `/usr/lib/wsl/lib`. A missing tool and a failed memory reading give different reasons.
 
