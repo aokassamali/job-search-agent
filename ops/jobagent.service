@@ -4,6 +4,7 @@ Description=Job search scheduler and Discord feedback
 [Service]
 Type=simple
 ExecStart="%h/.local/share/jobagent/start"
+SuccessExitStatus=143
 Restart=on-failure
 RestartSec=20
 KillMode=control-group
