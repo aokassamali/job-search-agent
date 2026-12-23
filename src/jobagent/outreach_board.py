@@ -35,7 +35,10 @@ _JOBS = """
     LEFT JOIN stretch_picks sp ON sp.job_id=j.id AND sp.delivered_at IS NOT NULL
     LEFT JOIN submitted sub ON sub.job_id=j.id
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
-    LEFT JOIN job_scores s ON s.rowid=(SELECT x.rowid FROM job_scores x WHERE x.job_id=j.id
+    -- A job logged after its practice draw must stay blind, including in aggregate rates.
+    LEFT JOIN job_scores s ON NOT EXISTS (
+        SELECT 1 FROM blind_reviews b WHERE b.job_id=j.id AND b.rated_at IS NULL
+    ) AND s.rowid=(SELECT x.rowid FROM job_scores x WHERE x.job_id=j.id
            AND (p.score_revision IS NULL OR x.score_revision=p.score_revision)
            ORDER BY julianday(x.scored_at) DESC,x.rowid DESC LIMIT 1)
 """

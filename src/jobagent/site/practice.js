@@ -7,14 +7,11 @@ const node = (tag, text, cls) => {
   if (cls) el.className = cls;
   return el;
 };
-const fragment = location.hash.slice(1);
-if (fragment) history.replaceState(null, "", "/");
-const token = fragment || localStorage.getItem("review-access");
 let item, check, original, mode, draft, historyRows, busy = false, timer;
 const score = {work: null, fit: null};
 let active = "work";
-$("auto").checked = localStorage.getItem("offer-checks") !== "off";
-$("auto").onchange = () => localStorage.setItem("offer-checks", $("auto").checked ? "on" : "off");
+$("auto").checked = site.read("offer-checks") !== "off";
+$("auto").onchange = () => site.remember("offer-checks", $("auto").checked ? "on" : "off");
 
 function stats(data) {
   $("rated").textContent = data.rated;
@@ -25,17 +22,7 @@ function stats(data) {
   $("pending").title = data.pending + " questions left · " + data.checked + " of " + data.target + " jobs checked";
 }
 async function api(action, values = {}) {
-  const response = await fetch("/api", {
-    method: "POST", headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
-    body: JSON.stringify({...values, action}), signal: AbortSignal.timeout(15000)
-  });
-  const data = await response.json();
-  if (response.status === 403) {
-    locked();
-    throw new Error("Open the private link from WSL.");
-  }
-  if (!response.ok) throw new Error(data.error || "Please retry.");
-  if (fragment) localStorage.setItem("review-access", token);
+  const data = await site.request({...values, action}, AbortSignal.timeout(15000));
   if (action !== "employer") stats(data.stats);
   return data;
 }
@@ -52,6 +39,8 @@ async function run(fn) {
   try {
     await fn();
   } catch (err) {
+    site.failed();
+    if (!site.unlocked) return;
     if ($("drawer").open) $("drawer").close();
     const msg = err instanceof TypeError || err.name === "TimeoutError"
       ? "Couldn’t reach the local service. Refresh to check your last save." : err.message;
@@ -67,11 +56,6 @@ function empty(title, copy) {
   $("retry").hidden = false;
   $("empty").hidden = false;
 }
-function locked() {
-  empty("Private review desk", "Open the private URL from WSL. Run jobagent reviews --interface web to see your service link again.");
-  $("retry").hidden = true;
-}
-
 // Text from postings, notes and résumé excerpts never becomes HTML.
 function external(el, address) {
   el.removeAttribute("href");
@@ -264,15 +248,14 @@ function highlight(text) {
   const body = $("posting");
   for (const mark of body.querySelectorAll("mark")) {
     const parent = mark.parentNode;
-    mark.replaceWith(mark.textContent);
-    parent.normalize();
+    parent.textContent = parent.textContent; // Flatten the three highlighted spans back into plain text.
   }
   for (const p of body.querySelectorAll("p")) {
     const start = p.textContent.indexOf(text);
     if (start < 0) continue;
     const end = start + text.length;
     const mark = node("mark", text);
-    p.replaceChildren(p.textContent.slice(0, start), mark, p.textContent.slice(end));
+    p.replaceChildren(node("span", p.textContent.slice(0, start)), mark, node("span", p.textContent.slice(end)));
     body.scrollTop += mark.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight/3;
     break;
   }
@@ -317,7 +300,11 @@ $("evidence").onclick = () => run(async () => {
   const select = $("facts");
   select.replaceChildren(new Option("No linked bullet", ""));
   if (check.linked) select.prepend(new Option("Keep linked bullet", "keep", true, true));
-  for (const [hash, id, text] of data.options) select.append(new Option(id + " · " + text, hash));
+  for (const [hash, id, text] of data.options) {
+    const option = node("option", id + " · " + text);
+    option.value = hash;
+    select.append(option);
+  }
   $("evidence").hidden = true;
   select.hidden = false;
   select.focus();
@@ -370,7 +357,7 @@ $("history").onclick = () => run(async () => {
 $("search").oninput = historyList;
 $("close").onclick = () => $("drawer").close();
 document.addEventListener("keydown", event => {
-  if (busy || !item || event.repeat || event.metaKey || event.altKey || event.ctrlKey || $("drawer").open ||
+  if (!site.unlocked || busy || !item || event.repeat || event.metaKey || event.altKey || event.ctrlKey || $("drawer").open ||
       event.target.closest("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
   if (/^[0-9]$/.test(event.key)) {
     event.preventDefault();
@@ -384,5 +371,4 @@ document.addEventListener("keydown", event => {
     run(() => submit());
   }
 });
-if (token) run(next);
-else locked();
+if (site.unlocked) run(next);

@@ -1,9 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const preview = window.fictionalPreview;
-const token = location.hash.slice(1);
-if (token) history.replaceState(null, "", location.pathname);
-let store, current, busy = false, timer, edited = {};
+let store, current, busy = false, edited = {};
 const filters = ["All activity", "Follow-ups due", "Review", "Awaiting reply", "Today", "This week",
   "Applications", "Pasted links", "Replies", "Referrals", "Unapplied", "Closed roles"];
 
@@ -22,7 +19,7 @@ function picker(label, options, callback) {
   const el = node("select");
   el.setAttribute("aria-label", label);
   el.add(new Option(label, ""));
-  for (const option of options) el.add(new Option(option, option));
+  for (const option of options) el.add(node("option", option));
   el.onchange = () => { if (el.value) callback(el.value); el.value = ""; };
   return el;
 }
@@ -107,7 +104,7 @@ function render() {
     const selected = item === job;
     const el = button("", () => {
       current = item.ref; render();
-      if (innerWidth <= 940) $("detail").scrollIntoView({block:"start"});
+      if (innerWidth <= 1100) $("detail").scrollIntoView({block:"start"});
     }, "job" + (selected ? " selected" : ""));
     el.setAttribute("aria-pressed",String(selected));
     const due = includes(item,"Follow-ups due");
@@ -215,24 +212,14 @@ async function run(request={action:"list"},quiet=false) {
     if (!quiet) $("status").textContent="Another action is in progress. Wait for it to finish and try again.";
     return;
   }
-  if (preview && request.action!=="list") {
-    $("status").textContent="Fictional preview · updates and lookups are disabled."; return;
-  }
   busy=true;
   if (!quiet) $("status").textContent=request.action==="research"?"Checking the opening and available evidence…":"Loading…";
   try {
-    let data=preview;
-    if (!data) {
-      if (!token) throw Error("Open the complete private link printed in WSL.");
-      const reply=await fetch("/api",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
-        body:JSON.stringify({...request,receipt:crypto.randomUUID()})});
-      data=await reply.json();
-      if (!reply.ok) throw Error(data.error || "Request failed.");
-    }
+    const data = await site.request({...request, receipt: crypto.randomUUID()});
     $("status").textContent=data.notice || "";
     if (request.action==="draft") { compose(data); return; }
     store=data;
-    if (!$("filter").options.length) for (const item of [...filters,...store.stages]) $("filter").add(new Option(item,item));
+    if (!$("filter").options.length) for (const item of [...filters,...store.stages]) $("filter").add(node("option",item));
     const people=new Map();
     for (const p of store.contacts) {
       if (p.state==="dismissed" || (!p.available && p.state==="suggested")) continue;
@@ -242,11 +229,11 @@ async function run(request={action:"list"},quiet=false) {
     }
     for (const j of store.jobs) j.people=people.get(j.ref) || [];
     $("day").textContent=store.today+" · "+store.zone.replaceAll("_"," ");
-    $("time").textContent=preview?"Fictional data":"Updated "+new Date().toLocaleTimeString();
-    if (preview) $("scope").textContent="Read-only preview";
+    $("time").textContent="Updated "+new Date().toLocaleTimeString();
     if (request.action==="log") { $("query").value=""; $("filter").value="Applications"; }
     render(); report();
   } catch(error) {
+    site.failed();
     $("status").textContent=error.message+" Refresh to check saved changes.";
   } finally { busy=false; }
 }
@@ -265,7 +252,7 @@ $("clipboard").onclick=async()=>{
   try { await navigator.clipboard.writeText($("copy").value); $("length").textContent="Copied"; }
   catch { $("copy").select(); $("length").textContent="Use Ctrl+C"; }
 };
-if (!preview) timer=setInterval(()=>{
-  if (!document.hidden && !document.querySelector("dialog[open],select:focus,input:focus,details[open]")) run({action:"list"},true);
+setInterval(()=>{
+  if (site.unlocked && !document.hidden && !document.querySelector("dialog[open],select:focus,input:focus,details[open]")) run({action:"list"},true);
 },60000);
-run();
+if (site.unlocked) run();

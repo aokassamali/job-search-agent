@@ -1,17 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 import json
 import shutil
-import socket
-from threading import Thread
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
-from jobagent import review_web as web, service
-from jobagent.cli import main
 from jobagent.db import connect_db
 from jobagent.pipeline import annotations, reviews
 from jobagent.pipeline.review_desk import respond
@@ -145,88 +139,3 @@ def test_web_can_continue_past_daily_target_and_stops_at_goal(add, act, monkeypa
         ids.add(key)
         assert act("rate", id=key, work=10, fit=7)["stats"]["rated"] == len(ids)
     assert act("next")["item"] is None
-
-
-@contextmanager
-def client(database, config):
-    grant = web.Access(0, "synthetic-test-token")
-    with web.DeskServer(database, config, grant) as server:
-        origin = f"http://127.0.0.1:{server.server_port}"
-        assert server.server_address[0] == "127.0.0.1"
-        headers = {"Authorization": "Bearer " + grant.token, "Origin": origin}
-        worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-        worker.start()
-        try:
-            with httpx.Client(base_url=origin, headers=headers, trust_env=False) as http:
-                yield http
-        finally:
-            server.shutdown()
-            worker.join()
-
-
-def test_loopback_permissions_and_packaged_assets(database, add, config):
-    add(1, now=datetime.now(UTC))
-    with client(database, config) as http:
-        for path in ("/", "/desk.css", "/desk.js"):
-            page = http.get(path)
-            assert page.status_code == 200 and "synthetic-test-token" not in page.text
-            assert page.headers["Cache-Control"] == "no-store"
-            assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
-        for path in ("/api", "/agent.db", "/data/master_resume.yaml", "/.env"):
-            assert http.get(path).status_code == 404
-        for bad in ({"Origin": "null"}, {"Origin": "https://example.org"}, {"Host": "example.org"},
-                    {"Authorization": ""}, {"Authorization": "Bearer invalid"}, {"Content-Type": "text/plain"}):
-            r = http.post("/api", headers=bad, json={"action": "next"})
-            assert r.status_code == 403 and "Access-Control-Allow-Origin" not in r.headers
-        for invalid in ([], {"action": "unknown"}, {"action": "pass", "id": 2**65}, {"action": "x"*17000}):
-            assert http.post("/api", json=invalid).status_code == 400
-        with connect_db(database, read_only=True) as db:
-            assert db.execute("SELECT count(*) FROM blind_reviews").fetchone() == (0,)
-
-
-def test_restart_midway_through_a_review(database, config, add):
-    for i in (1, 2):
-        add(i, raw=POST.format(i), now=datetime.now(UTC))
-    with client(database, config) as http:
-        job = http.post("/api", json={"action":"next"}).json()["item"]["id"]
-        first = http.post("/api", json=dict(action="rate", id=job, work=8, fit=7)).json()["check"]
-        saved = http.post("/api", json=dict(action="answer", id=job, verdict="partial", **first)).json()
-    with client(database, config) as http:
-        assert http.post("/api", json={"action":"pending"}).json()["check"] == saved["check"]
-        data = http.post("/api", json={"action":"next"}).json()
-        assert data["stats"]["rated"] == 1 and data["stats"]["pending"] == 2
-        assert data["item"]["id"] != job
-
-
-def test_cli_service_switch_only_affects_practice(database, config, monkeypatch, capsys, caplog):
-    for name, value in (("BOT_TOKEN", "test"), ("OWNER_ID", "42"), ("DAILY_CHANNEL_ID", "13"),
-                        ("BOARD_CHANNEL_ID", "24"), ("REVIEW_CHANNEL_ID", "35")):
-        monkeypatch.setenv("DISCORD_" + name, value)
-    args = ["--data-dir", str(database.parent), "reviews", "--interface"]
-    pipeline = SimpleNamespace(db=database, config=config, schedule=SimpleNamespace(zone=UTC))
-    calls = []
-    async def tick(pipeline, settings, once):
-        assert (settings.owner_id, settings.channel_id, settings.board_channel_id) == (42, 13, 24)
-        calls.append(settings.review_channel_id)
-        if len(calls) == 3:
-            with httpx.Client(trust_env=False) as http:
-                assert http.get(grant.address()).status_code == 200
-        return True
-    monkeypatch.setattr(service, "_run", tick)
-    with socket.socket() as occupied:
-        occupied.bind(("127.0.0.1", 0))
-        occupied.listen()
-        port = str(occupied.getsockname()[1])
-        assert main([*args, "web", "--port", port]) == 0
-        grant = web.access(database)
-        assert web._file(database).stat().st_mode & 0o777 == 0o600
-        assert main([*args, "web"]) == 0
-        assert capsys.readouterr().out.count(grant.address()) == 2 and grant.token not in repr(grant)
-        assert service.run_service(pipeline, once=True)
-        assert "unavailable" not in caplog.text
-        assert service.run_service(pipeline, once=False)
-        assert "unavailable" in caplog.text and grant.token not in caplog.text
-    assert service.run_service(pipeline, once=False)
-    assert main([*args, "discord"]) == 0 and not web._file(database).exists()
-    assert service.run_service(pipeline, once=False)
-    assert calls == [None, None, None, 35]

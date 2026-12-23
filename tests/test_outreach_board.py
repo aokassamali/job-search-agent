@@ -2,13 +2,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import json
 import sqlite3
-from threading import Thread
 
 import httpx
 import pytest
 
-from jobagent import applications, outreach, outreach_board, review_web
-from jobagent.cli import main
+from jobagent import applications, outreach, outreach_board
 from jobagent.db import SCHEMA_VERSION, connect_db, initialize_db
 from jobagent.pipeline import availability, contacts
 from test_outreach_drafts import suggestions  # noqa: F401
@@ -200,44 +198,6 @@ def test_version_24_history_and_atomic_failure(database, suggestions, monkeypatc
         assert db.execute("SELECT stamp FROM contact_events").fetchall() == [(123,)]
     assert len(applications.history(database)) == 1 and not outreach.inbox(database)
 
-
-def test_authenticated_dashboard_and_cli(database, suggestions, monkeypatch):
-    grant = review_web.Access(0, "test-only")
-    with review_web.DeskServer(database, ZONE, grant, outreach=True) as server:
-        origin = f"http://127.0.0.1:{server.server_port}"
-        assert server.server_address[0] == "127.0.0.1"
-        worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-        worker.start()
-        try:
-            with httpx.Client(base_url=origin, trust_env=False) as http:
-                for path in ("/", "/desk.css", "/desk.js"):
-                    page = http.get(path)
-                    assert page.status_code == 200 and grant.token not in page.text
-                    assert "Ada Example" not in page.text and page.headers["cache-control"] == "no-store"
-                    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
-                assert http.post("/api", json={"action": "list"}).status_code == 403
-                http.headers.update({"Origin": origin, "Authorization": "Bearer "+grant.token})
-                for key, value in (("Origin", "null"), ("Host", "example.org"), ("Authorization", "Bearer invalid")):
-                    assert http.post("/api", headers={key:value}, json={"action":"list"}).status_code == 403
-                assert http.post("/api", json={"action":"rate"}).status_code == 400
-                snapshot = http.post("/api", json={"action":"list"}).json()
-                assert len(snapshot["contacts"]) == 2
-                lead = next(p for p in snapshot["contacts"] if p["profile"] == suggestions.profile)
-                data = http.post("/api", json={"action":"draft", "ref":"1", "id":lead["id"]}).json()
-                assert "Hi Ada" in data["message"]
-                request = dict(action="outreach", id=lead["id"], version=lead["version"], value="contacted",
-                               channel="email", receipt="abc-12345")
-                for _ in range(2):
-                    result = http.post("/api", json=request)
-                    assert result.status_code == 200 and result.json()["stats"]["totals"]["Contacted"] == 1
-                assert http.get("/agent.db").status_code == 404
-        finally:
-            server.shutdown()
-            worker.join()
-    seen = []
-    monkeypatch.setattr(review_web, "foreground", lambda db, zone, port, outreach: seen.append((zone, port, outreach)))
-    assert main(["--data-dir", str(database.parent), "outreach"]) == 0
-    assert seen == [(ZONE, 8792, True)]
 
 def test_reuse_alternative_and_keep_aggregate_after_expiry(database, suggestions, monkeypatch):
     monkeypatch.setattr(contacts.Directory, "read", lambda *a, **kw: pytest.fail("no extra calls"))

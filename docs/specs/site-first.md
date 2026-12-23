@@ -1,6 +1,6 @@
 # Site-first job agent
 
-Status: draft, waiting for the owner's approval. Written 2026-12-22 against `4dd5861`.
+The owner approved this spec on 2026-12-22. Written 2026-12-22 against `4dd5861`.
 
 ## Goal
 
@@ -38,11 +38,11 @@ A normal morning:
 
 ### Delivery
 
-Today a job counts as shown only when its Discord card has a message ID. Contacts, tracking and the rule against repeats all read that ID. Replace it with a delivery time stored on the pick.
+The delivery time on the pick determines when a job counts as shown. Older Discord message IDs still identify cards for button actions.
 
 - Schema 27 adds `delivered_at` to `picks` and `stretch_picks`. Rows with a message ID are migrated as already delivered. `stretch_picks` must accept rows with no message ID.
 - Every "was this shown?" check uses `delivered_at`. Contact research and drafts are keyed by job, not by Discord message.
-- The blind-rating exposure check in `pipeline/reviews.py` uses the same field, so a job shown on the site still counts as seen.
+- Blind ratings exclude any reserved or delivered pick, including close matches. The exposure check in `pipeline/reviews.py` starts as soon as the pick is reserved, even before delivery.
 - Order at 07:00: save the delivery, prepare contacts, then send the message. A slow or failed contact lookup cannot hold up the message. A Discord outage cannot hide jobs from the site.
 - The message has its own stored receipt and its own retry. A restart never sends it twice.
 - No picks but follow-ups due: send the message with the mention. Nothing at all: send "No matches today" without a mention, so silence always means something broke.
@@ -51,12 +51,12 @@ Today a job counts as shown only when its Discord card has a message ID. Contact
 
 ### One site
 
-- `jobagent.service` hosts one site on the existing port 8791 with the existing saved access key. The rating desk moves to a Practice page. Its API never returns model scores.
+- `jobagent.service` hosts one site on the saved port (default 8791) with the existing access key. The application board at `/` stays in place until Today is built. Practice at `/practice` never returns model scores, sampling groups or splits. The board hides a drawn job's scores until it is rated or passed.
 - The owner opens the private link once. The browser remembers the key for that address, as the rating desk already does, so the Discord link needs no key.
-- If the browser has no key, the page explains how to get the link from WSL.
+- If the browser has no valid key, the page says to run `uv run --offline --no-sync jobagent site --link` in WSL from the `job-search-agent` folder. Selecting Discord practice keeps the site and its key.
 - Keep the current protections: loopback only, exact Host and Origin checks, bearer key, strict content policy, no job content in logs.
-- A site failure never stops the nightly search.
-- `jobagent site --demo` runs the site on a temporary database of fictional jobs. It never opens `data/` or `.env`. Use it for screenshots and hand checks.
+- The service retries a busy port every minute in the background. Search, delivery and Discord continue independently.
+- `uv run --offline --no-sync jobagent site --demo` runs on port 8793 by default with a fresh key and a temporary database of fictional jobs. It never opens `data/` or `.env`. Use it for screenshots and hand checks.
 
 ### Pages
 
@@ -117,7 +117,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | # | Milestone | Check |
 | --- | --- | --- |
 | 1 | Delivery without cards: schema 27, delivery time, one morning message | `pytest tests/test_delivery.py` covers one message and no cards, no repeats the next day, restart without a second message, Discord outage with jobs still on the site, an empty day, near matches, and a schema 24 and 26 upgrade that keeps history |
-| 2 | One site: shared server, remembered sign-in, Practice page, demo mode | `pytest tests/test_site.py` covers access rules, both APIs, no scores in Practice and demo isolation. `jobagent site --demo` opens in a browser |
+| 2 | One site: shared server, remembered sign-in, Practice page, demo mode | `pytest tests/test_site.py` covers access rules, both APIs, no scores in Practice and demo isolation. `uv run --offline --no-sync jobagent site --demo` opens in a browser |
 | 3 | Today page and contact card | `pytest tests/test_site_today.py` covers description, apply link, actions, pasted details, retention and hostile posting text. Screenshots at desktop and laptop widths |
 | 4 | Applied, People, Archive, Outcomes, follow-ups and no response | `pytest tests/test_followups.py` covers both timers, weekends, snooze, one item per job, reopening and counts. Click through the demo from pick to archive |
 | | **Go live.** Back up the database, merge, restart, test the Discord link | One real morning with one message and working pages |
@@ -131,13 +131,13 @@ The full test suite must pass at every milestone.
 
 - Delivery: `db.py`, `discord_bot.py`, `scheduler.py`, `service.py`, `pipeline/selection.py`, `pipeline/reviews.py`, `pipeline/coverage.py`, `pipeline/misses.py`
 - Tracking and contacts: `applications.py`, `outreach.py`, `outreach_board.py`, `outreach_metrics.py`, `pipeline/contacts.py`, `pipeline/drafts.py`
-- Site: `review_web.py`, `desk/`, `outreach_desk/`, `cli.py`, and a new `site/` folder for the pages
+- The site uses `review_web.py`, `cli.py`, `demo.py` and the pages in `site/`.
 - Gmail: new `gmail.py` and `gmail_auth.py`
 - Hunter: `providers/contacts.py`
 - Docs: `DESIGN.md`, `README.md`, `docs/discord.md`, `docs/outreach.md`, `docs/reviews.md`, `docs/scheduling.md`, `docs/progress.md`
 
 ## Risks to settle early
 
-1. **Discord may not make a `127.0.0.1` link clickable.** Send one test message to the owner's channel, with the owner's OK, before finishing milestone 1. If a link button is refused, use a plain link in the message text.
+1. **Discord link confirmed on 2026-12-22.** A test message went to the daily channel. The plain `127.0.0.1` link opened from Discord on the owner's PC.
 2. **The upgrade cannot be undone in place.** Back up the database before going live. Older code cannot read schema 27.
 3. **The main checkout is live.** A PC restart loads whatever code is in that folder and upgrades the database. Do not merge until go-live.

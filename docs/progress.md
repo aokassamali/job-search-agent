@@ -589,5 +589,32 @@ Archive checks cover Git exclusions, the staged file list, whitespace and manual
 - Schema 27 records local delivery on picks and close matches. Earlier Discord receipts retain their original pick date. New deliveries record the full UTC timestamp. The application board and repeat checks use delivery history. Blind review excludes picks and close matches as soon as they are reserved. Earlier Discord buttons resolve the saved job ID.
 - The scheduler and manual `post` commands save delivery first. They wait up to 60 seconds for contact research and record one daily Discord notice separately. The health report shows a failed notice until a retry succeeds and omits contact lookup errors. A failed notice can retry the same day. Recovery publishes older saved picks without sending old notices.
 - All 65 delivery, review, scheduler and database tests passed. Both schema 22 and 23 repairs also passed with the delivery columns absent. The full suite passed all 994 cases in four parallel groups with separate temporary directories and the pytest cache disabled. Tests used fictional jobs, temporary databases and fake Discord objects. The sandbox blocked sockets, so temporary pipes carried asyncio wakeups and local HTTP test traffic. No tests were skipped. A separate check exercised fresh initialization and simulated upgrade paths from versions 1 through 26.
-- The shared server, Today page and later milestones are deferred. The notice uses the existing review port. Use the application board to see the delivered jobs until the shared site is ready.
-- No live checks were run. The Discord desktop link still needs an owner-approved test. At the planned rollout after Site 4, back up the database before upgrading, open the link on the owner's PC, check an earlier card's buttons, verify one notice after restart, and check health and practice delivery.
+- Site 1 used the existing review port in the notice. The shared server and Today page were deferred to Sites 2 and 3.
+- On 2026-12-22 a test message went to the daily channel. The plain `127.0.0.1` link opened from Discord on the owner's PC. At the planned rollout after Site 4, back up the database before upgrading, open the morning link, check an earlier card's buttons, verify one notice after restart, and check health and practice delivery.
+
+## Site 2 · One site
+
+- One loopback server hosts the existing application board at `/` and the rating desk at `/practice`. Both pages use the shared navigation, light and dark themes and the existing `review-access` browser key. Each API accepts only its own actions. The tracker withholds job scores from details and aggregate rates between a practice draw and a rating or pass.
+- The service keeps the site running with either practice setting. It upgrades the private settings file atomically with mode 0600, keeps the saved port and key and retries a busy port every minute in the background. New installations keep Discord practice. One-shot runs omit the listener. The terminal command checks an existing listener without sending it the bearer key.
+- `uv run --offline --no-sync jobagent site --demo` uses a fresh key, temporary SQLite database, fictional résumé and example-domain links on port 8793 by default. The subprocess audit exercised research, drafts, employer checks and practice with fake provider keys. It found no private file access, outside connections or subprocess launches. The temporary database was removed on exit.
+- All 22 cases in `tests/test_site.py` passed. The full suite passed all 1,012 cases in four parallel groups of 156, 245, 341 and 270 with separate temporary directories and no skips. The sandbox blocked sockets. Temporary pipes carried loopback HTTP and asyncio wakeups for these runs. The demo test uses normal termination because a background shell can pass an ignored Ctrl+C signal to its children. The existing Discord dependency emitted an `audioop` deprecation warning.
+- All three scripts passed `node --check`. The offline wheel contained all nine site files, matching the source, and neither old desk folder. The unpacked wheel produced the demo board and practice queue. Node checks with simulated browser objects exercised both sign-in paths, rejected fragments, theme changes, filtering, keyboard ratings, employer checks, résumé evidence and history editing.
+
+### Existing tests moved to `tests/test_site.py`
+
+No tests were removed. The first three moved from `tests/test_review_web.py`, the last from `tests/test_outreach_board.py`.
+
+| Test | Reason for the change |
+| --- | --- |
+| `test_loopback_permissions_and_packaged_assets` | Check both pages and the new asset list. The API access and invalid-body cases now run against both endpoints in `test_api_access_and_action_isolation`. |
+| `test_restart_midway_through_a_review` | Resume the saved check through `/api/practice` across shared-server restarts. |
+| `test_cli_service_switch_only_affects_practice` | Verify that switching to Discord keeps the site and key. Busy-port recovery and continued nightly work have their own test. |
+| `test_authenticated_dashboard_and_cli` | Keep contact, draft and duplicate receipt checks on `/api/tracker` and verify that `outreach` uses the shared port. Common access checks now cover both pages and APIs. |
+
+### Hand checks and deferred work
+
+- The review reran the full suite with real sockets. All 1,012 tests passed.
+- On 2026-12-22 the review drove the demo in headless Chromium. It covered private link sign-in, key removal from the address bar and reuse, navigation between Board and Practice, a keyboard rating, the theme carrying across pages, fallback to the saved key after a bad link, the locked page and demo cleanup on termination.
+- That run found that a private link pasted into a locked tab did nothing. Both pages now reload when a non-empty fragment arrives. A second run confirmed the fix on both pages and covered the résumé picker, a saved check, editing a rating and the fictional contact draft.
+- The owner has not tried the shared site yet.
+- The board still includes its existing Outcomes tab. Today and the contact card are Site 3. Applied, People, Archive, the new Outcomes page and revised follow-ups are Site 4. The live installation, service, Discord and private data were untouched during Site 2. Rollout remains deferred until after Site 4.
