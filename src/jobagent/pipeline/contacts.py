@@ -17,7 +17,7 @@ from jobagent.pipeline.contact_rank import Contact, opening_key, research as _re
 from jobagent.pipeline.professional import resume
 
 
-def _eligible(db, message_id, now, zone, *, refresh=False, manual=False):
+def _eligible(db, job_id, now, zone, *, refresh=False, manual=False):
     db.row_factory = sqlite3.Row
     if manual:
         row = db.execute("""
@@ -28,15 +28,16 @@ def _eligible(db, message_id, now, zone, *, refresh=False, manual=False):
               AND EXISTS(SELECT 1 FROM feedback WHERE job_id=j.id AND action='applied')
               AND NOT EXISTS(SELECT 1 FROM feedback WHERE job_id=j.id AND action='skip')
               AND (j.expires_at IS NULL OR j.expires_at>?)
-        """, (message_id, now.timestamp())).fetchone()
+        """, (job_id, now.timestamp())).fetchone()
     else:
         row = db.execute("""
             SELECT j.*,p.track,a.status,a.retry_after
             FROM picks p JOIN jobs j ON j.id=p.job_id
             JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
-            WHERE p.discord_message_id=? AND p.score_revision=? AND (j.expires_at IS NULL OR j.expires_at>?)
+            WHERE p.job_id=? AND p.delivered_at IS NOT NULL AND p.score_revision=?
+              AND (j.expires_at IS NULL OR j.expires_at>?)
               AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=j.id AND action='skip')
-        """, (str(message_id), SCORE_REVISION, now.timestamp())).fetchone()
+        """, (job_id, SCORE_REVISION, now.timestamp())).fetchone()
     if not row or not row_age(row, now, zone).outreach or row["status"] == "closed":
         return None
     if outreach.terminal(db, row["id"]):
@@ -46,10 +47,10 @@ def _eligible(db, message_id, now, zone, *, refresh=False, manual=False):
     return row if row["status"] == "active" else None
 
 
-def _lookup(path, message_id, directory, zone):
+def _lookup(path, job_id, directory, zone):
     now = directory.clock()
     with connect_db(path) as db:
-        row = _eligible(db, message_id, now, zone, refresh=True, manual=directory.manual)
+        row = _eligible(db, job_id, now, zone, refresh=True, manual=directory.manual)
         if row is None:
             return Contact("Research requires a verified active recommendation or linked application posted within seven days.")
         saved = db.execute("SELECT * FROM contact_cache WHERE job_id=?", (row["id"],)).fetchone()
@@ -96,7 +97,7 @@ def _lookup(path, message_id, directory, zone):
     ttl = 86400 if result.profile else (3600 if result.issues else 21600)
     with connect_db(path) as db:
         db.execute("BEGIN IMMEDIATE")
-        checked = _eligible(db, message_id, now, zone, manual=directory.manual)
+        checked = _eligible(db, job_id, now, zone, manual=directory.manual)
         if not checked or any(row[k] != checked[k] for k in ("url", "company", "title", "raw_text")):
             return Contact("This job is no longer eligible for outreach.")
         db.execute("""INSERT INTO contact_cache(job_id,checked_at,retry_after,result,profile) VALUES (?,?,?,?,?)
@@ -108,14 +109,14 @@ def _lookup(path, message_id, directory, zone):
     return result
 
 
-def research(path, message_ids, zone, *, client=None, clock=lambda: datetime.now(UTC)):
+def research(path, job_ids, zone, *, client=None, clock=lambda: datetime.now(UTC)):
     with (nullcontext(client) if client else httpx.Client(trust_env=False)) as http:
         directory = Directory(path, http, clock)
         directory.affiliations, _ = resume(path)
         output = []
-        for message_id in message_ids[:3]:
+        for job_id in job_ids[:3]:
             with stage_lock(path, "contacts"):
-                output.append(_lookup(path, message_id, directory, zone))
+                output.append(_lookup(path, job_id, directory, zone))
         return output
 
 
@@ -129,23 +130,27 @@ def manual(path, job_id, zone, *, client=None, clock=lambda: datetime.now(UTC)):
             return _lookup(path, job_id, directory, zone)
 
 
-def warm(path, picks, zone):
-    ids = [p.job_id for p in picks if p.outreach][:3]
+def warm(path, now, zone):
     with connect_db(path) as db:
         outreach.prune(db)
         # Keep the contacted receipt for duplicate suppression, not old contact details.
         db.execute("""DELETE FROM contact_cache WHERE checked_at < unixepoch('now','-7 days') AND contacted_at IS NULL""")
         db.execute("""UPDATE contact_cache SET result='{"note":"Contact recorded."}'
                       WHERE checked_at < unixepoch('now','-7 days') AND contacted_at IS NOT NULL AND json_extract(result,'$.name') IS NOT NULL""")
-        if not ids or not configured():
+        if not configured():
             return
-        messages = [r[0] for job in ids for r in db.execute(
-            "SELECT discord_message_id FROM picks WHERE job_id=? AND discord_message_id IS NOT NULL", (job,))]
-    research(path, messages, zone)
+        db.row_factory = sqlite3.Row
+        day = now.astimezone(zone).date().isoformat()
+        ids = [row["id"] for row in db.execute("""
+            SELECT j.id,j.posted_at,j.first_seen_at,j.source FROM picks p JOIN jobs j ON j.id=p.job_id
+            WHERE p.pick_date=? AND p.delivered_at IS NOT NULL AND p.score_revision=? ORDER BY p.rank
+        """, (day, SCORE_REVISION)) if row_age(row, now, zone).outreach]
+    if ids:
+        research(path, ids, zone)
 
 
-def mark_contacted(path, message_id, profile):
-    return outreach.record(path, message_id, profile, "contacted")
+def mark_contacted(path, job_id, profile):
+    return outreach.record(path, job_id, profile, "contacted")
 
 
 def status(path):

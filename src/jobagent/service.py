@@ -9,7 +9,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from jobagent.discord_bot import JobAgentBot, load_discord_settings
 from jobagent.db import connect_db
 from jobagent.pipeline import reviews
-from jobagent.pipeline.selection import delivery_picks
 from jobagent.scheduler import Night, Pipeline, Result, scheduler_lock
 
 
@@ -48,17 +47,15 @@ async def _daily_reviews(pipeline, get_bot, *, clock=lambda: datetime.now(UTC)):
 
 
 async def _tick(pipeline, get_bot, board_enabled, review_enabled=False):
-    async def deliver(now):
+    async def notify(now):
         bot = await get_bot()
-        selection, linked = await asyncio.to_thread(delivery_picks, pipeline.db, pipeline.config, now=now,
-                                                   target_companies={b.name for b in pipeline.boards})
-        return await bot.send_selection(selection, linked)
+        return await bot.send_daily(now)
 
     async def report(day, summary, linked):
         bot = await get_bot()
         return await bot.send_health(day, summary, linked)
 
-    result = await pipeline.tick(deliver, report if board_enabled else None)
+    result = await pipeline.tick(notify, report if board_enabled else None)
     if review_enabled:
         await _daily_reviews(pipeline, get_bot)
     return result
@@ -84,9 +81,9 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
         try:
             await asyncio.wait_for(available.wait(), timeout=10)
         except TimeoutError as error:
-            raise ValueError("Discord is offline. Delivery will retry.") from error
+            raise ValueError("Discord is offline. Notification will retry.") from error
         if active is None:
-            raise ValueError("Discord disconnected. Delivery will retry.")
+            raise ValueError("Discord disconnected. Notification will retry.")
         return active
 
     async def refill():

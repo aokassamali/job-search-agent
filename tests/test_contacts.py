@@ -53,15 +53,16 @@ def delivered(database):
             db.execute("""INSERT INTO jobs(id,source,company,title,raw_text,url,dedupe_key,posted_at)
                        VALUES (?,'lever','Example','Sr. Data Scientist','Run experiments. PRIVATE_SENTINEL',?,?,?)""",
                        (i, f"https://example.org/{i}", str(i), (NOW - timedelta(hours=hours)).isoformat()))
-            db.execute("INSERT INTO picks VALUES(?,?,'ds',1,?,?)", (i, f"2026-12-{i:02}", str(100+i), SCORE_REVISION))
+            db.execute("INSERT INTO picks VALUES(?1,?2,'ds',1,?3,?4,?2)",
+                       (i, f"2026-12-{i:02}", str(100+i), SCORE_REVISION))
             db.execute("INSERT INTO job_availability SELECT id,url,'active','link',url,?,? FROM jobs WHERE id=?",
                        (NOW.timestamp(), NOW.timestamp()+7200, i))
-        return 100+i
+        return i
     add()
     return add
 
 
-def lookup(path, handler, ids=(101,), now=NOW):
+def lookup(path, handler, ids=(1,), now=NOW):
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         return contacts.research(path, ids, ZONE, client=client, clock=lambda: now)
 
@@ -106,9 +107,9 @@ def test_private_lookup_cache_duplicate_suppression_and_status(database, deliver
     assert first == second and first.profile == PERSON and first.email == WORK["workEmail"]
     assert first.sources == "Monid + Exa" and "experimentation" in first.angle
     assert calls.count(EMAIL) == calls.count("exa") == calls.count(SEARCH) == 1
-    assert not contacts.mark_contacted(database, 101, "other")
-    assert contacts.mark_contacted(database, 101, PERSON)
-    assert not contacts.mark_contacted(database, 101, PERSON)
+    assert not contacts.mark_contacted(database, 1, "other")
+    assert contacts.mark_contacted(database, 1, PERSON)
+    assert not contacts.mark_contacted(database, 1, PERSON)
     assert "already" in lookup(database, fixture)[0].note
     assert not lookup(database, fixture, [delivered(2)])[0].profile
     assert calls.count(EMAIL) == 1
@@ -168,7 +169,7 @@ def test_exa_reject_ended_role_and_enforce_cap_even_on_failure(database, deliver
         calls.append(1)
         return httpx.Response(500, text="DO_NOT_LOG")
     for i in range(1, 5):
-        contact, = lookup(database, fail, [delivered(i) if i > 1 else 101])
+        contact, = lookup(database, fail, [delivered(i) if i > 1 else 1])
         assert ("HTTP 500" if i < 4 else "daily limit") in contact.issues and "DO_NOT_LOG" not in contact.issues
     assert len(calls) == 3
     ended = json.loads(json.dumps(EXA))
@@ -196,7 +197,7 @@ def test_failover_free_service_and_preserve_keys(database, delivered, monkeypatc
 def test_no_request_for_undated_older_skipped_unverified_or_missing_receipt(database, delivered, monkeypatch):
     monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
     delivered(2, hours=170)
-    for i in range(3, 7):
+    for i in range(3, 8):
         delivered(i)
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET posted_at=NULL WHERE id=1")
@@ -204,8 +205,9 @@ def test_no_request_for_undated_older_skipped_unverified_or_missing_receipt(data
         db.execute("UPDATE job_availability SET status='unverified' WHERE job_id=4")
         db.execute("UPDATE picks SET score_revision=0 WHERE job_id=5")
         db.execute("UPDATE jobs SET expires_at=? WHERE id=6", (NOW.timestamp()-1,))
-    for mid in range(101, 108):
-        assert not lookup(database, lambda _: pytest.fail("network"), [mid])[0].profile
+        db.execute("UPDATE picks SET delivered_at=NULL WHERE job_id=7")
+    for job_id in range(1, 9):
+        assert not lookup(database, lambda _: pytest.fail("network"), [job_id])[0].profile
     with connect_db(database) as db:
         assert not db.execute("SELECT * FROM contact_usage").fetchall()
 
@@ -265,14 +267,16 @@ def test_stale_availability_needs_a_live_check_even_with_cached_contact(database
 
 
 def test_warm_only_researches_delivered_fresh_receipts(database, delivered, monkeypatch):
-    from types import SimpleNamespace
     monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
-    old = delivered(2, hours=250)
+    delivered(2, hours=250)
+    delivered(3)
+    with connect_db(database) as db:
+        db.execute("UPDATE picks SET pick_date='2026-12-17',rank=job_id,discord_message_id=NULL")
+        db.execute("UPDATE picks SET delivered_at=NULL WHERE job_id=3")
     seen = []
-    monkeypatch.setattr(contacts, "research", lambda db, messages, zone: seen.extend(messages))
-    contacts.warm(database, [SimpleNamespace(job_id=1, outreach=True), SimpleNamespace(job_id=old-100, outreach=False),
-                             SimpleNamespace(job_id=3, outreach=True)], ZONE)
-    assert seen == ["101"]
+    monkeypatch.setattr(contacts, "research", lambda db, jobs, zone: seen.extend(jobs))
+    contacts.warm(database, NOW, ZONE)
+    assert seen == [1]
 
 
 def test_prune_personal_fields_while_retaining_contacted_profile(database, delivered):
@@ -281,7 +285,7 @@ def test_prune_personal_fields_while_retaining_contacted_profile(database, deliv
         for i in (1, 2):
             db.execute("INSERT INTO contact_cache VALUES(?,0,1,?,?,?)",
                        (i, json.dumps({"name": "Old lead", "email": WORK["workEmail"]}), PERSON+str(i), i if i==1 else None))
-    contacts.warm(database, [], ZONE)
+    contacts.warm(database, NOW, ZONE)
     with connect_db(database) as db:
         assert db.execute("SELECT profile,result,contacted_at FROM contact_cache").fetchall() == [
             (PERSON+"1", '{"note":"Contact recorded."}', 1)]

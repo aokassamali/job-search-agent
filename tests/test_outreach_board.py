@@ -81,7 +81,7 @@ def test_closed_role_or_terminal_application_no_contact_or_new_labels(database, 
     assert not outreach.inbox(database, datetime.now(UTC))
     monkeypatch.setattr(contacts.Directory, "read", lambda *a, **k: pytest.fail("provider call"))
     assert not contacts.manual(database, 1, ZONE).profile
-    assert not contacts.research(database, [111], ZONE)[0].profile
+    assert not contacts.research(database, [1], ZONE)[0].profile
     with connect_db(database) as db:
         assert db.execute("SELECT action FROM feedback").fetchall() == [("applied",)]
         assert db.execute("SELECT count(*) FROM card_ratings").fetchone()[0] == 0
@@ -159,14 +159,14 @@ def test_outage_and_exhausted_budget(database, suggestions, monkeypatch):
     monkeypatch.setenv("JOBAGENT_CONTACT_EXA", "0")
     monkeypatch.setenv("JOBAGENT_CONTACT_CATALOG", "0")
     with httpx.Client(transport=httpx.MockTransport(lambda r: pytest.fail("budget"))) as client:
-        result, = contacts.research(database, [111], ZONE, client=client)
+        result, = contacts.research(database, [1], ZONE, client=client)
         assert "daily limit" in result.issues and not result.profile
     for key in ("EXA", "CATALOG"):
         monkeypatch.delenv("JOBAGENT_CONTACT_"+key)
     with connect_db(database) as db:
         db.execute("UPDATE contact_cache SET retry_after=0")
     with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503, text="PRIVATE"))) as client:
-        result, = contacts.research(database, [111], ZONE, client=client)
+        result, = contacts.research(database, [1], ZONE, client=client)
         assert result.issues.count("503") == 2 and "PRIVATE" not in result.issues
 
 
@@ -241,14 +241,14 @@ def test_authenticated_dashboard_and_cli(database, suggestions, monkeypatch):
 
 def test_reuse_alternative_and_keep_aggregate_after_expiry(database, suggestions, monkeypatch):
     monkeypatch.setattr(contacts.Directory, "read", lambda *a, **kw: pytest.fail("no extra calls"))
-    assert outreach.record(database, 111, suggestions.profile, "incorrect alumni")
-    alternative, = contacts.research(database, [111], ZONE)
+    assert outreach.record(database, 1, suggestions.profile, "incorrect alumni")
+    alternative, = contacts.research(database, [1], ZONE)
     assert alternative.name == "Bob Example" and not alternative.alternatives
     applications.log_links(database, URL)
     with connect_db(database) as db:
         db.execute("UPDATE contact_cache SET checked_at=1")
         db.execute("UPDATE contact_openings SET suggested=1")
-    contacts.warm(database, [], ZONE)
+    contacts.warm(database, datetime(2026, 12, 9, tzinfo=UTC), ZONE)  # No new picks that day.
     with connect_db(database) as db:
         assert not db.execute("SELECT * FROM contact_cache").fetchall()
         assert db.execute("SELECT count(*) FROM contact_people").fetchone() == (1,)
@@ -306,7 +306,7 @@ def test_changed_posting_invalidates_cache_without_extra_exa(database, suggestio
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET raw_text='Team: Marketing Attribution'")
     with pytest.raises(ValueError):
-        drafts.prepare(database, 111, suggestions.profile, ZONE)
+        drafts.prepare(database, 1, suggestions.profile, ZONE)
     monkeypatch.setattr(contacts.Directory, "read", REAL_READ)
     monkeypatch.setenv("EXA_API_KEY", "fictional")
     seen = []
@@ -316,5 +316,5 @@ def test_changed_posting_invalidates_cache_without_extra_exa(database, suggestio
         return httpx.Response(200, json={"results": []})
 
     with httpx.Client(transport=httpx.MockTransport(empty)) as client:
-        lead, = contacts.research(database, [111], ZONE, client=client)
+        lead, = contacts.research(database, [1], ZONE, client=client)
         assert not lead.profile and seen == ["api.monid.ai"]

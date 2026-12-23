@@ -4,6 +4,8 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
+This branch saves deliveries locally and sends one Discord notice a day. The existing outreach dashboard lists delivered jobs. The shared site and Today page are still pending. Keep this branch separate from the live installation until the [planned rollout](docs/specs/site-first.md#milestones). Back up the database before upgrading to schema 27. Older releases cannot open it.
+
 The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It checks postings from the last 24 hours first. If fewer than three verified first-day matches meet both thresholds, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If first-day slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
@@ -28,7 +30,7 @@ uv run --locked --env-file .env python ops/install-wsl.py --model "$HOME/models/
 systemctl --user is-active jobagent.service
 ```
 
-The service uses your existing profile and Discord settings. It checks the inventory at 02:00 Pacific, starts the local model when there are eligible jobs to score, and posts at 07:00. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
+The service uses your existing profile and Discord settings. It checks the inventory at 02:00 Pacific, starts the local model when there are eligible jobs to score, and publishes the picks locally at 07:00 before notifying Discord. It catches up when your PC resumes. Setup, health reports, and service controls are in the [WSL scheduling guide](docs/scheduling.md).
 
 ## Posting age and personal outreach
 
@@ -44,17 +46,17 @@ The default daily limit stays at three. A posting must still meet the same work,
 
 Date-only postings use midnight in the configured time zone and are labeled. First discovery and Himalayas feed updates do not establish outreach eligibility. The optional final reviewer can reorder peers within one window. Existing delivered ranks stay stable. A night with just older matches can use more of the existing discovery budget. None of the source caps change.
 
-For private **Contact** replies, add optional Monid and Exa keys to the WSL environment file and restart the service. The [contact guide](docs/discord.md#private-contact-research) covers usage limits, which job information leaves WSL, and how to record outreach.
+For optional contact research, add Monid or Exa keys to the WSL environment file and restart the service. The [contact guide](docs/discord.md#private-contact-research) covers usage limits, which job information leaves WSL, and how to record outreach.
 
 ## Track applications
 
-After you submit an application, click **Applied** on its Discord card. For jobs you found elsewhere, click **Log links** on any new card or empty digest and paste one public posting URL per line. **History** shows your combined list privately. Older Applied clicks count automatically. The bot only accepts input from the configured owner in the daily channel.
+After you submit an application, record it on the local dashboard or run `jobagent applied` and paste the public posting URL. Existing Discord cards still accept **Applied**, **Log links** and **History** in the owner's daily channel.
 
-**Rate** is optional. Give separate scores for how much you want the work and how well your résumé supports the requirements. Applying or skipping never fills in these scores. See [application history and ratings](docs/discord.md#application-history-and-ratings) for the WSL alternative, local exports and privacy details.
+**Rate** on an existing card is optional. Give separate scores for how much you want the work and how well your résumé supports the requirements. Applying or skipping never fills in these scores. See [application history and ratings](docs/discord.md#application-history-and-ratings) for the WSL alternative, local exports and privacy details.
 
 ### Private application and outreach dashboard
 
-Version 0.0.44 upgrades the local database to schema 26. Follow the [backup and deployment steps](docs/outreach.md#deployment-and-recovery) before opening an existing database. Once deployed, run the following in WSL.
+Open the existing dashboard with this command in WSL.
 
 ```sh
 uv run --offline --no-sync --env-file .env jobagent outreach
@@ -62,11 +64,11 @@ uv run --offline --no-sync --env-file .env jobagent outreach
 
 Open the private 127.0.0.1 link it prints. **Log application** accepts public links. Search by company, role or person. Open **Check contacts** on a recent main pick or **Check & research** on an eligible linked application. Check the evidence, edit a draft and send it yourself. Record the channel and later outcomes separately. **Follow-ups due** shows the private reminder queue. **Outcomes** includes counts, rates and sample sizes. No application or message is sent from this dashboard. Press Ctrl+C in WSL to close it.
 
-See the [fictional dashboard](docs/outreach-preview.png), [outreach guide and evaluation](docs/outreach.md) and [private Discord workflow](docs/discord.md#private-contact-research). The browser review desk and outreach dashboard have separate links and ports.
+See the [fictional dashboard](docs/outreach-preview.png), [outreach guide and evaluation](docs/outreach.md) and [contact guide](docs/discord.md#private-contact-research). The browser review desk and outreach dashboard have separate links and ports.
 
 ## Collect blind ratings
 
-Use the [local review desk](docs/reviews.md#local-review-desk) to label one job at a time. In your updated WSL checkout, switch practice to the browser and keep the daily shortlist, application tracker and contact tools in Discord.
+Use the [local review desk](docs/reviews.md#local-review-desk) to label one job at a time. In your updated WSL checkout, switch practice to the browser without changing the daily notice or the application dashboard.
 
 ```sh
 uv sync --locked
@@ -90,7 +92,7 @@ To freeze your current independent ratings, train separate work and fit adapters
 uv run --offline --no-sync jobagent pilot run first
 ```
 
-This pilot trains the final scoring layer. The backbone stays frozen. Your running Discord scorer is unchanged. See the [experiment guide](docs/experiments.md) for the split, metrics, resource use and final holdout check.
+This pilot trains the final scoring layer. The backbone stays frozen. The nightly scorer is unchanged. See the [experiment guide](docs/experiments.md) for the split, metrics, resource use and final holdout check.
 
 ## Fine-tune Qwen3.5-4B
 
@@ -229,7 +231,7 @@ With `verify-matches`, the preview summarizes saved hybrid rechecks from the loc
 
 Triage requests direct JSON with reasoning disabled. If a server returns reasoning without an answer, restart `llama-server` with `--reasoning off` and retry triage.
 
-If you started `llama-server` manually, stop it with Ctrl+C after triage. The agent shuts down a server it starts itself. Discord reads the saved picks and feedback from SQLite.
+If you started `llama-server` manually, stop it with Ctrl+C after triage. The agent shuts down a server it starts itself. SQLite retains the picks and feedback.
 
 ## Save the daily shortlist
 
@@ -241,7 +243,7 @@ uv run --locked jobagent select
 
 A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. A blank page, sign-in wall, rate limit or temporary error defers the job. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The nightly pipeline continues in posting-date order until all three slots have verified jobs or its eligible inventory and discovery budget are exhausted.
 
-Pending picks are checked again at delivery against current office/remote eligibility, salary, experience, age, scores and feedback. Already sent cards count toward the daily limit. The database retains the scores from earlier scoring versions.
+Pending picks are checked again at delivery against current office/remote eligibility, salary, experience, age, scores and feedback. Delivered picks count toward the daily limit even if Discord is offline. The database retains the scores from earlier scoring versions.
 
 Himalayas protects its web pages against automated checks. A finalist uses the [single-job status API](https://himalayas.app/docs/remote-jobs-api) in place of a page request. A matching open record must include its own application link. A 410 or passed deadline confirms closure. An unknown path, access restriction, rate limit or incomplete response leaves the job unverified. A cached 403 from the old listing page can be checked immediately through the API. API failures keep their retry times. The agent caches a successful lookup for at most 15 minutes. This confirms the listing on Himalayas, which can differ from the employer’s final application form.
 
@@ -255,7 +257,7 @@ In a checkout installed with `ops/install-wsl.py --model`, replay uses the saved
 
 ### Compare reasoning on the same local model
 
-Use a saved pick date and an internal job ID from the Discord footer. Omit `--job-id` to compare the whole digest.
+Use a saved pick date and an internal job ID from `jobagent select --json` or a pick audit. Omit `--job-id` to compare the whole digest.
 
 ```sh
 uv run --locked --env-file .env jobagent audit-picks --date 2026-12-11 --job-id 1 --compare-reasoning --summary
@@ -271,7 +273,7 @@ When ranks remain open, the CLI shows how many other recent, unacted-on scores i
 
 To see the current unshown jobs one point below fit across recent runs, use `uv run --offline --no-sync jobagent audit-misses --recent`. This prints public posting links and recorded gaps without checking availability. To preview the active subset when there are no regular picks, use `uv run --offline --no-sync jobagent verify-matches --near-misses`. Neither command marks jobs shown.
 
-Use the date from Discord. This command reads existing SQLite records, needs no résumé or API keys and makes no calls to the model or the job sources.
+Use the local date of the search. This command reads existing SQLite records, needs no résumé or API keys and makes no calls to the model or the job sources.
 
 ```sh
 uv run --offline --no-sync jobagent audit-misses --date 2026-12-15 --summary
@@ -281,11 +283,11 @@ The summary shows the saved scores still available for that run, the work and fi
 
 In the recheck summary, `blended` counts jobs that used both scores. `semantic` means there were no recognized skill groups to weight. `limited` indicates a qualification or scope constraint. `incomplete` indicates too little verified evidence, which can include a review that stopped early. `unresolved` means the remaining gaps exceeded the allowance for a secondary duty. The second-review count overlaps those categories.
 
-On an empty day, Discord separates **This run** from **Recent unshown jobs**. The first counts successful score saves, including rechecks, before link verification. The second includes eligible scores from previous nights and shows how many jobs missed each cutoff or passed both but had closed or unverified links. A deferred posting has no completed assessment from that attempt. It can be retried on a later night if still eligible.
+On an empty day, the Discord notice can include the reason from **Recent unshown jobs**. It covers eligible scores from this run and earlier nights, including jobs that missed cutoffs or had closed or unverified links. See the health report for scoring totals. A deferred posting has no completed assessment from that attempt. It can be retried on a later night if still eligible.
 
 ### Inspect jobs just below the fit cutoff
 
-Use the date on the daily digest, including a day with no picks. First review the jobs locally without seeing scores. Then compare your judgment with the saved checks for the same sample.
+Use the local search date, including a day with no picks. First review the jobs locally without seeing scores. Then compare your judgment with the saved checks for the same sample.
 
 ```sh
 uv run --locked jobagent audit-misses --date 2026-12-14 --blind
@@ -298,7 +300,7 @@ The comparison view omits links, résumé text, fact IDs, model replies and priv
 
 The report samples up to eight jobs per score in the two bands directly below your fit cutoff. Change the limit with `--per-fit`. It uses the current market-specific work thresholds and the latest available score per job from the current scoring revision inside the scheduled run window. Rescores can overwrite older data. The report diagnoses fit, so it does not recheck age, application history or live availability. Use it for calibration only.
 
-To see the full text the agent has on file, use the internal job IDs from a digest or an audit. For example, the following command prints two stored descriptions and their source links. Press `q` to leave the viewer.
+To see the full text the agent has on file, use the internal job IDs from `jobagent select --json` or an audit. For example, the following command prints two stored descriptions and their source links. Press `q` to leave the viewer.
 
 ```sh
 uv run --locked jobagent show-job 1 2 | less
@@ -310,7 +312,7 @@ Version 0.0.23 lets affected, unshown jobs return to the regular queue when an o
 
 ### Rank the finalists with a subscription CLI
 
-With two or three new finalists, the default reviewer is Codex. It can reorder jobs in the same posting window and flag thin qualification evidence in the same call. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent also sends counts of criteria, scope confirmations, distinct primary facts, repeated use of one fact and overlap with local retrieval suggestions. It keeps free-form posting text, résumé text, résumé IDs, explanations and credentials out of the Codex prompt. A flag adds a note in the ranking report and on the relevant Discord card. It cannot change a score, disqualify a candidate or add a new one. Zero or one new finalist needs no review.
+With two or three new finalists, the default reviewer is Codex. It can reorder jobs in the same posting window and flag thin qualification evidence in the same call. Qwen has already compared each full posting with the full résumé. Codex receives local job IDs, both scores, track, required years, application effort, target-employer status and topics matched in duties and locally reviewed qualifications. The agent also sends counts of criteria, scope confirmations, distinct primary facts, repeated use of one fact and overlap with local retrieval suggestions. It keeps free-form posting text, résumé text, résumé IDs, explanations and credentials out of the Codex prompt. A flag adds a note in the ranking report. It cannot change a score, disqualify a candidate or add a new one. Zero or one new finalist needs no review.
 
 Install the current Codex CLI in the Ubuntu distribution running the service. Sign in there with your ChatGPT account. Check the agent's access at any time, including on a day with no picks. This check runs the CLIs' sign-in status commands and consumes no model allowance. [Codex CLI setup](https://developers.openai.com/codex/cli/) · [Codex authentication](https://learn.chatgpt.com/docs/auth)
 
@@ -328,11 +330,11 @@ The service looks for each CLI on its PATH, in `~/.local/bin` and in `~/bin`. If
 | Claude first, then local | Set `JOBAGENT_SHORTLIST_PROVIDER=claude_cli` and `JOBAGENT_SHORTLIST_FALLBACK=local` |
 | Local ranking throughout | Set `JOBAGENT_SHORTLIST_PROVIDER=local` |
 
-To enable Claude, install Claude Code in WSL and run `claude auth login` with your Claude plan. Its restricted worker receives each finalist's full public title and job description along with the same local signals. Both providers return an ordered list of IDs and, when evidence counts are present, a subset to double-check. The agent validates both lists before using the response. Existing ranks and Discord receipts persist across retries. The scheduled service loads `.env` automatically. For manual selection with these overrides, use `uv run --locked --env-file .env jobagent select`. [Claude CLI](https://code.claude.com/docs/en/cli-reference) · [Claude plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+To enable Claude, install Claude Code in WSL and run `claude auth login` with your Claude plan. Its restricted worker receives each finalist's full public title and job description along with the same local signals. Both providers return an ordered list of IDs and, when evidence counts are present, a subset to double-check. The agent validates both lists before using the response. Existing ranks and delivery times persist across retries. The scheduled service loads `.env` automatically. For manual selection with these overrides, use `uv run --locked --env-file .env jobagent select`. [Claude CLI](https://code.claude.com/docs/en/cli-reference) · [Claude plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
 
 `providers.shortlist.daily_call_limit` defaults to two CLI attempts per local calendar day, shared across providers, manual selection and the scheduler in the same inventory. Its maximum is 40. A typical reviewed night uses one Codex attempt. A rate limit, timeout, missing CLI, ineligible sign-in or invalid reply uses the configured fallback. Local ranking reuses Qwen's saved scores and the recency tie-breaks. The agent records the outcome in `select`, the scheduled health report and SQLite. Subscription usage is subject to your account's allowance and any overage settings you have enabled. The agent does not enable billing or use API-key sign-ins. [ChatGPT usage](https://learn.chatgpt.com/docs/pricing) · [Claude usage](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan)
 
-## Deliver to Discord
+## Deliver locally and notify Discord
 
 Create the bot and set the three local Discord values using the [Discord setup guide](docs/discord.md). After `select`, run the following command from the repo root.
 
@@ -340,15 +342,15 @@ Create the bot and set the three local Discord values using the [Discord setup g
 uv run --locked --env-file .env jobagent post
 ```
 
-`post` sends today's saved picks and listens for feedback until stopped. Applied and Later save immediately. Skip opens a reason picker with a note prompt for Other.
+`post` saves today's verified picks locally, prepares contacts and sends one notice in the daily channel. The notice mentions only the owner when there are matches or follow-ups due. It includes counts and the local link without an access key. An empty day gets a short message without a mention. The command keeps listening for buttons on existing cards until stopped.
 
 ### Stretches on empty days
 
-With the 8/10 fit floor, a day with zero main picks can have up to three **Stretch** cards. Each has exactly 7/10 fit and a recorded gap. The work minimum still applies in each market. Stretches must pass the same location, age, salary, experience, prior-action and availability checks. Newest openings come first. The agent skips closed and unverified links and continues down the list. A valid active check can be reused for two hours. Link verification only confirms evidence that the posting is open. Review the qualification gap before applying.
+With the 8/10 fit floor, a day with zero main picks can have up to three **close matches** (stretches). Each has exactly 7/10 fit and a recorded gap. The work minimum still applies in each market. Stretches must pass the same location, age, salary, experience, prior-action and availability checks. Newest openings come first. The agent skips closed and unverified links and continues down the list. A valid active check can be reused for two hours. Link verification only confirms evidence that the posting is open. Review the qualification gap before applying.
 
-Stretch checks happen at delivery. They never stop discovery, fill a main slot, use a ranking call or change a score. The bot records each sent card in SQLite so it stays out of future runs. Feedback buttons work on both kinds of cards. Set `selection.show_stretches_when_empty` to `false` to disable automatic stretch cards.
+Stretch checks happen at delivery. They never stop discovery, fill a main slot, use a ranking call or change a score. SQLite records each delivered stretch so it stays out of future runs. Set `selection.show_stretches_when_empty` to `false` to disable automatic close matches.
 
-If the scheduled service already delivered today's digest, restarting leaves that delivery complete. To update the same digest once and exit while the service continues listening for feedback, run the following command after any rechecks.
+Use `--once` to refresh today's local picks and exit without starting another listener. It can retry a failed notice. A saved receipt prevents a second message.
 
 ```sh
 uv run --locked --env-file .env jobagent post --once
@@ -379,7 +381,7 @@ If a listing shows an earlier **Open since** day, use `uv run --locked jobagent 
 
 The only supported tools are `search_jobs` and `get_job_details`. The agent sends search terms and job identifiers to Next Play. Your résumé and model scores stay out of those requests. The local queue deduplicates IDs, links known employer URLs and carries unprocessed hits forward while fresh. Search previews help order details. A full description is required for scoring.
 
-For a read-only report, run `uv run --locked jobagent coverage`. Add `--phrase "data analyst"` for that search. It reports page positions, new and repeated IDs, eligible jobs awaiting scoring, current scores and Discord deliveries. On the first run after updating, Himalayas history starts with its first successful fetch. Run `fetch --source himalayas` or `fetch --source hiringcafe` to fetch one of them manually.
+For a read-only report, run `uv run --locked jobagent coverage`. Add `--phrase "data analyst"` for that search. It reports page positions, new and repeated IDs, eligible jobs awaiting scoring, current scores and local deliveries. On the first run after updating, Himalayas history starts with its first successful fetch. Run `fetch --source himalayas` or `fetch --source hiringcafe` to fetch one of them manually.
 
 ## Board lists and checks
 

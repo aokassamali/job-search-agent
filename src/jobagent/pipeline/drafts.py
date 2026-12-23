@@ -83,12 +83,12 @@ def cached(db, job, profile, now):
     return None
 
 
-def prepare(path, message, profile, zone, *, now=None, manual=False):
+def prepare(path, job_id, profile, zone, *, now=None, manual=False):
     from jobagent.pipeline.contacts import _eligible
 
     now = now or datetime.now(UTC)
     with connect_db(path) as db:
-        row = _eligible(db, message, now, zone, refresh=True, manual=manual)
+        row = _eligible(db, job_id, now, zone, refresh=True, manual=manual)
         lead = row is not None and cached(db, row["id"], profile, now)
         if not lead:
             raise ValueError("No current evidence for this opening. Refresh the contact first.")

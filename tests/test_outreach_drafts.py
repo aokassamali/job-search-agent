@@ -69,7 +69,7 @@ def suggestions(database, monkeypatch):
         db.execute("""INSERT INTO jobs(id,source,company,title,raw_text,url,dedupe_key,posted_at)
                     VALUES(1,'lever',?,?,?,?,'alpha',?)""", (job["company"], job["title"], job["raw_text"],
                     job["url"], (now - timedelta(hours=4)).isoformat()))
-        db.execute("INSERT INTO picks VALUES(1,'2026-12-01','ds',1,'111',?)", (SCORE_REVISION,))
+        db.execute("INSERT INTO picks VALUES(1,'2026-12-01','ds',1,NULL,?,?)", (SCORE_REVISION, now.isoformat()))
         db.execute("INSERT INTO job_availability VALUES(1,?,'active','link',?,?,?)",
                    (job["url"], job["url"], now.timestamp(), now.timestamp()+3600))
         applications.index_link(db, 1, job["url"])
@@ -77,10 +77,13 @@ def suggestions(database, monkeypatch):
     monkeypatch.setattr(contacts.Directory, "read", lambda self, kind, *a, **kw:
                         [person("Data Scientist, Credit Risk"), person("Data Science Recruiter", "bob")]
                         if kind.endswith("/search") else [])
-    return contacts.research(database, [111], SETTINGS.zone)[0]
+    return contacts.research(database, [1], SETTINGS.zone)[0]
 
 
 def test_real_private_views_and_alternative_receipt(database, suggestions):
+    with connect_db(database) as db:
+        db.execute("UPDATE picks SET discord_message_id='111' WHERE job_id=1")
+
     async def run():
         card = SimpleNamespace(id=111)
         entry = PickActions(database, SETTINGS)
@@ -97,22 +100,22 @@ def test_real_private_views_and_alternative_receipt(database, suggestions):
         await _click(private.view, "Alternative", alt)
         assert "Bob Example" in alt.reply and "specialist recruiter" in alt.reply.lower()
         await _click(alt.view, "Mark contacted", FakeInteraction(5, card))
-        assert not contacts.mark_contacted(database, 111, alt.view.profile)
-        assert not contacts.research(database, [111], SETTINGS.zone)[0].alternatives
+        assert not contacts.mark_contacted(database, 1, alt.view.profile)
+        assert not contacts.research(database, [1], SETTINGS.zone)[0].alternatives
         applications.log_links(database, "https://example.org/job/77")
-        assert drafts.prepare(database, 111, private.view.profile, SETTINGS.zone)["status"] == "applied"
+        assert drafts.prepare(database, 1, private.view.profile, SETTINGS.zone)["status"] == "applied"
         with connect_db(database) as db:
             assert db.execute("SELECT action FROM feedback").fetchall() == [("applied",)]
             db.execute("UPDATE job_availability SET status='closed'")
         with pytest.raises(ValueError):
-            drafts.prepare(database, 111, private.view.profile, SETTINGS.zone)
+            drafts.prepare(database, 1, private.view.profile, SETTINGS.zone)
     asyncio.run(run())
 
 
 def test_correction_and_replacement_no_labels(database, suggestions):
-    assert outreach.record(database, 111, suggestions.profile, "wrong person", "one")
-    assert not outreach.record(database, 111, suggestions.profile, "wrong person", "one")
-    next_lead = contacts.research(database, [111], SETTINGS.zone)[0]
+    assert outreach.record(database, 1, suggestions.profile, "wrong person", "one")
+    assert not outreach.record(database, 1, suggestions.profile, "wrong person", "one")
+    next_lead = contacts.research(database, [1], SETTINGS.zone)[0]
     assert next_lead.name == "Bob Example"
     with connect_db(database) as db:
         assert db.execute("SELECT value FROM contact_feedback").fetchall() == [("wrong person",)]

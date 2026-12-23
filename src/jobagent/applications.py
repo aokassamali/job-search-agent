@@ -187,7 +187,7 @@ def history(path):
         return entries
 
 
-def rate_card(path, message_id, work, fit):
+def rate_card(path, job_id, work, fit):
     """Explicit labels for later evaluation. Rating never marks a job applied or skipped."""
     from jobagent.db import connect_db
 
@@ -198,8 +198,8 @@ def rate_card(path, message_id, work, fit):
             INSERT INTO card_ratings(job_id, work, fit, rated_at, agent_work, agent_fit)
             SELECT card.job_id, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'), s.work_alignment, s.fit
             FROM (
-                SELECT job_id, score_revision FROM picks WHERE discord_message_id=?1
-                UNION ALL SELECT job_id, NULL FROM stretch_picks WHERE discord_message_id=?1
+                SELECT job_id, score_revision FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
+                UNION ALL SELECT job_id, NULL FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL
             ) card LEFT JOIN job_scores s ON s.rowid=(
                 SELECT rowid FROM job_scores WHERE job_id=card.job_id
                 AND (score_revision=card.score_revision OR (card.score_revision IS NULL AND fit=7))
@@ -207,4 +207,4 @@ def rate_card(path, message_id, work, fit):
             )
             WHERE true
             ON CONFLICT(job_id) DO UPDATE SET work=excluded.work,fit=excluded.fit,rated_at=excluded.rated_at
-        """, (str(message_id), work, fit)).rowcount)
+        """, (job_id, work, fit)).rowcount)

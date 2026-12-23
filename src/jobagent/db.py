@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -44,6 +44,7 @@ _PICKS_SCHEMA = """
         rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3),
         discord_message_id TEXT UNIQUE,
         score_revision INTEGER NOT NULL DEFAULT 0 CHECK (score_revision >= 0),
+        delivered_at TEXT,
         PRIMARY KEY (pick_date, rank, score_revision)
     ) STRICT
     """
@@ -189,8 +190,33 @@ def serialized_stage(function):
     return run
 
 
+def _upgrade_delivery(connection):
+    if not any(r[1] == "delivered_at" for r in connection.execute("PRAGMA table_info(picks)")):
+        connection.execute("ALTER TABLE picks ADD COLUMN delivered_at TEXT")
+    columns = {r[1] for r in connection.execute("PRAGMA table_info(stretch_picks)")}
+    rebuild = bool(columns) and "delivered_at" not in columns
+    if rebuild:
+        connection.execute("ALTER TABLE stretch_picks RENAME TO old_stretch_picks")
+    connection.execute("""CREATE TABLE IF NOT EXISTS stretch_picks (
+        job_id INTEGER PRIMARY KEY REFERENCES jobs(id), pick_date TEXT NOT NULL,
+        rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3),
+        discord_message_id TEXT UNIQUE, delivered_at TEXT, UNIQUE(pick_date, rank)
+    ) STRICT""")
+    if rebuild:
+        connection.execute("""INSERT INTO stretch_picks(job_id,pick_date,rank,discord_message_id)
+            SELECT job_id,pick_date,rank,discord_message_id FROM old_stretch_picks""")
+        connection.execute("DROP TABLE old_stretch_picks")
+    # The old receipts establish a local calendar day, never an exact time.
+    for table in ("picks", "stretch_picks"):
+        connection.execute(f"""UPDATE {table} SET delivered_at=pick_date
+                               WHERE discord_message_id IS NOT NULL AND delivered_at IS NULL""")
+
+
 def _finish_upgrade(connection):
-    outreach.upgrade(connection)
+    version = _schema_version(connection)
+    _upgrade_delivery(connection)
+    if version < 26:
+        outreach.upgrade(connection)
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -249,7 +275,7 @@ def initialize_db(path: Path) -> None:
             from jobagent.pipeline.annotations import repair_checks
             repair_checks(connection, version)
             connection.execute("DROP TABLE old_review_checks")
-        if version in (19, 20, 21, 22, 23, 24, 25):
+        if 19 <= version <= 26:
             _finish_upgrade(connection)
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (
@@ -285,11 +311,6 @@ def initialize_db(path: Path) -> None:
         ) STRICT""")
         if 5 <= version <= 13 and not any(r[1] == "assessment" for r in connection.execute("PRAGMA table_info(job_scores)")):
             connection.execute("ALTER TABLE job_scores ADD COLUMN assessment TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(assessment))")
-        connection.execute("""CREATE TABLE IF NOT EXISTS stretch_picks (
-            job_id INTEGER PRIMARY KEY REFERENCES jobs(id), pick_date TEXT NOT NULL,
-            rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 3),
-            discord_message_id TEXT NOT NULL UNIQUE, UNIQUE(pick_date, rank)
-        ) STRICT""")
         queue_columns = {col[1] for col in connection.execute("PRAGMA table_info(hiringcafe_queue)")}
         if queue_columns and "preview" not in queue_columns:
             connection.execute("ALTER TABLE hiringcafe_queue ADD COLUMN preview TEXT")
@@ -463,16 +484,16 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
             connection.execute("""UPDATE jobs SET url=? WHERE id=? AND source=? AND url!=?
                 AND EXISTS(SELECT 1 FROM job_aliases WHERE alias=? AND job_id=jobs.id)
                 AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.url=? AND other.id!=jobs.id)
-                AND NOT EXISTS(SELECT 1 FROM stretch_picks WHERE job_id=jobs.id)
-                AND NOT EXISTS(SELECT 1 FROM picks WHERE job_id=jobs.id AND discord_message_id IS NOT NULL)""",
+                AND NOT EXISTS(SELECT 1 FROM stretch_picks WHERE job_id=jobs.id AND delivered_at IS NOT NULL)
+                AND NOT EXISTS(SELECT 1 FROM picks WHERE job_id=jobs.id AND delivered_at IS NOT NULL)""",
                 (job.url, row[0], job.source, job.url, f"provider:{job.source}:{external_id}", job.url))
         old = connection.execute("SELECT raw_text, title FROM jobs WHERE id=? AND url=? AND source=?",
                                      (row[0], job.url, job.source)).fetchone()
         if old and job.raw_text and (old[0] != job.raw_text or old[1] != job.title):
             # Delivered receipts and their scored evidence are history. Re-score changed pending jobs.
             delivered = connection.execute("""
-                SELECT 1 FROM picks WHERE job_id=?1 AND discord_message_id IS NOT NULL
-                UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1""", (row[0],)).fetchone()
+                SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
+                UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL""", (row[0],)).fetchone()
             if not delivered:
                 connection.execute("DELETE FROM picks WHERE job_id=?", (row[0],))
                 connection.execute("DELETE FROM job_scores WHERE job_id=? AND score_revision=?", (row[0], SCORE_REVISION))
@@ -527,7 +548,7 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
             SELECT jobs.*,
                    s.assessment AS last_assessment, s.fit AS previous_fit, s.work_alignment AS previous_work,
                    EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
-                   OR EXISTS(SELECT 1 FROM stretch_picks WHERE job_id = jobs.id)
+                   OR EXISTS(SELECT 1 FROM stretch_picks WHERE job_id = jobs.id AND delivered_at IS NOT NULL)
                    OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
             FROM jobs
             LEFT JOIN job_scores s ON s.rowid=(
@@ -580,7 +601,7 @@ def save_job_score(
             WHERE (:body IS NULL OR EXISTS (SELECT 1 FROM jobs WHERE id=:job_id AND raw_text=:body AND title=:title))
               AND (:allow_insert OR (
                 NOT EXISTS (SELECT 1 FROM picks WHERE job_id = :job_id AND {PICK_BLOCKS_RESELECTION})
-                AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = :job_id)
+                AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = :job_id AND delivered_at IS NOT NULL)
                 AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = :job_id)
             ))
             ON CONFLICT (job_id, model, score_revision) DO UPDATE SET
@@ -614,48 +635,20 @@ def save_job_score(
         return False
 
 
-def superseded_pick_deliveries(path: Path, pick_date: str) -> list[tuple[int, str, str | None]]:
-    with connect_db(path, read_only=True) as connection:
-        check_schema(connection)
-        return connection.execute("""
-            SELECT job_id, jobs.url, discord_message_id FROM picks JOIN jobs ON jobs.id = picks.job_id
-            WHERE pick_date = ? AND score_revision < ?
-        """, (pick_date, SCORE_REVISION)).fetchall()
-
-
-def link_pick_message(path: Path, job_id: int, message_id: str) -> None:
-    with connect_db(path) as connection:
-        linked = connection.execute(
-            """
-            UPDATE picks SET discord_message_id = ?
-            WHERE job_id = ? AND (discord_message_id IS NULL OR discord_message_id = ?)
-            """,
-            (message_id, job_id, message_id),
-        )
-        if not linked.rowcount:
-            raise ValueError(f"Could not link Discord message for saved pick {job_id}.")
-
-
-def stretch_receipts(path: Path, day: str) -> dict[int, str]:
-    with connect_db(path, read_only=True) as connection:
-        return dict(connection.execute(
-            "SELECT job_id, discord_message_id FROM stretch_picks WHERE pick_date=?", (day,),
-        ))
-
-
-def link_stretch_message(path: Path, day: str, rank: int, job_id: int, message_id: str) -> None:
-    """A Discord receipt marks a stretch seen without reserving a main rank or inventing feedback."""
-    with connect_db(path) as connection:
-        connection.execute("""
-            INSERT INTO stretch_picks (job_id, pick_date, rank, discord_message_id) VALUES (?, ?, ?, ?)
-            ON CONFLICT(job_id) DO NOTHING
-        """, (job_id, day, rank, message_id))
+def card_job(path: Path, message_id: int) -> int | None:
+    """Resolve an existing Discord card once, before opening any private controls."""
+    with connect_db(path, read_only=True) as db:
+        row = db.execute("""
+            SELECT job_id FROM picks WHERE discord_message_id=?1 AND delivered_at IS NOT NULL
+            UNION ALL SELECT job_id FROM stretch_picks WHERE discord_message_id=?1 AND delivered_at IS NOT NULL
+        """, (str(message_id),)).fetchone()
+        return row[0] if row else None
 
 
 def save_discord_feedback(
     path: Path,
     *,
-    message_id: str,
+    job_id: int,
     interaction_id: str,
     action: str,
     reason: str | None = None,
@@ -663,14 +656,10 @@ def save_discord_feedback(
 ) -> tuple[str, bool] | None:
     with connect_db(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        linked = connection.execute(
-            """SELECT job_id FROM picks WHERE discord_message_id = ?1
-               UNION ALL SELECT job_id FROM stretch_picks WHERE discord_message_id = ?1""", (message_id,),
-        ).fetchone()
-        if linked is None:
+        if not connection.execute("""SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
+                UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL""",
+                                  (job_id,)).fetchone():
             return None
-        job_id, = linked
-
         replay = connection.execute(
             "SELECT action, job_id FROM feedback WHERE discord_interaction_id = ?", (interaction_id,),
         ).fetchone()

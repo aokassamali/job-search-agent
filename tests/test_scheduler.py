@@ -6,10 +6,9 @@ import multiprocessing
 import os
 import signal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
-import discord
 import pytest
 
 from jobagent.cli import main
@@ -17,7 +16,6 @@ from jobagent.db import connect_db, database_counts, save_discord_feedback, save
 from jobagent.discord_bot import DiscordSettings, deliver_daily
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.selection import read_daily_picks
 from jobagent.pipeline.triage import TriageRun
 from jobagent.scheduler import Pipeline, Schedule, read_stages, scheduler_lock
 from jobagent.sources.boards import Board
@@ -83,7 +81,8 @@ def test_pending_previous_digest_before_next_night_keeps_its_date(pipeline, monk
     deliver = AsyncMock(return_value=0)
     assert tick(pipeline, at(3), deliver)
     assert tick(pipeline, at(1, day=DAY + timedelta(days=1)), deliver)
-    assert deliver.await_args.args[0].astimezone(ZONE).date() == DAY
+    deliver.assert_not_awaited()
+    assert "notify" not in read_stages(pipeline.db, DAY)
     assert read_stages(pipeline.db, DAY)["post"].status == "succeeded"
 
 
@@ -101,7 +100,10 @@ def test_reserved_positive_picks_survive_multiday_outage_without_missing_ranks(p
     later = day + timedelta(days=3)
     assert tick(pipeline, at(8, day=later), deliver)
     assert tick(pipeline, at(9, day=later), deliver)
-    assert [call.args[0].astimezone(ZONE).date() for call in deliver.await_args_list] == [day, later]
+    assert [call.args[0].astimezone(ZONE).date() for call in deliver.await_args_list] == [later]
+    assert "notify" not in read_stages(pipeline.db, day)
+    with connect_db(pipeline.db) as db:
+        assert db.execute("SELECT pick_date,delivered_at FROM picks").fetchall() == [(str(day), at(8, day=later).isoformat())]
     assert "daily delivered" in read_stages(pipeline.db, day)["health"].counts["summary"]
     assert not read_stages(pipeline.db, day + timedelta(days=1))
 
@@ -232,6 +234,23 @@ def test_unavailable_discord_preserves_completed_night_and_retries_health_separa
     assert deliver.await_count == report.await_count == 2
 
 
+def test_health_reports_notify_failure_until_retry_and_omits_contact_errors(pipeline, monkeypatch):
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b) for b in boards])
+    monkeypatch.setattr("jobagent.scheduler.contacts.warm", Mock(side_effect=TimeoutError()))
+    notify = AsyncMock(side_effect=[OSError("daily channel unavailable"), "123"])
+    report = AsyncMock(return_value="456")
+    assert not tick(pipeline, at(8), notify, report)
+    stages = read_stages(pipeline.db, DAY)
+    assert stages["post"].status == "succeeded" and stages["contacts"].status == "partial"
+    summary = report.await_args.args[1]
+    assert "notify failed · daily channel unavailable" in summary
+    assert "contacts" not in summary and stages["contacts"].error not in summary
+
+    assert tick(pipeline, at(8, 15), notify, report)
+    assert report.await_count == 2 and report.await_args.args[2] == "456"
+    assert "notify failed" not in report.await_args.args[1]
+
+
 def test_zero_feed_alert_needs_three_consecutive_successful_days(pipeline, monkeypatch):
     monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [FetchResult(b, i) for i, b in enumerate(boards)])
     deliver = AsyncMock(return_value=0)
@@ -269,8 +288,8 @@ def test_scheduler_lock_excludes_overlapping_service_and_one_shot(pipeline):
         pass
 
 
-@pytest.mark.parametrize("kill_stage", ["triage", "post"])
-def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
+@pytest.mark.parametrize("kill_stage", ["triage", "post", "notify"])
+def test_sigkill_and_restart_keep_scores_delivery_one_notice_and_feedback(
     pipeline, postings, monkeypatch, tmp_path, kill_stage,
 ):
     # The date follows the SQLite clock used to timestamp newly saved scores.
@@ -299,18 +318,15 @@ def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
         id = 102
 
         def message(self, number, data):
-            return SimpleNamespace(id=100 + number, author=SimpleNamespace(id=103), embeds=[discord.Embed.from_dict(data)])
+            return SimpleNamespace(id=100 + number, author=SimpleNamespace(id=103), content=data, created_at=now)
 
         async def history(self, *, limit, after, oldest_first):
             for number, data in reversed(list(enumerate(json.loads(remote.read_text())))):
                 yield self.message(number, data)
 
-        async def fetch_message(self, message_id):
-            return self.message(message_id - 100, json.loads(remote.read_text())[message_id - 100])
-
-        async def send(self, *, embed, **kwargs):
+        async def send(self, *, content, **kwargs):
             inbox = json.loads(remote.read_text())
-            inbox.append(embed.to_dict())
+            inbox.append(content)
             remote.write_text(json.dumps(inbox))
             return self.message(len(inbox) - 1, inbox[-1])
 
@@ -320,12 +336,19 @@ def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
                 save_job_score(*args, **kwargs)
                 os.kill(os.getpid(), signal.SIGKILL)
             monkeypatch.setattr("jobagent.pipeline.triage.save_job_score", save_and_kill)
-        if crash and kill_stage == "post":
-            monkeypatch.setattr("jobagent.discord_bot.link_pick_message", lambda *a: os.kill(os.getpid(), signal.SIGKILL))
+        if crash and kill_stage in ("post", "notify"):
+            from jobagent.scheduler import Night
+            save = Night.save
 
-        async def deliver(as_of):
-            picks, linked = read_daily_picks(pipeline.db, pipeline.config, now=as_of)
-            return await deliver_daily(Channel(), pipeline.db, DiscordSettings("fixture", 101, 102), picks, linked, 103)
+            def interrupt(self, name, result):
+                if name == kill_stage and result.status == "succeeded":
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return save(self, name, result)
+
+            monkeypatch.setattr(Night, "save", interrupt)
+
+        async def deliver(stamp):
+            return await deliver_daily(Channel(), pipeline.db, DiscordSettings("fixture", 101, 102), stamp, 103)
 
         with scheduler_lock(pipeline.db):
             assert tick(pipeline, now, deliver)
@@ -342,10 +365,10 @@ def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
     if kill_stage == "triage":
         assert database_counts(pipeline.db)["job_scores"] == 1
     worker(False)
-    assert len(json.loads(remote.read_text())) == 2
-    assert save_discord_feedback(pipeline.db, message_id="100", interaction_id="456", action="later") == ("later", True)
+    assert json.loads(remote.read_text()) == ["<@101> 2 jobs are ready.\nhttp://127.0.0.1:8791/"]
+    assert save_discord_feedback(pipeline.db, job_id=1, interaction_id="456", action="later") == ("later", True)
     worker(False)
-    assert save_discord_feedback(pipeline.db, message_id="100", interaction_id="456", action="later") == ("later", False)
+    assert save_discord_feedback(pipeline.db, job_id=1, interaction_id="456", action="later") == ("later", False)
     assert fetch_log.read_text().splitlines() == ["fetch"]
     counts = database_counts(pipeline.db)
     assert [counts[k] for k in ("jobs", "job_scores", "picks", "feedback")] == [2, 2, 2, 1]
@@ -353,4 +376,6 @@ def test_sigkill_and_restart_keep_one_score_pick_message_and_feedback_per_job(
     assert (triaged["scored"], triaged["calls"]) == (2, 2)
     assert triaged["outcomes"] == {"saved": 2, "rechecked": 0, "work": 2, "both": 2}
     with connect_db(pipeline.db) as conn:
-        assert conn.execute("SELECT rank, discord_message_id FROM picks ORDER BY rank").fetchall() == [(1, "100"), (2, "101")]
+        assert conn.execute("SELECT rank, delivered_at FROM picks ORDER BY rank").fetchall() == [
+            (1, now.isoformat()), (2, now.isoformat())]
+    assert read_stages(pipeline.db, day)["notify"].counts == {"message": "100"}
