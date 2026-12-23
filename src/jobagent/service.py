@@ -125,8 +125,13 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
 
 def run_service(pipeline: Pipeline, *, once: bool) -> bool:
     from jobagent.review_web import service_site
-    settings = replace(load_discord_settings(os.environ), zone=pipeline.schedule.zone)
+    from jobagent.pipeline.filters import load_filter_policy
+    policy = load_filter_policy(pipeline.config)
+    settings = replace(load_discord_settings(os.environ), zone=pipeline.schedule.zone,
+                       void_after_days=policy.void_after_days)
+    from jobagent.followups import catch_up
     with scheduler_lock(pipeline.db), service_site(pipeline.db, pipeline.config, once=once) as web_practice:
+        catch_up(pipeline.db, policy, datetime.now(UTC))
         if web_practice:
             settings = replace(settings, review_channel_id=None)
         try:

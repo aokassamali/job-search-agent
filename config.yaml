@@ -4,6 +4,7 @@
     "nightly_at": "02:00",
     "post_at": "07:00"
   },
+  "followups": {"void_after_days": 14, "reject_after_days": 90},
   "selection": {
     "posting_max_age_days": 30,
     "unshown_retention_days": 14,

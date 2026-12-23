@@ -8,7 +8,7 @@ import sqlite3
 from textwrap import shorten
 from urllib.parse import urlsplit
 
-from jobagent import applications, contact_cards, outreach
+from jobagent import applications, contact_cards, outreach, followups
 from jobagent.db import SKIP_REASONS, connect_db, save_feedback
 from jobagent.pipeline import availability
 from jobagent.pipeline.freshness import row_age
@@ -22,27 +22,34 @@ from jobagent.pipeline.triage import load_profile
 from jobagent.scheduler import empty_message, read_stages
 
 
-# Keep recovered deliveries under the original local pick date, just like Board.
+# Keep recovered deliveries under the original local pick date, including reopened skips from any date.
 _JOBS = """
     WITH deliveries AS (
         SELECT job_id,pick_date,rank,score_revision,0 AS close FROM picks
-        WHERE delivered_at IS NOT NULL AND (pick_date BETWEEN :since AND :day OR job_id=:recover)
+        WHERE delivered_at IS NOT NULL AND (pick_date BETWEEN :since AND :day OR job_id=:recover
+            OR job_id IN (SELECT job_id FROM latest_decisions WHERE reopened))
         UNION ALL
         SELECT job_id,pick_date,rank,NULL,1 FROM stretch_picks
-        WHERE delivered_at IS NOT NULL AND (pick_date BETWEEN :since AND :day OR job_id=:recover)
+        WHERE delivered_at IS NOT NULL AND (pick_date BETWEEN :since AND :day OR job_id=:recover
+            OR job_id IN (SELECT job_id FROM latest_decisions WHERE reopened))
+        UNION ALL
+        SELECT :job,NULL,NULL,NULL,0 WHERE :tracked
+            AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=:job AND delivered_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id=:job AND delivered_at IS NOT NULL)
     )
     SELECT j.id,j.company,j.title,j.location,j.posted_at,j.source,j.first_seen_at,j.url,
            j.expires_at,j.salary_bands,d.pick_date,d.close,d.rank,a.status,a.destination,
            CASE WHEN :job OR d.pick_date=:day THEN j.raw_text END raw_text,
            s.fit,s.work_alignment,s.assessment,s.evidence,s.track,
-           (SELECT action FROM feedback WHERE job_id=j.id ORDER BY id DESC LIMIT 1) decision
+           ld.action decision,coalesce(ld.reopened,0) reopened,d.score_revision
     FROM deliveries d JOIN jobs j ON j.id=d.job_id
+    LEFT JOIN latest_decisions ld ON ld.job_id=j.id
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
     LEFT JOIN job_scores s ON NOT EXISTS (
         SELECT 1 FROM blind_reviews b WHERE b.job_id=j.id AND b.rated_at IS NULL
     ) AND s.rowid=(
         SELECT rowid FROM job_scores WHERE job_id=d.job_id
-          AND (score_revision=d.score_revision OR (d.close AND fit=7))
+          AND (score_revision=d.score_revision OR (d.close AND fit=7) OR d.pick_date IS NULL)
         ORDER BY julianday(scored_at) DESC,rowid DESC LIMIT 1
     )
     WHERE (:job IS NULL OR j.id=:job)
@@ -52,14 +59,14 @@ _JOBS = """
 """
 
 
-def _jobs(db, now, day, job=None, *, recover=None):
-    args = dict(since=str(day - timedelta(days=14)), day=str(day), job=job, recover=recover)
+def _jobs(db, now, day, job=None, *, recover=None, tracked=False):
+    args = dict(since=str(day - timedelta(days=14)), day=str(day), job=job, recover=job if tracked else recover, tracked=tracked)
     for record in db.execute(_JOBS, args):
         row = dict(record)
         row["closed"] = row["status"] == "closed" or (
             row["expires_at"] is not None and row["expires_at"] <= now.timestamp())
-        if row["id"] != recover and row["pick_date"] != str(day) and (
-                row["closed"] or row["status"] == "unverified" or row["decision"] in ("applied", "skip")):
+        if not tracked and row["id"] != recover and (row["pick_date"] != str(day) or row["reopened"]) and (
+                row["closed"] or (row["status"] == "unverified" and not row["reopened"]) or row["decision"] in ("applied", "skip")):
             continue
         yield row
 
@@ -79,7 +86,7 @@ def _age(row, now, zone):
 
 def _card(row, policy, now):
     card = dict(id=row["id"], company=row["company"], title=row["title"], day=row["pick_date"],
-                close=bool(row["close"]), decision=row["decision"], closed=row["closed"])
+                close=bool(row["close"]), reopened=bool(row["reopened"]), decision=row["decision"], closed=row["closed"])
     if row["raw_text"] is not None:
         _, pay = assess_salary(row["salary_bands"], row["raw_text"], policy.minimum_annual_base_usd,
                                policy.markets, row["location"] or "", short=True)
@@ -195,17 +202,29 @@ def _apply(row):
 
 def _people(db, now, job):
     cards = [c for c in contact_cards.entries(db, now, job)
-             if c.get("name") and (c["available"] or c["state"] not in ("suggested", "reviewed"))]
+             if c.get("name") and (c["available"] or c["state"] not in ("suggested", "reviewed")
+                                   or outreach.terminal(db, job))]
     return sorted(cards, key=lambda c: (not c["added"], c["slot"]))
 
 
 def _detail(db, row, policy, now, resume_path):
     ctx = opening(row)
     why, gaps = _reasons(row, resume_path)
-    fields = ("id", "version", "profile", "name", "role", "note", "shared", "email", "x",
+    fields = ("id", "evidence", "version", "profile", "name", "role", "note", "shared", "email", "x",
               "emailAdded", "xAdded", "state", "available")
-    people = [{key: card[key] for key in fields} for card in _people(db, now, row["id"])]
-    return dict(**_card(row, policy, now), why=why, gaps=gaps, apply=_apply(row),
+    events = outreach.histories(db, row["id"])
+    people = [dict({key: card[key] for key in fields}, history=events[card["id"]])
+              for card in _people(db, now, row["id"])]
+    ref = str(row["id"])
+    history = followups.history(db, ref)
+    submitted = db.execute("SELECT min(created_at) FROM feedback WHERE job_id=? AND action='applied'", (ref,)).fetchone()[0]
+    if submitted and not any(e["state"] == "applied" for e in history):
+        history.insert(0, dict(state="applied", stamp=int(datetime.fromisoformat(submitted).timestamp())))
+    from jobagent import tracking
+    method = tracking.research_method(row, now, policy.timezone, submitted, outreach.terminal(db, ref),
+                                      db.execute("SELECT 1 FROM application_links WHERE job_id=?", (ref,)).fetchone())
+    return dict(**_card(row, policy, now), ref=ref, method=method, history=history, feedback=outreach.FEEDBACK, zone=str(policy.timezone),
+                version=followups.revision(db, ref), why=why, gaps=gaps, apply=_apply(row),
                 sections=[asdict(s) for s in sections(row["raw_text"])],
                 team=ctx["team"] or ctx["department"] or ctx["discipline"] or row["title"],
                 people=people, final=outreach.terminal(db, row["id"]))
@@ -234,7 +253,8 @@ def _undoable(db):
     job = saved["job_id"]
     latest = db.execute("""SELECT id,discord_interaction_id FROM feedback
                            WHERE job_id=? ORDER BY id DESC LIMIT 1""", (job,)).fetchone()
-    if (latest and tuple(latest) == (saved["feedback_id"], "today:" + saved["receipt"])
+    changed = db.execute("SELECT 1 FROM tracking_changes WHERE ref=? AND id>?", (str(job), saved["change_id"])).fetchone()
+    if (not changed and latest and tuple(latest) == (saved["feedback_id"], "today:" + saved["receipt"])
             and _dependencies(db, job) == (saved["stage_id"], saved["contact_id"])
             and not db.execute("SELECT 1 FROM application_links WHERE job_id=?", (job,)).fetchone()):
         return saved
@@ -255,7 +275,7 @@ def _undo(db, job, receipt, saved):
     return dict(notice="Decision undone.")
 
 
-def _decide(db, row, data, now):
+def _decide(db, row, data, now, policy):
     action, job, receipt = data["action"], row["id"], _receipt(data)
     reason, note = None, None
     if action == "skip":
@@ -271,13 +291,18 @@ def _decide(db, row, data, now):
     if not saved or not saved[1]:
         raise ValueError("Already decided. Refresh to see the latest decision.")
     ident = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-    db.execute("""INSERT INTO today_decisions(receipt,job_id,action,feedback_id,stage_id,contact_id)
-                  VALUES(?,?,?,?,?,?)""", (receipt, job, action, ident, *_dependencies(db, job)))
-    return dict(undo=receipt, notice={"applied": "Application saved on Board.", "later": "Saved for later.",
-                                     "skip": "Skipped."}[action])
+    db.execute("""INSERT INTO today_decisions(receipt,job_id,action,feedback_id,stage_id,contact_id,change_id)
+                  VALUES(?,?,?,?,?,?,(SELECT coalesce(max(id),0) FROM tracking_changes))""", (receipt, job, action, ident, *_dependencies(db, job)))
+    notice = {"applied": "Moved to Applied.", "later": "Saved for later.", "skip": "Skipped."}[action]
+    if action == "applied":
+        info = followups.plan(db, now, policy.timezone, policy.void_after_days)[str(job)]
+        if item := info["next"]:
+            notice += f" Reminder set for {followups.reminder_date(item['due'], now, policy.timezone)}."
+    return dict(undo=receipt, notice=notice)
 
 
-def _contact(db, row, data, now, zone, demo):
+def _contact(db, row, data, now, policy, demo):
+    zone = policy.timezone
     if row["decision"] == "skip" or outreach.terminal(db, row["id"]):
         raise ValueError("This job is no longer open for outreach.")
     action = data["action"]
@@ -295,12 +320,19 @@ def _contact(db, row, data, now, zone, demo):
     channel = data.get("channel")
     if channel not in ("LinkedIn", "email", "X"):
         raise ValueError("Choose LinkedIn, Email or X.")
-    if not card["available"] or not outreach.transition(db, card, "contacted", now, channel=channel,
-                                                       receipt="today:" + _receipt(data), zone=zone):
+    ref = str(row["id"])
+    before = followups.previous_contacts(db, ref)
+    receipt = _receipt(data)
+    if db.execute("SELECT 1 FROM tracking_changes WHERE receipt=?", (receipt,)).fetchone():
         raise ValueError("Already recorded or changed elsewhere.")
-    due = db.execute("SELECT due FROM contact_openings WHERE id=?", (ident,)).fetchone()[0]
-    notice = f" Follow-up set for {datetime.fromtimestamp(due, zone):%B %-d}." if due else ""
-    return dict(notice="Saved." + notice)
+    if not card["available"] or not outreach.transition(db, card, "contacted", now, channel=channel,
+                                                       receipt=receipt, zone=zone):
+        raise ValueError("Already recorded or changed elsewhere.")
+    followups.record(db, ref, "contact:contacted", receipt, now, before)
+    item = followups.plan(db, now, zone, policy.void_after_days).get(ref, {}).get("next")
+    due = item["due"] if item and item["id"] == ident else None
+    notice = f" Follow-up set for {followups.reminder_date(due, now, zone)}." if due else ""
+    return dict(notice="Saved." + notice, contactUndo=receipt)
 
 
 _DECISIONS = ("applied", "later", "skip")
@@ -321,7 +353,9 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
         if action == "list":
             picks, earlier = [], []
             for row in _jobs(db, now, day):
-                (picks if row["pick_date"] == str(day) else earlier).append(_card(row, policy, now))
+                card = _card(row, policy, now)
+                card["version"] = followups.revision(db, str(row["id"]))
+                (picks if row["pick_date"] == str(day) and not row["reopened"] else earlier).append(card)
             # A decision on an earlier job can remove it from the undecided list.
             # Keep a way to reopen that panel without sending its receipt on list.
             last = _undoable(db)
@@ -330,7 +364,7 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
                 previous = dict(db.execute("SELECT id,company,title FROM jobs WHERE id=?",
                                            (last["job_id"],)).fetchone(), decision=last["action"])
             return dict(day=str(day), picks=picks, earlier=earlier, previous=previous, reasons=SKIP_REASONS,
-                        due=len(outreach.reminders(db, now)),
+                        due=len(followups.pending(followups.plan(db, now, zone, policy.void_after_days))),
                         empty="" if picks else empty_message(read_stages(path, day)))
         job = data.get("id")
         if type(job) is not int or not 0 < job < 2**63:
@@ -355,8 +389,10 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
             if row:
                 detail = _detail(db, row, policy, now, resume_path or path.parent / "master_resume.yaml")
                 return dict(detail, undo=undo, undoOnly=recover)
+        if "jobVersion" in data and data["jobVersion"] != followups.revision(db, str(job)):
+            raise ValueError("This entry changed. Refresh and try again.")
         if not row:
             raise ValueError("Choose a delivered job from Today.")
         if action in _DECISIONS:
-            return _decide(db, row, data, now)
-        return _contact(db, row, data, now, zone, demo)
+            return _decide(db, row, data, now, policy)
+        return _contact(db, row, data, now, policy, demo)

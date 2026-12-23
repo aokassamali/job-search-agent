@@ -35,7 +35,7 @@ _SCORED_JOBS = """
     SELECT jobs.*, score.track, score.fit, score.work_alignment,
            score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at, score.assessment,
            av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
-           EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
+           EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
     FROM jobs
     LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
@@ -50,7 +50,7 @@ _SAVED_PICKS = """
            ))) AS review_flag,
            score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at,
            av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
-           EXISTS(SELECT 1 FROM feedback WHERE job_id=jobs.id AND action IN ('skip','applied')) AS acted
+           EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
     FROM picks
     JOIN jobs ON jobs.id = picks.job_id
     LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
@@ -64,7 +64,7 @@ _SAVED_PICKS = """
     )
     WHERE picks.pick_date = ? AND picks.score_revision = ?
       AND (? OR NOT EXISTS (
-          SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id AND action IN ('skip', 'applied')
+          SELECT 1 FROM latest_decisions WHERE job_id = jobs.id AND (action IN ('skip', 'applied') OR reopened)
       ))
     ORDER BY picks.rank
 """
@@ -476,7 +476,7 @@ def save_delivery(db_path: Path, selection: DailySelection, now: datetime) -> di
         db.execute("BEGIN IMMEDIATE")
         db.executemany("""UPDATE picks SET delivered_at=?
             WHERE job_id=? AND pick_date=? AND score_revision=? AND delivered_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.job_id=picks.job_id AND action IN ('skip','applied'))""",
+              AND NOT EXISTS (SELECT 1 FROM latest_decisions f WHERE f.job_id=picks.job_id AND (action IN ('skip','applied') OR reopened))""",
             ((stamp, pick.job_id, day, SCORE_REVISION) for pick in selection.picks))
         picks, = db.execute("SELECT count(*) FROM picks WHERE pick_date=? AND delivered_at IS NOT NULL",
                             (day,)).fetchone()

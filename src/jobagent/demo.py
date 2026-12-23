@@ -3,6 +3,7 @@
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import secrets
 import signal
@@ -10,7 +11,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from jobagent import applications, contact_cards, outreach, outreach_board, review_web, today as today_page
+from jobagent import applications, contact_cards, outreach, followups, tracking, review_web, today as today_page
 from jobagent.db import SCORE_REVISION, connect_db, initialize_db
 from jobagent.pipeline import review_desk, reviews
 from jobagent.pipeline.contact_rank import Contact, opening_key
@@ -32,14 +33,23 @@ _JOBS = (
     ("Kestrel Loom", "Product analyst", "da", "product usage", None),
     ("Copper Meadow", "Data analyst", "da", "reader engagement", None),
     ("Tandem Fern", "Data scientist", "ds", "demand forecasting", None),
+    ("Cedar Finch", "Operations analyst", "da", "fulfillment times", 9),
+    ("Lake Thread", "Product analyst", "da", "member growth", 3),
+    ("Paper Lantern", "Finance analyst", "biz", "seasonal planning", 24),
+    ("Quartz Lane", "Risk analyst", "da", "risk modeling", 121),
+    ("Blue Fable", "Supply analyst", "da", "supply planning", 27),
+    ("Orbit Elm", "Data scientist", "ds", "delivery costs", 29),
+    ("Willow Metric", "Growth analyst", "da", "product discovery", 21),
 )
 _PEOPLE = {
     1: ("Emery Example", "Experimentation lead"),
     2: ("Priya Sample", "Senior recruiter, risk"),
     6: ("Leo Placeholder", "Strategy manager"),
     7: ("Taylor Example", "Pricing lead"),
+    15: ("Noor Mockup", "Operations manager"),
 }
-_APPLICATIONS = {6: "applied", 7: "interview", 8: "rejected", 9: "recruiter screen"}
+_APPLICATIONS = {6: "applied", 7: "interview", 8: "rejected", 9: "recruiter screen",
+                 15: "applied", 16: "applied", 17: "applied", 18: "applied", 19: "withdrawn", 20: "accepted"}
 
 
 _DETAILS = {
@@ -93,6 +103,8 @@ def _contact(db, job, now, when):
                    note=f"{name} works on the team hiring for this role.", opening_key=opening_key(row),
                    evidence=[dict(kind="current role", excerpt=role, url=url, at=now.isoformat()),
                              dict(kind="opening", excerpt=row["title"], url=row["url"], at=now.isoformat())])
+    if job == 6:
+        lead = replace(lead, x="leo_example")
     if job == 1:
         alt = replace(lead, profile="https://example.org/people/rowan", name="Rowan Fiction",
                       role="Product recruiter", category="recruiter", email="", evidence=[],
@@ -162,6 +174,9 @@ def seed(path, *, now=None):
                        (job, url, url, now.timestamp(), now.timestamp() + 86400))
             if job == 4:
                 db.execute("INSERT INTO feedback(job_id,action,created_at) VALUES(4,'later',?)", (delivered.isoformat(),))
+            if job == 21:
+                db.execute("INSERT INTO feedback(job_id,action,reason,created_at) VALUES(21,'skip','pay',?)",
+                           (delivered.isoformat(),))
             if job in _APPLICATIONS:
                 applications._apply(db, job, delivered.isoformat())
             if job in _PEOPLE:
@@ -169,6 +184,8 @@ def seed(path, *, now=None):
     for job, state in _APPLICATIONS.items():
         if state != "applied":
             outreach.application(path, str(job), 0, state, f"demo-stage-{job}", now - timedelta(days=2))
+    from jobagent.pipeline.filters import load_filter_policy
+    followups.reject_silent(path, load_filter_policy(config), now)
     batch = reviews.batch(path, config, now=now)
     for item, work, fit in zip(batch, (9, 6), (8, 7)):
         reviews.record(path, item.job_id, work, fit)
@@ -194,22 +211,19 @@ def today(path, policy, request, *, resume_path=None):
     return today_page.respond(path, policy, request, demo=True, resume_path=resume_path)
 
 
-def tracker(path, zone, request):
-    # Only these local operations may reach the normal handlers. New lookups must opt in.
+def tracker(path, policy, request, *, resume_path=None):
     action = request.get("action") if isinstance(request, dict) else None
+    if action not in ("list", "detail", "badge", "log", "stage", "outreach", "reopen", "undo",
+                      "snooze", "add", "edit", "contacted", "research"):
+        raise ValueError("Unknown tracking request.")
     if action == "log" and isinstance(request.get("urls"), str):
         for line in request["urls"].splitlines():
             if line.strip() and urlsplit(applications.public_link(line) or "").hostname not in ("example.com", "example.org"):
                 raise ValueError("Use example.com or example.org job links in the demo.")
-    if action in ("list", "stage", "log", "outreach"):
-        return outreach_board.respond(path, zone, request)
-    if action != "research":
-        raise ValueError("Unknown board request.")
-    board = outreach_board.snapshot(path, datetime.now(UTC), zone)
-    ref = request.get("ref")
-    people = [p for p in board["contacts"] if str(p["job_id"]) == ref and p["available"]]
-    names = ", ".join(p["name"] for p in people)
-    return board | {"notice": "Demo research · " + (names or "No fictional contacts available.")}
+    result = tracking.respond(path, policy, request, demo=True, resume_path=resume_path)
+    if result.get("undo") and result["undo"]["receipt"].startswith("demo-stage-"):
+        result["undo"] = None
+    return result
 
 
 def run(port=None):
@@ -217,9 +231,13 @@ def run(port=None):
                               secrets.token_urlsafe(32))
     # Unwind the temporary directory on a normal termination signal as well as Ctrl+C.
     previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # The disposable demo runs in its own process with a fixed example schedule.
+    saved_delay = os.environ.pop("JOBAGENT_FOLLOWUP_DAYS", None)
     try:
         with TemporaryDirectory(prefix="jobagent-demo-") as directory:
             path = Path(directory) / "agent.db"
             review_web.foreground(path, seed(path), grant, demo=True)
     finally:
+        if saved_delay is not None:
+            os.environ["JOBAGENT_FOLLOWUP_DAYS"] = saved_delay
         signal.signal(signal.SIGTERM, previous)

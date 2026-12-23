@@ -6,10 +6,8 @@
   <title>{{title}} · Job agent</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/site.css">
-  <link rel="stylesheet" href="/{{page}}.css">
+  {{resources}}
   {{art_style}}
-  <script defer src="/site.js"></script>
-  <script defer src="/{{page}}.js"></script>
 </head>
 <body data-page="{{page}}">
   {{scene}}
@@ -20,7 +18,10 @@
     </div>
     <strong id="demo" {{demo}}>Demo</strong>
     <a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>Today<span id="left"></span></a>
-    <a href="/board"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M10 9v11"/></svg>Board<span id="due" hidden></span></a>
+    <a href="/applied"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M10 9v11"/></svg>Applied<span id="due" hidden></span></a>
+    <a href="/people"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 20a7 7 0 0 1 14 0M16 5a4 4 0 0 1 0 7M18 14a6 6 0 0 1 4 6"/></svg>People</a>
+    <a href="/archive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg>Archive</a>
+    <a href="/outcomes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 15v-5M13 15V5M18 15v-3"/></svg>Outcomes</a>
     <a href="/practice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/></svg>Practice</a>
   </nav>
   <section id="access" role="status">

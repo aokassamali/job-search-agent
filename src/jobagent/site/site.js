@@ -89,9 +89,9 @@ const site = (() => {
   }
   if (!key) lock();
 
-  async function request(payload, signal) {
+  async function request(payload, signal, page = document.body.dataset.page) {
     if (!key) throw Error("Open the private link from WSL.");
-    const response = await fetch("/api/" + document.body.dataset.page, {
+    const response = await fetch("/api/" + page, {
       method: "POST", headers: {"Content-Type": "application/json", Authorization: "Bearer " + key},
       body: JSON.stringify(payload), redirect: "error", signal
     });
@@ -99,7 +99,7 @@ const site = (() => {
       if (candidate && saved && saved !== key) {
         candidate = false;
         key = saved;
-        return request(payload, signal);
+        return request(payload, signal, page);
       }
       lock();
       throw Error("Open the private link from WSL.");
@@ -126,5 +126,13 @@ const site = (() => {
     span.append(address.slice(0, at), document.createElement("wbr"), address.slice(at));
     return span;
   }
-  return {request, failed, read, remember, emailAddress, get unlocked() { return Boolean(key); }};
+  function idle() {
+    return !document.hidden && menu.hidden &&
+      !document.querySelector("dialog[open],select:focus,input:focus,textarea:focus,details[open],[contenteditable]:focus");
+  }
+  function badge(count) {
+    byId("due").hidden = !count;
+    byId("due").textContent = count || "";
+  }
+  return {request, failed, idle, badge, read, remember, emailAddress, get unlocked() { return Boolean(key); }};
 })();

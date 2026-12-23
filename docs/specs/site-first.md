@@ -11,7 +11,7 @@ A normal morning:
 1. At 07:00 Discord sends one message that mentions the owner: "3 jobs are ready. 2 follow-ups due." with a link.
 2. The link opens the Today page on the owner's PC. Each job has its full description, an apply link and a contact card.
 3. The owner applies, clicks **I applied**, and the job moves to Applied.
-4. Five business days later the job comes back as a follow-up. If there is still no news after 14 days, the site asks how it ended.
+4. Five business days later the job comes back as a follow-up. After 14 days with no news it moves to the void, and after three months there it counts as rejected.
 
 ## Decisions
 
@@ -65,10 +65,10 @@ The delivery time on the pick determines when a job counts as shown. Older Disco
 | Page | What it shows |
 | --- | --- |
 | Today | Today's picks, then picks from the last 14 days that are still open and undecided. Near matches are labeled when no job qualified. |
-| Applied | Open applications, with follow-ups due first. |
+| Applied | Open applications, with follow-ups due first, then conversations, fresh applications and the void. |
 | People | Everyone contacted or who wrote first, with the next follow-up date. |
-| Archive | Rejected, no response, withdrawn, accepted and skipped jobs. Any of them can be reopened. |
-| Outcomes | The existing counts and rates, with no response as its own result. |
+| Archive | Rejected, withdrawn, accepted and skipped jobs. Any of them can be reopened. |
+| Outcomes | The existing counts and rates, with "No reply for 3 months" separate from a rejection the company sent. |
 | Practice | The existing rating desk. |
 
 The cards at the top of Today show company, title, location, pay, posting age and both scores. A job shows its title, company, location, pay, posting age, both scores, why it was picked, known gaps and the full saved description split into sections. The description loads when the job is opened. The apply link uses the verified employer page when there is one, otherwise the posting. Actions are **I applied**, **Later** and **Skip** with the existing reasons.
@@ -92,17 +92,33 @@ The card shows name, role, company, why this person, any shared background, Link
 
 ### Follow-ups and outcomes
 
+An application is in one of three stages. The site works out the first two from dates, so the owner never has to answer "How did it end?".
+
+| Stage | When | Where |
+| --- | --- | --- |
+| Fresh | The first 14 days after applying | Applied |
+| The void | 14 days without hearing from the company | Applied, in its own group |
+| Rejected | The owner marks it, or it spends 90 days in the void | Archive |
+
+A reply, screen, interview or offer moves the job to **In conversation**.
+
 | When | What the site asks |
 | --- | --- |
 | Five business days after messaging someone | Follow up with this person |
 | Five business days after applying, if nobody was messaged | Reach out, with the suggested contact |
-| 14 days after applying, with no news | How did it end? Got a reply, Rejected, No response, Ask me in a week |
 
-- A job has at most one item due at a time. Messaging someone replaces the "reach out" reminder.
-- A reply, interview, rejection or withdrawal stops both timers.
-- **No response** is a new status. It moves the job to Archive and can be changed if they write back later.
+- The 14 days count from the day the owner applied or reopened the application, or from the last news from the company, whichever is latest. A conversation that goes quiet for 14 days also enters the void. An offer never does.
+- The owner's own messages and follow-ups do not move a job out of the void or restart its 90 days. Only news from the company does.
+- Moving to Rejected after 90 days is automatic. Archive and Outcomes show it as "No reply for 3 months", separate from a rejection the company sent. It runs once a day before the morning message and catches up after downtime.
+- Late replies are normal. **Got a reply** is one click on every job in the void and in Archive, and moves the job back to In conversation. On a job already in conversation it records new news and restarts the 14 days. It never lowers a recruiter screen, interview or offer to a plain reply.
+- A job has at most one reminder due at a time. Messaging someone replaces the "Reach out" reminder. "Reach out" ends when the job enters the void. A person follow-up still comes due there.
+- A reply, interview, rejection or withdrawal stops the reminders.
+- A reminder is due for the whole day in the owner's time zone, so the 07:00 message counts what is due that day. The site and the message use the same count.
+- A posting that closes after the owner applied does not stop its reminders.
+- Applications from before this update get no "Reach out" reminders. Otherwise they follow the same stages from their original dates.
+- Reopening an application makes it fresh again from that day. Reopening a skipped job returns it to Today as undecided.
 - Reminders appear on the site and in the morning count. There are no extra reminder messages.
-- `JOBAGENT_FOLLOWUP_DAYS` still controls the five days. The 14 days becomes a setting in `config.yaml`.
+- `JOBAGENT_FOLLOWUP_DAYS` still controls the five days. The 14 and 90 days are settings in `config.yaml`.
 
 ### Gmail
 
@@ -113,7 +129,12 @@ The card shows name, role, company, why this person, any shared background, Link
 - The check on opening runs in the background. The page loads at once with saved results and updates when the check finishes. It never sends a Discord message. Several open tabs share one check, and a failed check also waits 15 minutes before the next automatic try.
 - Clear cases use fixed rules. Unclear ones go to the local model, which has no tools and returns only a category and an exact quote. Email text never leaves the PC and is treated as untrusted.
 - Save the Gmail message ID, date, matched job or person, category and the owner's answer. Do not save the subject, body or quote.
-- Results are suggestions such as "Sage Ledger looks like a rejection". Nothing changes until the owner confirms. An unmatched recruiter becomes a suggested new person.
+- A clear rejection moves the job to Rejected directly, whether it is an automated message or a person's reply to the owner's email. It must match exactly one application. Archive then says "Rejected by email, December 21" with **Open email** and **Not a rejection**, which puts the job back where it was.
+- If the email could belong to several applications, or it is unclear whether it is a rejection, the site asks instead. A person who says they can't help or aren't the right contact is not a rejection. That closes the conversation with them, and the application stays open.
+- Everything else is a suggestion, such as "Sage Ledger may want an interview". Nothing changes until the owner confirms. An unmatched recruiter becomes a suggested new person.
+- Email is checked before the daily automatic rejection, so a late reply is seen first.
+- If a rejection email arrives for a job already archived as "No reply for 3 months", the result changes to the rejection.
+- Matching includes jobs in the void and in Archive, because replies can come months later. A likely late reply suggests moving the job back to In conversation.
 - The 17:00 check sends a Discord message only for a likely reply or interview that the owner has not already seen on the site.
 - If Gmail access lapses, the site says so and everything else keeps working.
 
@@ -127,10 +148,10 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 2 | One site: shared server, remembered sign-in, Practice page, demo mode | `pytest tests/test_site.py` covers access rules, both APIs, no scores in Practice and demo isolation. `uv run --offline --no-sync jobagent site --demo` opens in a browser |
 | 3 | Today page and contact card | `pytest tests/test_site_today.py` covers description, pay, apply link, actions, undo, copied and pasted details, X links, retention, removed drafts and hostile posting text. Screenshots at desktop and laptop widths |
 | 3b | Owner's theme: the six color sets, Alegreya, logo, lion artwork and color picker from their personal site | `pytest tests/test_site_theme.py` covers contrast, saved choices, local assets and missing artwork. Compare every page with the mock-up in a browser |
-| 4 | Applied, People, Archive, Outcomes, follow-ups and no response | `pytest tests/test_followups.py` covers both timers, weekends, snooze, one item per job, reopening and counts. Click through the demo from pick to archive |
+| 4 | Applied, People, Archive, Outcomes, follow-ups and the void | `pytest tests/test_followups.py` covers both reminders, weekends, the 07:00 count, snooze, one item per job, the void, automatic rejection, late replies, older applications, undo, reopening and counts. Click through the demo from pick to archive |
 | | **Go live.** Back up the database, merge, restart, test the Discord link | One real morning with one message and working pages |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
-| 6 | Gmail suggestions on the site, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers confirm, dismiss, no silent changes, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
+| 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |
 
 The full test suite must pass at every milestone.

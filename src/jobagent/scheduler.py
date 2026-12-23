@@ -260,6 +260,7 @@ class Pipeline:
     def __init__(self, db: Path, config: Path, boards: list[Board], profile: Path):
         self.db, self.config, self.boards, self.profile = db, config, boards, profile
         self.schedule = Schedule.load(config)
+        self._archive_check = None
         self.local_first, self.request_limit = fallback_settings(config)
         self.policy, self.rules = load_filter_policy(config), selection_rules(config)
 
@@ -468,10 +469,18 @@ class Pipeline:
             counts["ranking"] = selection.ranking
         return Result(counts=counts)
 
+    async def _check_quiet_applications(self, now):
+        local = now.astimezone(self.schedule.zone)
+        if local.time() >= self.schedule.post and self._archive_check != local.date():
+            from jobagent.followups import catch_up
+            await asyncio.to_thread(catch_up, self.db, self.policy, now)
+            self._archive_check = local.date()
+
     async def tick(self, notify, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
         now = clock()
         schedule = self.schedule
         day = schedule.cycle(now)
+        await self._check_quiet_applications(now)
         recovered = await self.post_saved_before(day, report, clock)
         night = Night(self.db, day, clock)
         posted = night.stages.get("post", Stage("pending")).status == "succeeded"
@@ -492,6 +501,8 @@ class Pipeline:
                 selected = await night.step("select", lambda _: self.select(as_of, complete), refresh=refresh)
                 ready = selected.status == "succeeded" and clock() >= morning and schedule.cycle(clock()) == day
         if ready:
+            # Preparation can span the morning deadline.
+            await self._check_quiet_applications(clock())
             await night.morning(self.config, schedule.zone, notify, target_companies={b.name for b in self.boards})
 
         await update_health(night, schedule, report)

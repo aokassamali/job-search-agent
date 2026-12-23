@@ -121,3 +121,7 @@ dialog input, dialog textarea { width: 100%; margin-top: 4px; }
 a.search { display: block; color: var(--text); font-weight: 500; text-decoration: none; border: 1px solid var(--strong); padding: .45rem .8rem; }
 a.search:hover { border-color: var(--accent); }
 .reach .preview { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.history { margin: 12px 0; }
+.history summary { color: var(--accent); cursor: pointer; font-weight: 600; }
+.history p { margin-top: .35rem; }
+.rail select { max-width: 100%; }

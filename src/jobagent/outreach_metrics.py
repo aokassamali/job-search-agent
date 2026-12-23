@@ -3,10 +3,11 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from statistics import median
 
-from jobagent.outreach import REPLIED
+from jobagent.followups import automatic_label
+from jobagent.outreach import REPLIED, TERMINAL
 
 
-def summary(jobs, links, now, zone):
+def summary(jobs, links, now, zone, reject_after_days=90):
     today = now.astimezone(zone).date()
     monday = today - timedelta(days=today.weekday())
     submitted = [j for j in jobs if j["applied"]]
@@ -15,9 +16,22 @@ def summary(jobs, links, now, zone):
     by_week = Counter()
     for j in submitted:
         for e in j["history"]:
-            events[e["state"]].add(j["ref"])
+            if e["state"] not in TERMINAL:
+                events[e["state"]].add(j["ref"])
+        # Rounds are milestones. A final result only counts while it is current.
+        if j["final"]:
+            result = j["history"][-1]
+            events[result.get("label", result["state"])].add(j["ref"])
         day = datetime.fromisoformat(j["applied"]).date()
-        by_week[str(day - timedelta(days=day.weekday()))] += 1
+        by_week[day - timedelta(days=day.weekday())] += 1
+    first = min(by_week, default=None)
+    weeks = {}
+    cutoff = monday - timedelta(weeks=11)
+    week = monday
+    while first and week >= max(first, cutoff):
+        weeks[str(week)] = by_week[week]
+        week -= timedelta(weeks=1)
+    earlier = sum(count for week, count in by_week.items() if week < cutoff)
     contacts, replies, positive, referrals = {}, {}, set(), set()
     accepted, followed, outstanding, channels = set(), set(), set(), defaultdict(set)
     by_background, by_type = defaultdict(set), defaultdict(set)
@@ -54,17 +68,26 @@ def summary(jobs, links, now, zone):
     cohorts = {"14+ days": old, "under 14 days": contacts.keys() - old}
     eligible = [j for j in submitted if j["eligibleAtApplication"]]
     totals = {
-        "Today": sum(j["applied"] == str(today) for j in submitted),
-        "This week": by_week[str(monday)],
+        "Applied today": sum(j["applied"] == str(today) for j in submitted),
+        "Applied this week": by_week[monday],
         "Review": sum(p["available"] and p["state"] == "suggested" for p in links),
         "Follow-ups due": len(due), "Awaiting reply": len(outstanding - replies.keys()),
         "Replies": len(replies), "Referrals": len(referrals),
+        "Applications marked as replied": len(events["replied"]),
         "Screens": len(events["recruiter screen"]), "Interviews": len(events["interview"]),
         "Offers": len(events["offer"]), "Applications": len(submitted), "Shown": len(shown),
         "Accepted suggestions": len(accepted), "Contacted": len(contacts), "Positive replies": len(positive),
         "Follow-ups sent": len(followed), "Response hours, median": round(median(times), 1) if times else None,
         "Timed replies": len(times),
     }
+    totals["Fresh"] = sum(not j["final"] and not j.get("void") and not j.get("talking") for j in submitted)
+    totals["The void"] = sum(bool(j.get("void")) for j in submitted)
+    results = ["rejected", "withdrawn", "accepted"]
+    if reject_after_days:
+        results.append(automatic_label(reject_after_days))
+    results.extend(k for k in events if k.startswith("No reply for ") and k not in results)
+    for label in results:
+        totals[label.capitalize()] = len(events[label])
     rates = []
 
     def rate(section, label, numerator, denominator, measure):
@@ -90,8 +113,9 @@ def summary(jobs, links, now, zone):
         groups["All applications"].add(ref)
         groups["14+ days" if mature else "under 14 days"].add(ref)
         groups["with outreach" if ref in sent_jobs else "without outreach"].add(ref)
-        groups["Applied · " + j["timing"]].add(ref)
+        groups["Posting age when applied, " + j["timing"]].add(ref)
     for label, refs in sorted(groups.items()):
-        for stage in ("recruiter screen", "interview", "offer"):
+        for stage in ("recruiter screen", "interview", "offer", *results):
             rate("Outcomes", label, len(refs & events[stage]), len(refs), stage)
-    return {"totals": totals, "weeks": dict(sorted(by_week.items(), reverse=True)), "rates": rates}
+    return {"totals": totals, "weeks": weeks, "earlierApplications": earlier,
+            "firstWeek": str(first) if first else None, "rates": rates}

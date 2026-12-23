@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -224,6 +224,8 @@ def _finish_upgrade(connection):
         action TEXT NOT NULL, feedback_id INTEGER, stage_id INTEGER, contact_id INTEGER,
         undone INTEGER NOT NULL DEFAULT 0
     ) STRICT""")
+    from jobagent import followups
+    followups.upgrade(connection)
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -282,7 +284,7 @@ def initialize_db(path: Path) -> None:
             from jobagent.pipeline.annotations import repair_checks
             repair_checks(connection, version)
             connection.execute("DROP TABLE old_review_checks")
-        if 19 <= version <= 27:
+        if 19 <= version <= 28:
             _finish_upgrade(connection)
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (
@@ -689,7 +691,7 @@ def save_feedback(connection, job_id, interaction_id, action, reason=None, note=
     if replay is not None:
         return (replay[0], False) if replay[1] == job_id else None
     previous = connection.execute(
-        "SELECT action FROM feedback WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,),
+        "SELECT action FROM latest_decisions WHERE job_id = ?", (job_id,),
     ).fetchone()
     if previous is not None and previous[0] in ("applied", "skip", action):
         return previous[0], False

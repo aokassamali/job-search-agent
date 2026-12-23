@@ -50,7 +50,11 @@ If the installer reports that the user service manager is unavailable, check `sy
 
 ## Local site
 
-After rollout, `jobagent.service` and `jobagent serve` host the application board and Practice on `127.0.0.1` at the saved port (default 8791). The one-shot commands `jobagent run` and `jobagent serve --once` check due work without starting the site. A busy port produces one warning. The listener retries every minute in the background while search, delivery and Discord continue.
+After rollout, `jobagent.service` and `jobagent serve` host the private site on `127.0.0.1` at the saved port (default 8791). The one-shot commands `jobagent run` and `jobagent serve --once` check due work without starting the site. A busy port produces one warning. The listener retries every minute in the background while search, delivery and Discord continue.
+
+At startup and once each day before counting the morning reminders, the service checks for applications that have spent 90 days in the void. It rechecks the dates under the write lock and records an automatic rejection once. An earlier reply takes precedence. A failure logs the error type without job names and leaves search and delivery running. Browsing the site never runs this check.
+
+The site and Discord count reminders for the whole local day, including reminders stored for 09:00 when the notice goes out at 07:00. Both reach-out and person reminders default to five weekdays. Snoozing adds two weekdays. See [timing settings](outreach.md#timing) for the two calendar periods and the reminder switch.
 
 Run `uv run --offline --no-sync jobagent site --link` and open the full private link once on this PC. The service keeps the key and port from an existing `data/agent.review-web.json`. An older file selects web practice. On first use without a file, the service creates an owner-only file and keeps Discord practice. To change the port, use `uv run --offline --no-sync jobagent reviews --interface discord --port 8794` or select `web` in the same command. Restart the service and sign in at the new address. Switching interfaces never removes the site.
 

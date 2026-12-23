@@ -1,4 +1,4 @@
-"""Owner-only loopback site for Today, Board and blind Practice."""
+"""Owner-only loopback site for job tracking and blind Practice."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -19,7 +19,7 @@ from socketserver import TCPServer
 import tempfile
 from threading import Event, Thread
 
-from jobagent import outreach_board, today as today_page
+from jobagent import tracking, today as today_page
 from jobagent.db import initialize_db, stage_lock
 from jobagent.pipeline import review_desk
 from jobagent.pipeline.filters import load_filter_policy
@@ -188,13 +188,20 @@ def _assets(demo, art_dir=None):
     for subset in ("latin", "latin-ext"):
         name = f"alegreya-{subset}-wght-normal.woff2"
         assets["/fonts/" + name] = root.joinpath("fonts", name).read_bytes(), "font/woff2"
-    for route, page, title in (("/", "today", "Today"), ("/board", "tracker", "Application board"),
-                               ("/practice", "practice", "Practice")):
+    pages = [("/", "today", "Today"), ("/practice", "practice", "Practice")]
+    pages.extend(("/" + title.lower(), "tracking", title) for title in ("Applied", "People", "Archive", "Outcomes"))
+    for route, page, title in pages:
         body = root.joinpath(page + ".html").read_text(encoding="utf-8")
-        html = (shell.replace("{{page}}", page).replace("{{title}}", title)
-                .replace("{{demo}}", "" if demo else "hidden").replace("{{content}}", body))
+        names = ("today", "tracking") if page == "tracking" else (page,)
+        if page != "practice":
+            body += root.joinpath("editor.html").read_text(encoding="utf-8")
+        assets_html = "".join(f'<link rel="stylesheet" href="/{name}.css">' for name in names)
+        assets_html += "".join(f'<script defer src="/{name}.js"></script>' for name in ("site", *names))
+        html = (shell.replace("{{page}}", "tracker" if page == "tracking" else page).replace("{{title}}", title)
+                .replace("{{demo}}", "" if demo else "hidden").replace("{{content}}", body)
+                .replace("{{resources}}", assets_html))
         assets[route] = html.encode(), "text/html"
-    for name in ("site", "today", "tracker", "practice"):
+    for name in ("site", "today", "tracking", "practice"):
         for ext, kind in ((".css", "text/css"), (".js", "text/javascript")):
             assets["/" + name + ext] = root.joinpath(name + ext).read_bytes(), kind
     return assets
@@ -224,6 +231,9 @@ class _Handler(BaseHTTPRequestHandler):
         if kind == "application/json":
             body = json.dumps(body).encode("utf-8")
         self.send_response(status)
+        if status == 302:
+            # A Location without a fragment inherits the private first-visit fragment.
+            self.send_header("Location", "/applied")
         self.send_header("Content-Type", kind if kind in ("image/webp", "font/woff2") else kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -252,6 +262,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, {}, proof=_proof(self.server.token, challenge))
 
     def do_GET(self):
+        if self.path == "/board" and self._local():
+            return self._send(302, {})
         if not self._local() or self.path not in self.server.assets:
             return self._send(404, {})
         self._send(200, *self.server.assets[self.path])
@@ -295,12 +307,13 @@ class SiteServer(ThreadingHTTPServer):
         if demo:
             from jobagent.demo import today, tracker, practice
         else:
-            today, tracker, practice = today_page.respond, outreach_board.respond, review_desk.respond
+            today, tracker, practice = today_page.respond, tracking.respond, review_desk.respond
         super().__init__(("127.0.0.1", grant.port), _Handler)
         try:
             policy = load_filter_policy(config)
             today = partial(today, resume_path=config.parent / "master_resume.yaml")
-            self.actions = {"/api/today": (today, policy), "/api/tracker": (tracker, policy.timezone),
+            tracker = partial(tracker, resume_path=config.parent / "master_resume.yaml")
+            self.actions = {"/api/today": (today, policy), "/api/tracker": (tracker, policy),
                             "/api/practice": (practice, config)}
             self.assets = _assets(demo, Path(art_dir) if art_dir is not None else Path(db).parent / "site-art")
         except BaseException:

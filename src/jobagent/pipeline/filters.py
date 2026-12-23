@@ -45,6 +45,8 @@ class FilterPolicy:
 
     core_markets: tuple[str, ...] = ()
     secondary_alignment: int = 0
+    void_after_days: int = 14
+    reject_after_days: int = 90
 
     def alignment_floor(self, location, description, salary_bands, base):
         if not self.secondary_alignment:
@@ -147,8 +149,17 @@ def load_filter_policy(path: Path) -> FilterPolicy:
         raise ValueError("location.core_markets must be a subset of location.markets.")
     if type(secondary) is not int or not 0 <= secondary <= 10 or (secondary and not core):
         raise ValueError("A secondary alignment threshold from 1 to 10 requires core markets.")
+    followups = config.get("followups", {})
+    if not isinstance(followups, dict):
+        raise ValueError("followups must be an object.")
+    quiet = followups.get("void_after_days", 14)
+    reject = followups.get("reject_after_days", 90)
+    if type(quiet) is not int or not 7 <= quiet <= 90:
+        raise ValueError("followups.void_after_days must be a whole number from 7 to 90.")
+    if type(reject) is not int or reject != 0 and not 30 <= reject <= 365:
+        raise ValueError("followups.reject_after_days must be 0 or a whole number from 30 to 365.")
     return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config),
-                        tuple(dict.fromkeys(markets)), floor, tuple(core), secondary)
+                        tuple(dict.fromkeys(markets)), floor, tuple(core), secondary, quiet, reject)
 
 
 def experience_ceiling(config: dict) -> float:

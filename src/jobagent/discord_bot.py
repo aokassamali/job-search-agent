@@ -35,6 +35,7 @@ class DiscordSettings:
     board_channel_id: int | None = None
     zone: ZoneInfo = ZoneInfo("America/Los_Angeles")
     review_channel_id: int | None = None
+    void_after_days: int = 14
 
 
 def load_discord_settings(environ: Mapping[str, str]) -> DiscordSettings:
@@ -66,7 +67,9 @@ def _discord_id(environ: Mapping[str, str], key: str) -> int:
 
 
 def run_discord(db_path: Path, config_path: Path, *, once: bool = False) -> None:
-    settings = replace(load_discord_settings(os.environ), zone=load_filter_policy(config_path).timezone)
+    policy = load_filter_policy(config_path)
+    settings = replace(load_discord_settings(os.environ), zone=policy.timezone,
+                       void_after_days=policy.void_after_days)
 
     async def run():
         night = Night(db_path, datetime.now(settings.zone).date(), lambda: datetime.now(UTC))
@@ -236,7 +239,7 @@ def _daily_notice(db_path, settings, now):
         parts.append("1 job is ready." if jobs == 1 else f"{jobs} jobs are ready.")
     if matches := counts.get("stretches"):
         parts.append("1 close match is ready." if matches == 1 else f"{matches} close matches are ready.")
-    if due := len(outreach.inbox(db_path, now)):
+    if due := len(outreach.inbox(db_path, now, zone=settings.zone, void_after_days=settings.void_after_days)):
         parts.append("1 follow-up due." if due == 1 else f"{due} follow-ups due.")
     if not parts:
         return empty_message(stages), _NO_MENTIONS
@@ -382,13 +385,19 @@ class FollowUps(discord.ui.View):
                      ("snooze", "follow-up sent", "replied", "positive reply", "dismiss reminder", "closed")])
         select.callback = self.handle
         self.menu = select
-        self.add_item(select)
+        if due[0]["kind"] == "person":
+            self.add_item(select)
 
     async def interaction_check(self, interaction):
         return await _owner_only(interaction, self.settings)
 
     def content(self):
         item = self.due[0]
+        if item["kind"] != "person":
+            prompt = "Reach out"
+            return (f"**Follow-ups due · {len(self.due)}**\n"
+                    f"{_display(item['company'], 80)} · {_display(item['title'], 100)}\n"
+                    f"{prompt}. Open Applied on the private site to update it.")
         person = f"<{item['profile']}>" if item["profile"] else _display(item["name"] or "Saved contact", 85)
         return (f"**Follow-ups due · {len(self.due)}**\n"
                 f"{_display(item['company'], 80)} · {_display(item['title'], 100)}\n"
@@ -400,7 +409,7 @@ class FollowUps(discord.ui.View):
         try:
             saved = await asyncio.to_thread(outreach.update, self.path, item["id"], item["version"],
                                             self.menu.values[0], str(interaction.id), zone=self.settings.zone,
-                                            reminder=True)
+                                            reminder=True, void_after_days=self.settings.void_after_days)
             note = "Updated. No message was sent." if saved else "Already changed. Reopen History."
         except (OSError, ValueError, sqlite3.Error):
             note = "Could not update the reminder. Reopen History."
@@ -434,7 +443,8 @@ class TrackerActions(discord.ui.View):
             await interaction.edit_original_response(content="Could not load your application history.")
             return
         try:
-            due = await asyncio.to_thread(outreach.inbox, self.db_path)
+            due = await asyncio.to_thread(outreach.inbox, self.db_path, zone=self.settings.zone,
+                                          void_after_days=self.settings.void_after_days)
         except (sqlite3.Error, OSError):
             due = []
         if due:

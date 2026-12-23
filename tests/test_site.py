@@ -30,9 +30,9 @@ from test_reviews import add, config
 TODAY = "/api/today"
 TRACKER = "/api/tracker"
 PRACTICE = "/api/practice"
-PAGES = ("/", "/board", "/practice")
+PAGES = ("/", "/applied", "/people", "/archive", "/outcomes", "/practice")
 ASSETS = ("/site.css", "/site.js", "/today.css", "/today.js",
-          "/tracker.css", "/tracker.js", "/practice.css", "/practice.js")
+          "/tracking.css", "/tracking.js", "/practice.css", "/practice.js")
 TEST_KEY = "synthetic-test-token"
 
 
@@ -204,6 +204,9 @@ def test_pending_practice_scores_also_hidden_from_board_rates(database, add, con
                        (str(now.date()), SCORE_REVISION, now.isoformat()))
         report = http.post(TRACKER, json={"action": "list"}).json()
         assert report["jobs"][0]["work"] is report["jobs"][0]["fit"] is None
+        detail = http.post(TRACKER, json=dict(action="detail", ref="1")).json()
+        assert not detail["why"] and not detail["gaps"] and detail["work"] is detail["fit"] is None
+        assert "NEVER_DISPLAY" not in json.dumps(detail)
         scores = [row["label"] for row in report["stats"]["rates"] if row["section"] in ("Shown by work", "Shown by fit")]
         assert scores == ["unknown", "unknown"]
 
@@ -537,7 +540,12 @@ def test_demo_subprocess_isolation_and_fictional_actions(tmp_path, sample_data):
                 assert any(j["tier"] == "stretch" for j in jobs)
                 assert len({j["state"] for j in jobs if j["applied"]}) >= 3
                 assert any(p["dueNow"] and p["name"] for p in board["contacts"])
-                lead = next(p for p in board["contacts"] if p["available"] and p["email"])
+                assert {"due", "fresh", "talking", "void", "archive"} <= {j["group"] for j in jobs}
+                assert {"person", "reach"} == {j["next"]["kind"] for j in jobs if j["group"] == "due"}
+                assert {"accepted", "rejected", "withdrawn"} <= {j["state"] for j in jobs if j["final"]}
+                assert any(j["skipped"] for j in jobs)
+                assert board["stats"]["totals"]["No reply for 3 months"] == 1
+                lead = next(p for p in board["contacts"] if p["job_id"] == 1 and p["available"] and p["email"])
                 assert lead["profile"] and lead["email"].endswith(".example.com")
                 data = dict(ref=str(lead["job_id"]), id=lead["id"])
                 research = http.post(TRACKER, json=dict(action="research", **data)).json()
@@ -570,6 +578,21 @@ def test_demo_subprocess_isolation_and_fictional_actions(tmp_path, sample_data):
                 for action in ("research", "draft", "log", "next"):
                     assert http.post(TODAY, json={"action": action}).status_code == 400
                 assert http.post(TRACKER, json={"action": "log", "urls": "https://outside.invalid/jobs/1"}).status_code == 400
+                def update(action, **payload):
+                    response = http.post(TRACKER, json=dict(action=action, **payload))
+                    assert response.is_success, response.text
+                    responses.append(response.json())
+                    return responses[-1]
+
+                assert update("badge")["due"] == 2
+                assert update("detail", ref="15")["people"][0]["email"]
+                due = next(j for j in jobs if j["ref"] == "15")
+                assert update("snooze", ref="15", version=due["version"], receipt="demo-snooze")["due"] == 1
+                update("undo", receipt="demo-snooze")
+                accepted = next(j for j in jobs if j["state"] == "accepted")
+                reopened = update("reopen", ref=accepted["ref"], version=accepted["version"], receipt="demo-reopen")
+                latest = next(j for j in reopened["jobs"] if j["ref"] == accepted["ref"])
+                update("stage", ref=latest["ref"], version=latest["version"], value="interview", receipt="demo-screen")
                 assert practice(http, "history")["history"]
                 pending = practice(http, "pending")
                 assert practice(http, "evidence", id=pending["item"]["id"], **pending["check"])["options"]
@@ -634,3 +657,162 @@ def test_invalid_settings_do_not_rotate_key_or_prevent_daily_work(database, pipe
     assert service.run_service(pipeline, once=False)
     assert "unavailable" in caplog.text and "secret-to-preserve" not in caplog.text
     assert path.read_text() == invalid
+
+
+def test_site_navigation_legacy_fragment_and_shared_details(database, config):
+    with client(database, config) as http:
+        before = http.get("/board#first-visit", follow_redirects=False)
+        assert before.status_code == 302 and before.headers["location"] == "/applied"
+        protected(before)
+        assert http.get("/board", headers={"Host": "localhost"}).status_code == 404
+        for asset in ("/tracker.js", "/tracker.css"):
+            assert http.get(asset).status_code == 404
+        for route in PAGES:
+            html = http.get(route).text
+            assert 'href="/board"' not in html
+            assert re.findall(r'<a href="([^"]+)"><svg', html) == list(PAGES)
+            if route not in ("/", "/practice"):
+                assert '<script defer src="/tracking.js">' in html
+                assert html.index("/today.js") < html.index("/tracking.js")
+                assert 'id="dialog"' in html and 'id="groups"' in html
+        assert "Open Applied" in http.get("/").text
+
+
+def test_tracking_detail_edit_and_two_tabs(database, config, suggestions):
+    with client(database, config) as http:
+        def send(action, **data):
+            response = http.post(TRACKER, json=dict(action=action, **data))
+            assert response.is_success, response.text
+            return response.json()
+
+        send("log", urls="https://example.org/job/77")
+        first = send("detail", ref="1")
+        assert first["sections"] and first["history"][0]["state"] == "applied"
+        assert first["method"] == "pick"
+        send("add", ref="1", version=first["version"], name="<New Person>", receipt="add-person")
+        stale = send("stage", ref="1", version=first["version"], value="rejected", receipt="stale-stage")
+        assert stale["changed"] and not stale["jobs"][0]["final"]
+        job = send("detail", ref="1")
+        person = job["people"][0]
+        assert person["name"] == "<New Person>"
+        send("edit", ref="1", contact=person["id"], version=job["version"], contactVersion=person["version"],
+             field="email", value="example@example.org", receipt="edit-person")
+        job = send("detail", ref="1")
+        assert job["people"][0]["email"] == "example@example.org"
+        send("contacted", ref="1", contact=person["id"], version=job["version"],
+             contactVersion=job["people"][0]["version"], channel="X", receipt="contact-x")
+        latest = send("list")
+        assert next(c for c in latest["contacts"] if c["id"] == person["id"])["channel"] == "X"
+        assert "sections" not in latest["jobs"][0]
+
+
+@pytest.mark.parametrize("page", ["applied", "people", "archive", "outcomes"])
+def test_tracking_script_renders_demo_without_network(database, page):
+    if not shutil.which("node"):
+        pytest.skip("Node is needed to exercise browser scripts")
+    from jobagent import demo
+    from jobagent.pipeline.filters import load_filter_policy
+    policy = load_filter_policy(demo.seed(database))
+    data = demo.tracker(database, policy, dict(action="list"))
+    details = {ref: demo.tracker(database, policy, dict(action="detail", ref=ref))
+               for ref in ("1", "7", "20", "21")}
+    # Test the actual text-node rendering with local response data. No browser packages.
+    env = r"""
+    const assert = require("node:assert/strict"), nodes = {};
+    const site = {unlocked:false, emailAddress:address=>address, badge:()=>{}};
+    function element(tag) {
+      return {tag, hidden:false, children:[], value:"", textContent:"",
+        append(...items) {this.children.push(...items);},
+        add(item) {this.append(item);},
+        setAttribute(k,v) {this[k]=v;},
+        replaceChildren(...items) {this.children=items;}};
+    }
+    const document = {getElementById:id=>id==="open-job" ? null : nodes[id] ??= element(id),
+      createElement:element, createElementNS:(_,name)=>element(name)};
+    function Option(text, value) {this.textContent=text; this.value=value;}
+    function textContent(item) {
+      if (item && typeof item==="object")
+        return [item.textContent,...(item.children||[]).map(textContent)].join(" ");
+      return String(item ?? "");
+    }
+    function findAll(item, tag) {
+      return [...(item.tag === tag ? [item] : []), ...(item.children || []).flatMap(child => findAll(child, tag))];
+    }
+    const buttons = item => findAll(item, "button").map(node => textContent(node).trim());
+    """
+    check = r"""
+    (async () => {
+      await loadTracking(fixture);
+      const text = () => textContent(nodes.groups);
+      assert.doesNotMatch(text(), /undefined|How did it end|No response|·|New from your inbox/);
+      if (view !== "outcomes") {
+        const submitted = view === "archive" ? "20" : "7";
+        detail = details[submitted];
+        const controls = trackedActions(jobs.get(submitted));
+        const posting = controls.children[0];
+        assert.equal(textContent(posting).trim(), "Open posting");
+        assert.doesNotMatch(posting.className, /primary|apply/);
+        const unsubmitted = view === "archive" ? "21" : "1";
+        detail = details[unsubmitted];
+        const apply = trackedActions(jobs.get(unsubmitted)).children[0];
+        assert.equal(textContent(apply).trim(), detail.apply.label);
+        assert.match(apply.className, /primary/);
+      }
+      if (view === "applied") {
+        assert.match(text(), /Needs you.*Follow up with Leo.*Reach out to Noor.*In conversation.*Fresh.*The void.*Quiet since.*Moves to Rejected/);
+        for (const job of jobs.values()) {
+          if (job.group === "talking") {
+            assert.ok(buttons(applicationRow(job)).includes("Got a reply"));
+            assert.ok(stages(job).children.some(option => option.value === job.state));
+          }
+          if (job.group === "due") {
+            const [,prompt,controls] = applicationRow(job).children[0].children;
+            assert.match(textContent(prompt), /@example.com.*Copy email/);
+            assert.doesNotMatch(textContent(controls), /@|Copy email/);
+          }
+        }
+        openRef = "7";
+        detail = details[openRef];
+        assert.ok(buttons(expanded(jobs.get(openRef))).includes("Got a reply"));
+        openRef = null;
+        nodes.search.value="noor";
+        nodes.search.oninput();
+        assert.match(text(), /Cedar Finch/);
+        assert.doesNotMatch(text(), /Harbor Paper/);
+      }
+      if (view === "archive") {
+        assert.match(text(), /No reply for 3 months/);
+        assert.match(text(), /Skipped, Pay/);
+        assert.match(text(), /Got a reply/);
+        assert.doesNotMatch(text(), /Undo/);
+        const accepted = jobs.get("20");
+        detail = details[accepted.ref];
+        assert.deepEqual(archiveActions(accepted).map(node => textContent(node).trim()), ["Reopen"]);
+        assert.ok(!buttons(trackedActions(accepted)).includes("Got a reply"));
+        const entry = fixture.jobs.find(j=>j.final);
+        for (let n=0; n<60; n++) fixture.jobs.push({...entry,ref:"test"+n});
+        await loadTracking(fixture);
+        assert.equal((text().match(/Reopen/g)||[]).length,50);
+        assert.match(text(), /Next/);
+      }
+      if (view === "outcomes") {
+        assert.match(text(), /People contacted.*Interviews.*Applications by week.*No reply for 3 months.*Rates/);
+        assert.match(text(), /1 application came earlier.*Applied today.*Applied this week/);
+        const bars = findAll(nodes.groups, "progress");
+        assert.equal(bars.length, 12);
+        assert.ok(bars.some(b => b.value === 0));
+        assert.match(text(), /\d+ of \d+\s+\d+\.\d%/);
+        render();
+        assert.match(text(), /Breakdown/);
+      }
+      if (view === "people") {
+        assert.match(text(), /Leo Placeholder.*Update.*Give feedback.*Follow up today.*Copy email.*X/);
+        assert.doesNotMatch(text(), /Noor Mockup/);
+      }
+    })().catch(e=>{console.error(e);process.exitCode=1});
+    """
+    assets = web._assets(True)
+    source = ('const location = {pathname: "/' + page + '"}, fixture=' + json.dumps(data) +
+              ", details=" + json.dumps(details) + ";\n"
+              + env + assets["/today.js"][0].decode() + assets["/tracking.js"][0].decode() + check)
+    subprocess.run(["node"], input=source, text=True, check=True)
