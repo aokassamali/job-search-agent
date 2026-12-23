@@ -48,9 +48,13 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="Show the local database and its row counts")
     contacts = commands.add_parser("contacts", help="Show contact configuration and non-personal outcome codes")
     contacts.add_argument("--contracts", action="store_true", help="Check Monid metadata only within existing caps")
-    board = commands.add_parser("outreach", help="Open the private loopback application and outreach dashboard")
-    board.add_argument("--port", type=int, default=8792)
-    board.add_argument("--config", type=Path, default=Path("config.yaml"))
+    site = commands.add_parser("site", aliases=["outreach"], help="Open the private application board and Practice")
+    mode = site.add_mutually_exclusive_group()
+    mode.add_argument("--link", action="store_true", help="Print the private link without starting the site")
+    mode.add_argument("--demo", action="store_true", help="Use temporary fictional data and no providers")
+    site.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    site.add_argument("--port", type=int, help="Change the saved port (default 8791) or the demo port (default 8793)")
+    site.add_argument("--config", type=Path, default=Path("config.yaml"))
     applied = commands.add_parser("applied", help="Log completed applications by public posting URL or paste one per line")
     applied.add_argument("urls", nargs="*", metavar="URL")
     history = commands.add_parser("applications", help="List application history from pasted links and Discord")
@@ -58,12 +62,13 @@ def main(argv: list[str] | None = None) -> int:
     ratings = commands.add_parser("ratings", help="Print your explicit Discord work and fit ratings as local JSON lines")
     ratings.add_argument("--with-posting", action="store_true", help="Include the stored job description for offline review")
     review = commands.add_parser("reviews", help="Check progress on independent work and fit ratings")
+    review.set_defaults(demo=False, link=False)
     review.add_argument("--config", type=Path, default=Path("config.yaml"))
     mode = review.add_mutually_exclusive_group()
     mode.add_argument("--practice", action="store_true", help="Rate stored jobs in sets of five until you pause or reach 400")
     mode.add_argument("--interface", choices=("web", "discord"), help="Select practice delivery for the WSL service")
-    mode.add_argument("--web", action="store_true", help="Run a temporary loopback review page in this terminal")
-    review.add_argument("--port", type=int, help="Local port for --interface web or --web (default 8791)")
+    mode.add_argument("--web", action="store_true", help="Alias of jobagent site")
+    review.add_argument("--port", type=int, help="Change the saved site port with --interface or --web")
     mode.add_argument("--inventory", action="store_true", help="Count eligible unseen examples without drawing new jobs")
     mode.add_argument("--export", choices=("train", "holdout"), help="Write one blind partition as JSONL with job text")
     pilot = commands.add_parser("pilot", help="Run an offline scoring experiment on independent ratings")
@@ -160,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     post_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     for name, help_text in (("run", "Catch up work due now and exit"), ("serve", "Schedule runs and listen for Discord feedback")):
         scheduled = commands.add_parser(name, help=help_text)
+        if name == "serve":
+            scheduled.add_argument("--once", action="store_true", help="Check due work once without starting the site")
         scheduled.add_argument("--config", type=Path, default=Path("config.yaml"))
         scheduled.add_argument("--boards", type=Path, help="Company board configuration")
         scheduled.add_argument("--profile", type=Path, help="Resume profile used for triage")
@@ -177,6 +184,18 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command in ("site", "outreach") or (args.command == "reviews" and args.web):
+            from jobagent import review_web
+            if args.demo:
+                from jobagent import demo
+                demo.run(args.port)
+                return 0
+            grant = review_web.ensure_access(db_path, port=args.port)
+            if args.link:
+                print(grant.address())
+                return 0
+            review_web.foreground(db_path, args.config, grant)
+            return 0
         if args.command == "qlora":
             from jobagent.pipeline import qlora
             if args.final and args.train_jobs:
@@ -244,11 +263,6 @@ def main(argv: list[str] | None = None) -> int:
             initialize_db(db_path)
             print(f"Database schema v{SCHEMA_VERSION} ready at {db_path}")
             return 0
-        if args.command == "outreach":
-            from jobagent import review_web
-            initialize_db(db_path)
-            review_web.foreground(db_path, load_filter_policy(args.config).timezone, args.port, outreach=True)
-            return 0
         if args.command == "applied":
             raw = "\n".join(args.urls)
             if not args.urls:
@@ -270,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
             initialize_db(db_path)
             pipeline = Pipeline(db_path, args.config, load_boards(_board_config(db_path, args.boards)),
                                 args.profile or args.data_dir / "master_resume.yaml")
-            return int(not run_service(pipeline, once=args.command == "run"))
+            return int(not run_service(pipeline, once=args.command == "run" or args.once))
 
         if not db_path.is_file():
             print(f"Database missing at {db_path}. Run jobagent init first.", file=sys.stderr)
@@ -328,14 +342,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "reviews":
             from jobagent.pipeline import reviews
-            if args.port is not None and not (args.web or args.interface == "web"):
-                parser.error("--port requires --web or --interface web")
-            if args.interface or args.web:
+            if args.port is not None and not args.interface:
+                parser.error("--port requires --web or --interface")
+            if args.interface:
                 from jobagent import review_web
-                if args.interface:
-                    review_web.configure(db_path, args.interface, args.port)
-                else:
-                    review_web.foreground(db_path, args.config, args.port)
+                review_web.configure(db_path, args.interface, args.port)
                 return 0
             if args.export:
                 for example in reviews.export(db_path, args.export):

@@ -24,6 +24,10 @@ Delivery saves a UTC timestamp on each verified pick in SQLite. If no main pick 
 
 Discord sends one daily notice with counts and a plain loopback link. Only the owner is mentioned, and only when there are jobs, close matches or follow-ups due. An empty day gets a short explanation. Existing cards still accept Applied, Skip and Later. A separate status channel reports source and triage health. Applications, free-text application answers, and outbound recruiter communication remain manual.
 
+The service hosts one site on `127.0.0.1` at the saved port, initially 8791. The application board at `/` and Practice at `/practice` share a sign-in and have separate authenticated POST endpoints. The browser remembers an accepted key for that origin. The key, port and practice interface live in the private `agent.review-web.json` beside the database. Switching Discord practice on or off leaves the site available. A background listener retries a busy port every minute while scheduled work continues. One-shot runs omit the listener.
+
+Practice excludes reserved and delivered picks and close matches. If an opening drawn for Practice later appears on the board, the board withholds model scores from the opening and its statistics until the owner rates or passes it. Practice shows only the owner's ratings. The offline `jobagent site --demo` uses temporary fictional records, a fresh key and port 8793 by default.
+
 Optional contact research starts after local delivery. The scheduler waits up to 60 seconds before proceeding to the Discord notice. It uses public company and function information to find a possible team lead or specialized recruiter. The owner reviews each suggestion privately. Only main picks with a known posting age up to seven days qualify. Later postings through day 30 serve as application fallbacks. Unconfirmed dates sort last. The job ID links each suggestion, draft and contact receipt to the opening. See the [contact guide](docs/discord.md#private-contact-research).
 
 Application history combines prior Applied actions with public posting links the owner submits through Discord or the local CLI. SQLite associates links with known jobs, future imports and verified application destinations. Selection rechecks application status after verification. Separate card ratings capture owner work alignment and résumé fit alongside available agent scores for offline comparisons. The owner has seen the card when rating, so these judgments are marked as assisted.
@@ -72,7 +76,7 @@ APScheduler checks the latest due local night once per minute and on startup. SQ
 | 10 | Graded memory and weekly consolidation | Repeated feedback yields a proposed rule requiring confirmation |
 | 11 | Evaluation | A shared report compares keyword, local, and strong-model ranking |
 
-The [site-first plan](docs/specs/site-first.md) schedules rollout after the first four site milestones. The first milestone uses the existing local board. The shared server and Today page follow in milestones 2 and 3.
+The [site-first plan](docs/specs/site-first.md) schedules rollout after the first four site milestones. Site 2 keeps the existing application board in the shared shell. Site 3 replaces the landing page with Today and contact cards. Site 4 adds the remaining pages and follow-up rules.
 
 The owner authorized 10A–10D together, ahead of the pending router and memory work. Outreach cannot submit an application, send a message or generate job-suitability labels. The existing recommendation pipeline remains authoritative. See [deployment and recovery](docs/outreach.md#deployment-and-recovery).
 

@@ -4,7 +4,9 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-This branch saves deliveries locally and sends one Discord notice a day. The existing outreach dashboard lists delivered jobs. The shared site and Today page are still pending. Keep this branch separate from the live installation until the [planned rollout](docs/specs/site-first.md#milestones). Back up the database before upgrading to schema 27. Older releases cannot open it.
+This branch saves deliveries locally and sends one Discord notice a day. One private site hosts the existing application board and Practice. The Today page and the rest of the redesign are still pending. Keep this branch separate from the live installation until the [planned rollout](docs/specs/site-first.md#milestones). Back up the database before upgrading to schema 27. Older releases cannot open it.
+
+For an offline preview, run `uv run --offline --no-sync jobagent site --demo` in this worktree. Open the private link printed in the terminal. The **Demo** label identifies fictional data on port 8793. Contact research, drafts and employer checks use canned responses. Ctrl+C removes the temporary database. The demo ignores `--data-dir`, the private environment file and provider keys.
 
 The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It checks postings from the last 24 hours first. If fewer than three verified first-day matches meet both thresholds, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If first-day slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](sample_data/public_boards.yaml)
 
@@ -50,25 +52,29 @@ For optional contact research, add Monid or Exa keys to the WSL environment file
 
 ## Track applications
 
-After you submit an application, record it on the local dashboard or run `jobagent applied` and paste the public posting URL. Existing Discord cards still accept **Applied**, **Log links** and **History** in the owner's daily channel.
+After you submit an application, record it on the local dashboard or run `uv run --offline --no-sync jobagent applied` and paste the public posting URL. Existing Discord cards still accept **Applied**, **Log links** and **History** in the owner's daily channel.
 
 **Rate** on an existing card is optional. Give separate scores for how much you want the work and how well your résumé supports the requirements. Applying or skipping never fills in these scores. See [application history and ratings](docs/discord.md#application-history-and-ratings) for the WSL alternative, local exports and privacy details.
 
 ### Private application and outreach dashboard
 
-Open the existing dashboard with this command in WSL.
+Once the shared site is deployed, the WSL service hosts it on `127.0.0.1:8791` by default. Print your private link in WSL from the `job-search-agent` folder.
 
 ```sh
-uv run --offline --no-sync --env-file .env jobagent outreach
+uv run --offline --no-sync jobagent site --link
 ```
 
-Open the private 127.0.0.1 link it prints. **Log application** accepts public links. Search by company, role or person. Open **Check contacts** on a recent main pick or **Check & research** on an eligible linked application. Check the evidence, edit a draft and send it yourself. Record the channel and later outcomes separately. **Follow-ups due** shows the private reminder queue. **Outcomes** includes counts, rates and sample sizes. No application or message is sent from this dashboard. Press Ctrl+C in WSL to close it.
+Open the complete link once in the browser you use for Discord links. The browser removes the key from the address bar and remembers it after sign-in. Both **Board** and **Practice** use that key. The morning notice links to the board without a key. Keep the private link out of messages and screenshots.
 
-See the [fictional dashboard](docs/outreach-preview.png), [outreach guide and evaluation](docs/outreach.md) and [contact guide](docs/discord.md#private-contact-research). The browser review desk and outreach dashboard have separate links and ports.
+`uv run --offline --no-sync jobagent site` starts the site in the terminal. If the same site is already running, the command prints its link and exits. A different listener on that port produces an error. Use Ctrl+C to stop a site you started in the terminal. The `outreach` and `reviews --web` subcommands are aliases of `site`.
+
+**Log application** accepts public links. Search by company, role or person. Open **Check contacts** on a recent main pick or **Check & research** on an eligible linked application. Check the evidence, edit a draft and send it yourself. Record the channel and later outcomes separately. **Follow-ups due** shows the private reminder queue. The board's existing **Outcomes** tab includes counts, rates and sample sizes. No application or message is sent from this dashboard.
+
+See the [outreach guide and evaluation](docs/outreach.md) and [contact guide](docs/discord.md#private-contact-research).
 
 ## Collect blind ratings
 
-Use the [local review desk](docs/reviews.md#local-review-desk) to label one job at a time. In your updated WSL checkout, switch practice to the browser without changing the daily notice or the application dashboard.
+Open [Practice](docs/reviews.md#local-review-desk) to label one job at a time. The page works with either practice setting. After rollout, use these commands in WSL to turn off scheduled Discord practice without changing the daily notice or the board.
 
 ```sh
 uv sync --locked
@@ -76,7 +82,7 @@ uv run --offline --no-sync jobagent reviews --interface web
 systemctl --user restart jobagent.service
 ```
 
-Open the full private link printed by the command in your Windows browser. Keep the link private. You can bookmark the page once the access code disappears. No terminal needs to stay open.
+Open the full private link printed by the command in your Windows browser and select **Practice**. You can bookmark `/practice` once the access key disappears. No terminal needs to stay open. Switching back with `uv run --offline --no-sync jobagent reviews --interface discord` and restarting the service keeps the same key and port.
 
 Read the full saved posting on the left and score on the right. Press **9**, **7**, **Enter** to save work 9 and résumé fit 7. Use **0** for 10. Uncheck **Show qualification checks after saving** to do them later in **Checks**. **History** lets you find and correct your earlier ratings, including blind Discord ratings. No model scores appear in this view.
 
@@ -257,7 +263,7 @@ In a checkout installed with `ops/install-wsl.py --model`, replay uses the saved
 
 ### Compare reasoning on the same local model
 
-Use a saved pick date and an internal job ID from `jobagent select --json` or a pick audit. Omit `--job-id` to compare the whole digest.
+Use a saved pick date and an internal job ID from `uv run --offline --no-sync jobagent select --json` or a pick audit. Omit `--job-id` to compare the whole digest.
 
 ```sh
 uv run --locked --env-file .env jobagent audit-picks --date 2026-12-11 --job-id 1 --compare-reasoning --summary
@@ -267,7 +273,7 @@ The comparison waits for triage to finish and needs an idle port. It runs the sa
 
 The summary shows both scores, total inference time, per-call token counts when available, and the failed stage when applicable. A blank fit means the assessment did not complete. A mode warning means the response did not confirm the requested setting. Compare evidence locally before enabling any change. `--details` includes private text and traces. The agent discards model reasoning text. Use `--summary` in place of `--details` to omit job and résumé text.
 
-When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `jobagent filter` to see earlier exclusions such as posting age and location.
+When ranks remain open, the CLI shows how many other recent, unacted-on scores in your tracks and locations fell below fit, alignment, or both. `select --json` returns the ordered picks and the same counts in `shortfall`. Use `uv run --offline --no-sync jobagent filter` to see earlier exclusions such as posting age and location.
 
 ### Diagnose an empty shortlist
 
@@ -300,7 +306,7 @@ The comparison view omits links, résumé text, fact IDs, model replies and priv
 
 The report samples up to eight jobs per score in the two bands directly below your fit cutoff. Change the limit with `--per-fit`. It uses the current market-specific work thresholds and the latest available score per job from the current scoring revision inside the scheduled run window. Rescores can overwrite older data. The report diagnoses fit, so it does not recheck age, application history or live availability. Use it for calibration only.
 
-To see the full text the agent has on file, use the internal job IDs from `jobagent select --json` or an audit. For example, the following command prints two stored descriptions and their source links. Press `q` to leave the viewer.
+To see the full text the agent has on file, use the internal job IDs from `uv run --offline --no-sync jobagent select --json` or an audit. For example, the following command prints two stored descriptions and their source links. Press `q` to leave the viewer.
 
 ```sh
 uv run --locked jobagent show-job 1 2 | less

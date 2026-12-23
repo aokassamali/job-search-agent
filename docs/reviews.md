@@ -9,7 +9,7 @@ Use the full description, including any additional requirements. A score of 8 or
 
 ## Local review desk
 
-From an updated WSL checkout with an installed job agent service, run these commands once.
+Choose **Practice** on the [local site](outreach.md#daily-use) or open `http://127.0.0.1:8791/practice` after signing in. Both pages work with either practice setting. To stop scheduled practice messages and interactions in Discord after the site is deployed, run these commands from the installed WSL checkout.
 
 ```sh
 uv sync --locked
@@ -17,9 +17,9 @@ uv run --offline --no-sync jobagent reviews --interface web
 systemctl --user restart jobagent.service
 ```
 
-Open the entire private link from the second command in a browser on the same PC. Keep the part after `#` for the first visit. The page removes it from the address bar and remembers access in this browser profile. Bookmark the clean address. Rerun the second command to see the link again if you change browsers or clear site data. Keep the link out of messages and screenshots. Anyone on your computer with the link could see and edit your reviews and open résumé excerpts.
+Open the entire private link from the second command in a browser on the same PC, then select **Practice**. Keep the part after `#` for the first visit. The page removes it from the address bar and remembers access in this browser profile after the first successful request. The old browser sign-in still works on the same port. Bookmark the clean address. Run `uv run --offline --no-sync jobagent site --link` to print the link again if you change browsers or clear site data. Keep it out of messages and screenshots. Anyone on your computer with the link could see and edit your reviews, open résumé excerpts and access your application history.
 
-The service binds to `127.0.0.1` on port 8791. WSL and the user service need to be running. No terminal window or model server is needed. The setting and a random key live in `data/agent.review-web.json` with owner-only permissions. If the port is busy, daily delivery continues. Choose another free port with `--interface web --port 8792`, restart the service and use the newly printed link. Avoid forwarding this port.
+The service binds to `127.0.0.1` on port 8791 by default. The practice setting, port and key live in `data/agent.review-web.json` with owner-only permissions. An older file keeps its key and port and selects web practice. With no file the service creates a key and keeps Discord practice. If the port is busy, the site retries every minute while delivery continues. To change ports, add `--port 8794` to either `reviews --interface` command, restart the service and open the link from `uv run --offline --no-sync jobagent site --link`. The key stays the same, but browser storage is separate for each port. Avoid forwarding this port.
 
 1. **Rate jobs** resumes the oldest unfinished blind review, including jobs already sent to Discord. Saved scores and completed checks carry over. An unsaved score is only a draft. Save both numbers before closing the tab.
 2. The job title and source link open the saved public address in a new tab. It may redirect or expire. **Check employer page** runs the separate employer check on demand. On success the title opens that verified page and the original source stays available. Use **Work**, **Qualifications**, **Preferred** or browser Find to navigate the full stored text. Available jumps depend on the headings saved by the source.
@@ -27,17 +27,19 @@ The service binds to `127.0.0.1` on port 8791. WSL and the user service need to 
 4. On selected jobs, the next screen highlights an exact qualification. Keys **1–5** select Supported, Partial, Missing, Skip or Bad line, respectively. Only required and preferred qualifications are eligible. A bad line is set aside and replaced when possible. **Link a résumé bullet** loads excerpts locally, only on request. Linking is optional.
 5. To rate jobs uninterrupted, turn off **Show qualification checks after saving**. **Checks** resumes outstanding questions later. Its count is the number of questions left. **History** searches previous independent ratings by company or title. Use **Edit** to correct scores or **Checks** to revisit the qualifications. Once the agent reserves a pick or close match, its earlier blind rating is protected from changes.
 
-Web mode suppresses scheduled practice messages and practice interactions in Discord. Leave the review channel setting in place. Older Discord messages stay in the channel. The regular shortlist, outreach, tracking and feedback continue there. Switch back with `uv run --offline --no-sync jobagent reviews --interface discord` and restart the service. That removes the web key and preserves your database.
+Leave the review channel setting in place. Older Discord messages stay in the channel. The daily notice and existing shortlist buttons continue working. Switch back with `uv run --offline --no-sync jobagent reviews --interface discord` and restart the service. The site, saved sign-in and ratings remain available.
 
-For a temporary session without a Discord service, run `uv run --offline --no-sync jobagent reviews --web` and keep that terminal open. Ctrl+C stops the page. This mode prints a fresh link each time and leaves the scheduled interface unchanged.
+To host both pages in a terminal, use `uv run --offline --no-sync jobagent site`. The `reviews --web` subcommand is an alias. Both use the saved key and port and leave the practice setting unchanged. If the service is already hosting the site, the command prints the private link and exits. For a disposable practice queue with fictional jobs and résumé excerpts, use `uv run --offline --no-sync jobagent site --demo`.
 
 ## How the examples are selected
 
-The browser, [Discord](discord.md#blind-review-setup) and `jobagent reviews --practice` share the local SQLite queue. New draws use the configured local day and check existing eligibility rules, stored deadlines, known closures, prior application activity and previous recommendations. The web page can draw jobs whenever you open it and continues beyond 60 per day up to 400. Discord practice runs after successful scheduled delivery, including an empty digest. There is no backfill of missed days.
+The browser, [Discord](discord.md#blind-review-setup) and terminal practice share the local SQLite queue. New draws use the configured local day and check existing eligibility rules, stored deadlines, known closures, prior application activity and previous recommendations. The web page can draw jobs whenever you open it and continues beyond 60 per day up to 400. Discord practice runs after successful scheduled delivery, including an empty digest. There is no backfill of missed days.
 
 A typical draw includes two jobs a point or two below the fit cutoff, a different miss, an unscored posting and a random eligible job. The draw fills shortages from the remaining inventory and shuffles the display order. It can produce fewer than five if there are too few eligible unseen descriptions. This deliberately samples difficult cases. The resulting error rates describe the reviewed examples and cannot estimate the quality of the entire job market.
 
 SQLite freezes the text and the available agent scores at draw time. It deduplicates normalized employer and title pairs and identical descriptions. An unscored job can still get owner labels. If the agent assigned the other track and skipped résumé scoring, its placeholder fit value is excluded from comparisons.
+
+Reserved and delivered picks and close matches are excluded from blind practice. Practice never returns model scores, sampling groups or split assignments. History and Edit show your own ratings. If you log an application for an opening already drawn for Practice, the board withholds the model scores until you rate it or choose **Can’t judge**.
 
 ## Reading a practice job in Discord
 
@@ -51,7 +53,7 @@ Himalayas confirms its own listing and [requires its supplied link for applicati
 
 The collection target is 400 independent jobs including held-out employers. Six days at 60 plus another 40 would finish in seven days. Discord’s **Keep going** can extend the current day. Aim for two or three [requirement judgments](discord.md#requirement-checks) on 120 jobs. Each set has up to five jobs. Skips and exposed ratings leave room for replacements. There is no extra search or model call just to refill the queue.
 
-Use `--inventory` to count pending jobs for today, estimate how many distinct eligible descriptions remain in SQLite and see how many more you would need if all were usable. This check leaves the queue untouched. The count can change as jobs age, enter the regular shortlist or arrive from the scheduled feeds. Use `--practice` if you want to keep going past Discord's daily target. Enter two whole numbers for work and fit, in that order. For example, enter `9 6 Missing production ownership`. The note is optional. Enter `p` to pass or `q` to pause. The terminal stops at the initial dataset goal or when it runs out of jobs.
+Use `--inventory` to count pending jobs for today, estimate how many distinct eligible descriptions remain in SQLite and see how many more you would need if all were usable. This check leaves the queue untouched. The count can change as jobs age, enter the regular shortlist or arrive from the scheduled feeds. Run `uv run --offline --no-sync jobagent reviews --practice` if you want to keep going past Discord's daily target. Enter two whole numbers for work and fit, in that order. For example, enter `9 6 Missing production ownership`. The note is optional. Enter `p` to pass or `q` to pause. The terminal stops at the initial dataset goal or when it runs out of jobs.
 
 ```sh
 uv run --offline --no-sync jobagent reviews --inventory

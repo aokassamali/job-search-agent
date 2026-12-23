@@ -124,10 +124,10 @@ async def _run(pipeline: Pipeline, settings, once: bool) -> bool:
 
 
 def run_service(pipeline: Pipeline, *, once: bool) -> bool:
-    from jobagent.review_web import service_desk
+    from jobagent.review_web import service_site
     settings = replace(load_discord_settings(os.environ), zone=pipeline.schedule.zone)
-    with scheduler_lock(pipeline.db), service_desk(pipeline.db, pipeline.config, once=once) as web:
-        if web:
+    with scheduler_lock(pipeline.db), service_site(pipeline.db, pipeline.config, once=once) as web_practice:
+        if web_practice:
             settings = replace(settings, review_channel_id=None)
         try:
             return asyncio.run(_run(pipeline, settings, once))

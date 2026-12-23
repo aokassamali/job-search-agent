@@ -40,7 +40,7 @@ http://127.0.0.1:8791/
 
 The mention is limited to the configured owner. A zero count is omitted. If only verified stretches qualify, the notice calls them close matches. Follow-ups alone also trigger a mention. With nothing to report the bot sends **No matches today.** without a mention, followed by any shortfall or deferred scoring explanation.
 
-The link uses the saved local review port, or 8791 by default. It contains no access key. **This milestone changes delivery only.** The shared site and Today page are still pending. For now, use the [local application board](outreach.md#daily-use) to see delivered jobs. The review desk still uses its own private sign-in.
+The plain link uses the saved site port, or 8791 by default. A test message in the daily channel on 2026-12-22 confirmed that the link opens from Discord on the owner's PC. It contains no access key. After deployment, open the private link from `uv run --offline --no-sync jobagent site --link` in the same browser once. The morning link then opens the [application board](outreach.md#daily-use). **Practice** shares the sign-in. The Today page follows in Site 3.
 
 `jobagent status` shows the separate `post`, `contacts` and `notify` steps for a scheduled run. If Discord is offline, the jobs remain delivered. The scheduler retries the notice after 15 minutes during the same local day. It uses the saved message ID, a stable nonce and recent bot messages to avoid duplicates. It can recover earlier picks without sending a backlog of daily notices.
 
@@ -53,7 +53,7 @@ uv run --locked jobagent select
 uv run --locked --env-file .env jobagent post
 ```
 
-`post` publishes today's picks, sends the notice if needed and listens for existing buttons until you press Ctrl+C. If the service is already running, use `jobagent post --once` with the same environment to refresh local picks and exit. Neither command creates or edits job cards. A repeat run leaves a successful notice alone.
+`post` publishes today's picks, sends the notice if needed and listens for existing buttons until you press Ctrl+C. If the service is already running, use `uv run --offline --no-sync --env-file .env jobagent post --once` to refresh local picks and exit. Neither command creates or edits job cards. A repeat run leaves a successful notice alone. Without the service, run `uv run --offline --no-sync jobagent site` separately to host the pages.
 
 For health reports, create a second private text channel such as `#board`, grant the four permissions above and put its numeric ID in `DISCORD_BOARD_CHANNEL_ID` in `.env`. Leaving the value blank keeps health reports local. See the [WSL scheduling guide](scheduling.md).
 
@@ -85,7 +85,7 @@ The ratings export excludes the posting body unless you add `--with-posting`. It
 
 ## Blind review setup
 
-For one posting at a time, use the [local review desk](reviews.md#local-review-desk). Web mode keeps the daily Discord channel active and disables separate practice messages. The setup below is for collecting training examples in Discord instead.
+For one posting at a time, use [Practice](reviews.md#local-review-desk). Web mode keeps the daily Discord channel active and disables separate practice messages. The setup below enables practice in Discord. If you previously selected web practice, run `uv run --offline --no-sync jobagent reviews --interface discord` and restart the service. This preserves the site, private key and port.
 
 1. In your private Discord server create a regular text channel such as `#job-reviews`. Use a separate channel from daily recommendations and run health. Give the same bot View Channel, Read Message History, Send Messages and Embed Links. Enable Developer Mode in Discord settings if needed, then right-click the channel and copy its ID.
 2. In the WSL clone run `nano .env` and add `DISCORD_REVIEW_CHANNEL_ID=123456789012345678` using the actual channel ID. Save with Ctrl+O, Enter, Ctrl+X. Keep the existing owner ID, token and other settings.
@@ -125,7 +125,7 @@ For particularly revealing examples, tap **Show résumé excerpts** before answe
 
 Aim for at least two judgments on 120 jobs. An all-skipped set leaves room for a new one. Short or unclear postings may have too little usable text. Requirements also lets you add checks to an independently rated job that did not receive an automatic invitation. The queue never blocks on optional checks. If a job has since been delivered as a recommendation, earlier blind judgments are preserved but further checks are disabled.
 
-You can still review an earlier card after the next day starts. It counts for the day it was drawn. A practice rating or pass stays separate from an application. Log actual applications on the local board or with `jobagent applied`. The [evaluation guide](reviews.md) explains how to check progress and export labels.
+You can still review an earlier card after the next day starts. It counts for the day it was drawn. A practice rating or pass stays separate from an application. Log actual applications on the local board or with `uv run --offline --no-sync jobagent applied`. The [evaluation guide](reviews.md) explains how to check progress and export labels.
 
 ## Private contact research
 

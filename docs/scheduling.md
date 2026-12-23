@@ -48,6 +48,14 @@ The installer enables a systemd service for your Linux user and registers a Wind
 
 If the installer reports that the user service manager is unavailable, check `systemctl --user status` in Ubuntu. For a distribution with systemd disabled, add `systemd=true` under `[boot]` in `/etc/wsl.conf`. Save any work in other WSL sessions, run `wsl --shutdown` in Windows PowerShell, reopen Ubuntu, and rerun the installer. [Microsoft setup instructions](https://learn.microsoft.com/en-us/windows/wsl/systemd)
 
+## Local site
+
+After rollout, `jobagent.service` and `jobagent serve` host the application board and Practice on `127.0.0.1` at the saved port (default 8791). The one-shot commands `jobagent run` and `jobagent serve --once` check due work without starting the site. A busy port produces one warning. The listener retries every minute in the background while search, delivery and Discord continue.
+
+Run `uv run --offline --no-sync jobagent site --link` and open the full private link once on this PC. The service keeps the key and port from an existing `data/agent.review-web.json`. An older file selects web practice. On first use without a file, the service creates an owner-only file and keeps Discord practice. To change the port, use `uv run --offline --no-sync jobagent reviews --interface discord --port 8794` or select `web` in the same command. Restart the service and sign in at the new address. Switching interfaces never removes the site.
+
+To run just the site in the terminal, use `uv run --offline --no-sync jobagent site`. It prints the saved link and exits if the same site is already answering, and reports a conflict if another program owns the port. `uv run --offline --no-sync jobagent site --demo` runs separately on port 8793 with temporary fictional data.
+
 ## What happens after downtime
 
 - The scheduler records each stage in SQLite. After a restart it reuses completed fetches, scores, ranks, local deliveries and notice receipts. A second service for the same database exits with a message.
