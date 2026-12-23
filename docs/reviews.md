@@ -9,7 +9,7 @@ Use the full description, including any additional requirements. A score of 8 or
 
 ## Local review desk
 
-Choose **Practice** on the [local site](outreach.md#daily-use) or open `http://127.0.0.1:8791/practice` after signing in. Both pages work with either practice setting. To stop scheduled practice messages and interactions in Discord after the site is deployed, run these commands from the installed WSL checkout.
+Choose **Practice** on the [local site](outreach.md#daily-use) or open `http://127.0.0.1:8791/practice` after signing in. Today, Board and Practice share the sign-in and work with either practice setting. To stop scheduled practice messages and interactions in Discord after the site is deployed, run these commands from the installed WSL checkout.
 
 ```sh
 uv sync --locked
@@ -29,7 +29,7 @@ The service binds to `127.0.0.1` on port 8791 by default. The practice setting, 
 
 Leave the review channel setting in place. Older Discord messages stay in the channel. The daily notice and existing shortlist buttons continue working. Switch back with `uv run --offline --no-sync jobagent reviews --interface discord` and restart the service. The site, saved sign-in and ratings remain available.
 
-To host both pages in a terminal, use `uv run --offline --no-sync jobagent site`. The `reviews --web` subcommand is an alias. Both use the saved key and port and leave the practice setting unchanged. If the service is already hosting the site, the command prints the private link and exits. For a disposable practice queue with fictional jobs and résumé excerpts, use `uv run --offline --no-sync jobagent site --demo`.
+To host the site in a terminal, use `uv run --offline --no-sync jobagent site`. The `reviews --web` subcommand is an alias. Both use the saved key and port and leave the practice setting unchanged. If the service is already hosting the site, the command prints the private link and exits. For a disposable practice queue with fictional jobs and résumé excerpts, use `uv run --offline --no-sync jobagent site --demo`.
 
 ## How the examples are selected
 
@@ -39,7 +39,7 @@ A typical draw includes two jobs a point or two below the fit cutoff, a differen
 
 SQLite freezes the text and the available agent scores at draw time. It deduplicates normalized employer and title pairs and identical descriptions. An unscored job can still get owner labels. If the agent assigned the other track and skipped résumé scoring, its placeholder fit value is excluded from comparisons.
 
-Reserved and delivered picks and close matches are excluded from blind practice. Practice never returns model scores, sampling groups or split assignments. History and Edit show your own ratings. If you log an application for an opening already drawn for Practice, the board withholds the model scores until you rate it or choose **Can’t judge**.
+Reserved and delivered picks and close matches are excluded from blind practice. Practice never returns model scores, sampling groups or split assignments. History and Edit show your own ratings. If a job already drawn for Practice appears on Today or Board, its model scores stay hidden until you rate it or choose **Can’t judge**. This includes Today cards, the saved job detail and Board rates. Today also omits scoring explanations and gaps during the blind review. Recording an application, a contact or a skip never completes that review.
 
 ## Reading a practice job in Discord
 

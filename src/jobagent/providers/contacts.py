@@ -7,6 +7,7 @@ import time
 import httpx
 
 from jobagent.db import connect_db
+from jobagent.privacy import contact_data
 from jobagent.sources.common import USER_AGENT
 
 
@@ -234,7 +235,8 @@ class Directory:
         try:
             key = operation, args, tuple(sorted(kwargs.items()))
             if key not in self._batch:
-                self._batch[key] = self.exa(*args) if name == "Exa" else self.monid(operation, **kwargs)
+                result = self.exa(*args) if name == "Exa" else self.monid(operation, **kwargs)
+                self._batch[key] = contact_data(result)
             return self._batch[key]
         except Unavailable as exc:
             self.notes.append(f"{label} {exc}")

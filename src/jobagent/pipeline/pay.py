@@ -157,7 +157,7 @@ def encode_bands(bands) -> str | None:
 
 
 def assess_salary(encoded: str | None, description: str, floor: float, markets: tuple[str, ...],
-                  location: str = "") -> tuple[str, str]:
+                  location: str = "", *, short=False) -> tuple[str, str]:
     bands = [Band(*row) for row in json.loads(encoded)] if encoded else list(text_bands(description))
     if encoded and any(b.hourly for b in bands):
         # Old records already contain annualized amounts. Recheck those in place
@@ -198,7 +198,7 @@ def assess_salary(encoded: str | None, description: str, floor: float, markets: 
         bands = applicable
         uncovered = bool(sites - covered)
     if not bands:
-        return "eligible", "Base pay undisclosed or unverified"
+        return "eligible", "Pay not listed" if short else "Base pay undisclosed or unverified"
 
     def state(b: Band) -> str:
         if b.low is not None and b.low >= floor:
@@ -220,6 +220,11 @@ def assess_salary(encoded: str | None, description: str, floor: float, markets: 
         amounts = f"${best.low:,.0f}"
     else:
         amounts = f"${best.low:,.0f}–${best.high:,.0f}"
+    if short:
+        label = amounts.replace("–", " to ") + (" annualized" if best.hourly else "")
+        if uncovered and verdict == "below":
+            return "eligible", "Pay not listed"
+        return "salary_below_floor" if verdict == "below" else "eligible", label
     note = " · range crosses your floor" if verdict == "overlap" and best.low is not None else ""
     if verdict == "overlap" and best.low is None:
         note = " · upper bound reaches your floor"

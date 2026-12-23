@@ -24,14 +24,15 @@ from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.pipeline import reviews
 from test_annotations import POST
-from test_outreach_drafts import suggestions
 from test_reviews import add, config
 
 
+TODAY = "/api/today"
 TRACKER = "/api/tracker"
 PRACTICE = "/api/practice"
-PAGES = ("/", "/practice")
-ASSETS = ("/site.css", "/site.js", "/tracker.css", "/tracker.js", "/practice.css", "/practice.js")
+PAGES = ("/", "/board", "/practice")
+ASSETS = ("/site.css", "/site.js", "/today.css", "/today.js",
+          "/tracker.css", "/tracker.js", "/practice.css", "/practice.js")
 TEST_KEY = "synthetic-test-token"
 
 
@@ -77,7 +78,8 @@ def test_loopback_permissions_and_packaged_assets(database, config, suggestions,
             assert all(secret not in page.text for secret in (TEST_KEY, "Ada Example", suggestions.profile))
             assert "innerHTML" not in page.text
             if path in PAGES:
-                assert 'href="/practice"' in page.text and 'href="/"' in page.text
+                assert all(f'href="{route}"' in page.text for route in PAGES)
+                assert '<code class="command">uv run' in page.text
                 assert 'src="/site.js"' in page.text
                 for flag in ("--link", "--demo"):
                     assert f"uv run --offline --no-sync jobagent site {flag}" in page.text
@@ -88,7 +90,7 @@ def test_loopback_permissions_and_packaged_assets(database, config, suggestions,
             for bad in ({"Host": "localhost"}, {"Origin": "null"}, {"Origin": "https://example.org"}):
                 assert http.get(path, headers=bad).status_code == 404
             assert http.post(path, json={"action": "list"}).status_code == 404
-        for path in ("/api", TRACKER, PRACTICE, "/agent.db", "/data/master_resume.yaml", "/.env", "/desk.js",
+        for path in ("/api", TODAY, TRACKER, PRACTICE, "/agent.db", "/data/master_resume.yaml", "/.env", "/desk.js",
                      "/site/", "/site.html", "/practice.html", "/%2e%2e/agent.db", "/?key=" + TEST_KEY):
             assert http.get(path).status_code == 404
         assert http.post("/api", json={"action": "list"}).status_code == 404
@@ -96,7 +98,8 @@ def test_loopback_permissions_and_packaged_assets(database, config, suggestions,
     assert TEST_KEY not in caplog.text and "Ada Example" not in caplog.text
 
 
-@pytest.mark.parametrize("api,action,other", [(PRACTICE, "next", "list"), (TRACKER, "list", "next")])
+@pytest.mark.parametrize("api,action,other", [(PRACTICE, "next", "list"), (TRACKER, "list", "next"),
+                                             (TODAY, "list", "next")])
 def test_api_access_and_action_isolation(database, config, add, api, action, other):
     add(1, now=datetime.now(UTC))
     with client(database, config) as http:
@@ -129,9 +132,10 @@ def test_api_access_and_action_isolation(database, config, add, api, action, oth
         response = http.post(api, json=payload)
         assert response.status_code == 200
         protected(response)
-        other_api = TRACKER if api == PRACTICE else PRACTICE
-        assert http.post(other_api, json=dict(action="rate" if api == PRACTICE else "log", id=1,
-                                             work=8, fit=7, urls="https://example.org/1")).status_code == 400
+        actions = {PRACTICE: "rate", TRACKER: "log", TODAY: "detail"}
+        for endpoint in actions.keys() - {api}:
+            assert http.post(endpoint, json=dict(action=actions[api], id=1, work=8, fit=7,
+                                                 urls="https://example.org/1")).status_code == 400
 
 
 def practice(http, action, **fields):
@@ -210,8 +214,7 @@ def test_authenticated_dashboard_and_cli(database, config, suggestions, monkeypa
         snapshot = http.post(TRACKER, json={"action": "list"}).json()
         assert snapshot["zone"] == "America/Los_Angeles" and len(snapshot["contacts"]) == 2
         lead = next(p for p in snapshot["contacts"] if p["profile"] == suggestions.profile)
-        data = http.post(TRACKER, json={"action": "draft", "ref": "1", "id": lead["id"]}).json()
-        assert "Hi Ada" in data["message"]
+        assert http.post(TRACKER, json={"action": "draft", "ref": "1", "id": lead["id"]}).status_code == 400
         request = dict(action="outreach", id=lead["id"], version=lead["version"], value="contacted",
                        channel="email", receipt="abc-12345")
         for _ in range(2):
@@ -534,19 +537,44 @@ def test_demo_subprocess_isolation_and_fictional_actions(tmp_path, sample_data):
                 assert any(j["tier"] == "stretch" for j in jobs)
                 assert len({j["state"] for j in jobs if j["applied"]}) >= 3
                 assert any(p["dueNow"] and p["name"] for p in board["contacts"])
-                lead = next(p for p in board["contacts"] if p["available"])
-                assert lead["profile"] and lead["email"].endswith("@example.com")
+                lead = next(p for p in board["contacts"] if p["available"] and p["email"])
+                assert lead["profile"] and lead["email"].endswith(".example.com")
                 data = dict(ref=str(lead["job_id"]), id=lead["id"])
                 research = http.post(TRACKER, json=dict(action="research", **data)).json()
-                draft = http.post(TRACKER, json=dict(action="draft", **data)).json()
-                assert "Demo" in research["notice"] and lead["name"].split()[0] in draft["message"]
-                assert all(draft[k] for k in ("email", "subject", "connection"))
+                assert "Demo" in research["notice"] and lead["name"] in research["notice"]
+                assert http.post(TRACKER, json=dict(action="draft", **data)).status_code == 400
+                responses = [board, research]
+
+                def today(action, **values):
+                    result = http.post(TODAY, json=dict(action=action, **values))
+                    assert result.status_code == 200
+                    responses.append(result.json())
+                    return responses[-1]
+
+                assert len(today("list")["picks"]) == 3
+                assert today("detail", id=1)["people"][0]["x"]
+                assert not today("detail", id=2)["people"][0]["email"]
+                assert not today("detail", id=3)["people"]
+                today("add", id=3, name="Example Person", email="person@example.org",
+                      profile="https://www.linkedin.com/in/example-person")
+                person = today("detail", id=3)["people"][0]
+                assert person["profile"].startswith("https://example.org/")
+                today("edit", id=3, contact=person["id"], version=person["version"], field="x", value="@example")
+                person = today("detail", id=3)["people"][0]
+                assert person["x"] == "example"
+                today("contacted", id=3, contact=person["id"], version=person["version"], channel="X",
+                      receipt="demo-contact")
+                for action in ("applied", "later", "skip"):
+                    saved = today(action, id=1, receipt="demo-" + action, reason="pay")
+                    today("undo", id=1, receipt=saved["undo"])
+                for action in ("research", "draft", "log", "next"):
+                    assert http.post(TODAY, json={"action": action}).status_code == 400
                 assert http.post(TRACKER, json={"action": "log", "urls": "https://outside.invalid/jobs/1"}).status_code == 400
                 assert practice(http, "history")["history"]
                 pending = practice(http, "pending")
                 assert practice(http, "evidence", id=pending["item"]["id"], **pending["check"])["options"]
                 seen = set()
-                responses = [board, research, draft, pending]
+                responses.append(pending)
                 for _ in range(3):
                     item = practice(http, "next")["item"]
                     employer = practice(http, "employer", id=item["id"])

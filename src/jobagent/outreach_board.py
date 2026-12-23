@@ -1,18 +1,15 @@
 """Authenticated personal board. No discovery, scoring, messages or label collection."""
 from collections import defaultdict
 from datetime import UTC, datetime
-import json
 import re
 import sqlite3
 from urllib.parse import urlsplit
 
-from jobagent import applications, outreach
+from jobagent import applications, contact_cards, outreach
 from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.outreach_metrics import summary
-from jobagent.pipeline import contacts, drafts
-from jobagent.pipeline.contact_rank import Contact, opening_key
+from jobagent.pipeline import contacts
 from jobagent.pipeline.freshness import row_age
-from jobagent.pipeline.professional import profile
 
 
 _JOBS = """
@@ -82,6 +79,7 @@ def _job(row, history, now, zone):
                 pasted=bool(row.get("pasted", True)), work=row.get("work"), fit=row.get("fit"),
                 state=state, history=history, applied=str(stamp.date()) if stamp else None, shown=shown,
                 timing=timing, age=age, eligibleAtApplication=eligible, method=method, closed=closed,
+                skipped=bool(row.get("skipped")),
                 active=bool(row.get("status") == "active" and row.get("retry_after", 0) > now.timestamp()),
                 posted=row.get("posted_at"))
 
@@ -94,37 +92,14 @@ def _links(db, jobs, now):
         histories[link].append(dict(action=action, stamp=stamp))
     for link, value in db.execute("SELECT link,value FROM contact_feedback ORDER BY id"):
         feedback[link].append(value)
-    cached, slots = {}, {}
-    for row in db.execute("""SELECT c.job_id,c.result,j.url,j.company,j.title,j.raw_text,j.posted_at
-                            FROM contact_cache c JOIN jobs j ON c.job_id=j.id WHERE c.retry_after>?""",
-                          (now.timestamp(),)):
-        job = row["job_id"]
-        key = opening_key(row)
-        for i, lead in enumerate(Contact(**json.loads(row["result"])).choices()):
-            if lead.opening_key != key:
-                continue
-            cached[job, lead.profile] = lead
-            slots[job, lead.profile] = i
     result = []
-    rows = db.execute("""SELECT o.*,p.profile FROM contact_openings o JOIN contact_people p
-                       ON p.id=o.person ORDER BY o.id DESC""")
-    for row in rows:
-        item = dict(row)
-        ident, job = row["id"], row["job_id"]
-        record = jobs[str(job)]
-        lead = cached.get((job, row["profile"]))
-        available = bool(lead and record["method"] and record["active"]
-                         and row["state"] in ("suggested", "reviewed")
-                         and row["profile"] not in outreach.excluded(db, job))
-        if row["state"] == "dismissed":
-            lead = None
+    for item in contact_cards.entries(db, now):
+        ident = item["id"]
+        job = jobs[str(item["job_id"])]
+        if job["closed"] or job["skipped"]:
+            item["available"] = False
         item.update(history=histories[ident], feedback=feedback[ident], dueNow=ident in due,
-                    due=row["due"] if ident in pending else None, available=available,
-                    profile=profile({"url": row["profile"]}), shared=json.loads(row["shared"]))
-        if lead:
-            item["slot"] = slots[job, lead.profile]
-            item.update(name=lead.name, role=lead.role, email=lead.email if available else "", note=lead.note,
-                        angle=lead.angle, evidence=lead.evidence, breakdown=lead.breakdown, shared=lead.shared)
+                    due=item["due"] if ident in pending else None)
         result.append(item)
     return sorted(result, key=lambda p: (not p["dueNow"], p.get("slot", 2)))
 
@@ -181,7 +156,7 @@ def respond(path, zone, data, *, now=None):
             saved = outreach.update(path, _number(data, "id"), version, value, receipt, now=now, zone=zone,
                                     channel=data.get("channel", "unspecified"))
         notice = "Saved." if saved else "Already recorded or changed elsewhere. Review the refreshed entry."
-    elif action in ("research", "draft"):
+    elif action == "research":
         if not isinstance(ref, str) or not ref.isdecimal():
             raise ValueError("No linked opening.")
         current = snapshot(path, now, zone)
@@ -190,15 +165,8 @@ def respond(path, zone, data, *, now=None):
             raise ValueError("No recent, eligible opening. Check its date and status.")
         manual = job["method"] == "manual"
         key = int(ref)
-        if action == "research":
-            result = contacts.manual(path, key, zone) if manual else contacts.research(path, [key], zone)[0]
-            notice = " · ".join(filter(None, ("Research complete" if result.profile else result.note, result.issues)))
-        else:
-            ident = _number(data, "id")
-            lead = next((p for p in current["contacts"] if p["id"] == ident and str(p["job_id"]) == ref), None)
-            if not lead:
-                raise ValueError("Contact not available.")
-            return drafts.prepare(path, key, lead["profile"], zone, manual=manual, now=now)
+        result = contacts.manual(path, key, zone) if manual else contacts.research(path, [key], zone)[0]
+        notice = " · ".join(filter(None, ("Research complete" if result.profile else result.note, result.issues)))
     elif action != "list":
         raise ValueError("Unknown board request.")
     return dict(snapshot(path, now, zone), notice=notice)

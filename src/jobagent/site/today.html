@@ -1,0 +1,29 @@
+<main>
+  <header>
+    <h1 id="headline"></h1>
+    <p id="date" class="muted"></p>
+  </header>
+  <a href="/board" class="notice" id="notice" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5v.1M12 3 2.5 20h19z"/></svg>
+    <span id="needs"></span><span>Open Board</span>
+  </a>
+  <div id="picks" class="picks" aria-label="Today's jobs"></div>
+  <div id="detail" class="detail"></div>
+  <section id="earlier" hidden>
+    <h3>Earlier picks you haven't decided on</h3>
+    <div class="panel" id="rows"></div>
+  </section>
+  <div id="previous" hidden></div>
+</main>
+<dialog id="dialog" aria-labelledby="prompt">
+  <form id="editor" class="stack">
+    <h2 id="prompt"></h2>
+    <div id="fields" class="stack"></div>
+    <p id="problem" role="alert"></p>
+    <div class="row">
+      <button type="button" id="cancel">Cancel</button>
+      <button type="submit" class="primary" id="save">Save</button>
+    </div>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>

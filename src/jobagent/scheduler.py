@@ -89,6 +89,17 @@ def read_stages(db: Path, day: date) -> dict[str, Stage]:
                 for kind, status, counts, error, start, end in rows}
 
 
+def empty_message(stages):
+    """The same short delivery explanation on Discord and Today."""
+    lines = ["No matches today."]
+    if "post" in stages and (reason := stages["post"].counts.get("shortfall")):
+        lines.append(reason)
+    if deferred := len(deferred_scores(stages)):
+        label = "posting was" if deferred == 1 else "postings were"
+        lines.append(f"{deferred} {label} deferred until the next nightly run.")
+    return "\n".join(lines)
+
+
 def deferred_scores(stages: dict[str, Stage]) -> dict[int, str]:
     """A posting that exhausted its attempts stays out of every remaining page this night."""
     return {

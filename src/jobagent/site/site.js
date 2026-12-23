@@ -1,6 +1,6 @@
 "use strict";
 
-// Both pages share this origin and the original review desk's saved key.
+// All pages share this origin and the original review desk's saved key.
 const site = (() => {
   // Pasting a private link into the same tab can change only the fragment.
   window.addEventListener("hashchange", () => {

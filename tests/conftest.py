@@ -43,3 +43,29 @@ def database(tmp_path: Path) -> Path:
     path = tmp_path / "agent.db"
     initialize_db(path)
     return path
+
+
+@pytest.fixture
+def suggestions(database, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from contact_scenarios import CASES, person
+    from jobagent import applications, outreach
+    from jobagent.db import SCORE_REVISION, connect_db
+    from jobagent.pipeline import contacts
+
+    now = datetime.now(UTC)
+    job = next(c[1] for c in CASES if c[0] == "two reasons")
+    with connect_db(database) as db:
+        db.execute("""INSERT INTO jobs(id,source,company,title,raw_text,url,dedupe_key,posted_at)
+                    VALUES(1,'lever',?,?,?,?,'alpha',?)""", (job["company"], job["title"], job["raw_text"],
+                    job["url"], (now - timedelta(hours=4)).isoformat()))
+        db.execute("INSERT INTO picks VALUES(1,?,'ds',1,NULL,?,?)",
+                   (str(now.astimezone(outreach.ZONE).date()), SCORE_REVISION, now.isoformat()))
+        db.execute("INSERT INTO job_availability VALUES(1,?,'active','link',?,?,?)",
+                   (job["url"], job["url"], now.timestamp(), now.timestamp()+3600))
+        applications.index_link(db, 1, job["url"])
+    monkeypatch.setenv("MONID_API_KEY", "fixture")
+    monkeypatch.setattr(contacts.Directory, "read", lambda self, kind, *a, **kw:
+                        [person("Data Scientist, Credit Risk"), person("Data Science Recruiter", "bob")]
+                        if kind.endswith("/search") else [])
+    return contacts.research(database, [1], outreach.ZONE)[0]

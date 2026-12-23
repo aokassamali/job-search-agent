@@ -15,22 +15,13 @@ from zoneinfo import ZoneInfo
 import discord
 
 from jobagent import applications, outreach
-from jobagent.db import card_job, save_discord_feedback
-from jobagent.pipeline import annotations, contacts, drafts, reviews
+from jobagent.db import SKIP_REASONS, card_job, save_discord_feedback
+from jobagent.pipeline import annotations, contacts, reviews
 from jobagent.pipeline.filters import load_filter_policy
 from jobagent.review_reader import escape, posting_pages, posting_preview
-from jobagent.scheduler import Night, deferred_scores, read_stages
+from jobagent.scheduler import Night, empty_message, read_stages
 
 
-_SKIP_REASONS = {
-    "too_senior": "Too senior",
-    "too_junior": "Too junior",
-    "wrong_work": "Wrong kind of work",
-    "company": "Company",
-    "location": "Location",
-    "pay": "Pay",
-    "other": "Other",
-}
 _ACTION_LABELS = {"applied": "Applied", "skip": "Skipped", "later": "Later"}
 _NO_MENTIONS = discord.AllowedMentions.none()
 _CHECK_CLAIM = "jobagent:check:claimed"
@@ -248,13 +239,7 @@ def _daily_notice(db_path, settings, now):
     if due := len(outreach.inbox(db_path, now)):
         parts.append("1 follow-up due." if due == 1 else f"{due} follow-ups due.")
     if not parts:
-        lines = ["No matches today."]
-        if reason := counts.get("shortfall"):
-            lines.append(reason)
-        if deferred := len(deferred_scores(stages)):
-            label = "posting was" if deferred == 1 else "postings were"
-            lines.append(f"{deferred} {label} deferred until the next nightly run.")
-        return "\n".join(lines), _NO_MENTIONS
+        return empty_message(stages), _NO_MENTIONS
 
     try:
         port = review_web.access(db_path).port
@@ -404,9 +389,10 @@ class FollowUps(discord.ui.View):
 
     def content(self):
         item = self.due[0]
+        person = f"<{item['profile']}>" if item["profile"] else _display(item["name"] or "Saved contact", 85)
         return (f"**Follow-ups due · {len(self.due)}**\n"
                 f"{_display(item['company'], 80)} · {_display(item['title'], 100)}\n"
-                f"<{item['profile']}>\nYou decide whether to send a follow-up.")
+                f"{person}\nYou decide whether to send a follow-up.")
 
     async def handle(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -477,7 +463,7 @@ def _contact_text(lead, index=0):
     lines = [f"**{'Alternative' if index else 'Primary'} · {_display(lead.name, 85)}**",
              _display(" · ".join(filter(None, (lead.role, lead.employer))), 250),
              _display(lead.note, 210), f"Profile ({lead.sources}) · <{lead.profile}>",
-             f"Provider-verified work email · {lead.email}" if lead.email else "No verified work email."]
+             f"Email · {lead.email}" if lead.email else "No saved email."]
     if lead.shared:
         lines.append("Shared background · " + _display(", ".join(lead.shared), 120))
     for item in lead.evidence:
@@ -502,7 +488,7 @@ class ContactReceipt(discord.ui.View):
             self.remove_item(self.switch)
         elif index:
             self.switch.label = "Primary"
-        menu = discord.ui.Select(placeholder="Correct, dismiss or give feedback", row=2,
+        menu = discord.ui.Select(placeholder="Correct, dismiss or give feedback", row=1,
                                  options=[discord.SelectOption(label=v.capitalize(), value=v) for v in outreach.FEEDBACK])
         menu.callback = self.feedback
         self.menu = menu
@@ -542,31 +528,6 @@ class ContactReceipt(discord.ui.View):
         except (OSError, sqlite3.Error, ValueError):
             note = "Could not save contact feedback."
         await self.finish(interaction, note)
-
-    async def draft(self, interaction, channel):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            data = await asyncio.to_thread(drafts.prepare, self.db_path, self.job_id, self.profile, self.settings.zone)
-            subject = data["subject"] + "\n\n" if channel == "email" else ""
-            fact = f" · résumé fact {_display(data['fact'], 64)}" if data["fact"] else ""
-            body = _display(data[channel], 1500) if channel == "connection" else "\n".join(
-                _display(line, 1200) for line in data[channel].splitlines())
-            content = f"**Copy and edit · {data['status']}{fact}**\n{_display(subject, 80)}\n{body}"
-        except (OSError, sqlite3.Error, ValueError):
-            content = "No current draft available. Reopen Contact on the job card."
-        await self.finish(interaction, content)
-
-    @discord.ui.button(label="Connection", row=1)
-    async def connection(self, interaction, button):
-        await self.draft(interaction, "connection")
-
-    @discord.ui.button(label="LinkedIn DM", row=1)
-    async def message(self, interaction, button):
-        await self.draft(interaction, "message")
-
-    @discord.ui.button(label="Email draft", row=1)
-    async def email(self, interaction, button):
-        await self.draft(interaction, "email")
 
 
 async def _open_contact(interaction, path, settings, job_id, preferred=None):
@@ -639,13 +600,13 @@ class SkipReasons(discord.ui.View):
 
     @discord.ui.select(
         placeholder="Reason for skipping",
-        options=[discord.SelectOption(label=label, value=key) for key, label in _SKIP_REASONS.items()],
+        options=[discord.SelectOption(label=label, value=key) for key, label in SKIP_REASONS.items()],
     )
     async def choose(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         reason = select.values[0]
         if reason == "other":
             await interaction.response.send_modal(SkipNote(self.db_path, self.settings, self.job_id))
-        elif reason in _SKIP_REASONS:
+        elif reason in SKIP_REASONS:
             await _record(interaction, self.db_path, self.job_id, "skip", reason=reason)
         else:
             await interaction.response.send_message("Choose one of the listed skip reasons.", ephemeral=True)

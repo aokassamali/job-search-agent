@@ -618,3 +618,66 @@ No tests were removed. The first three moved from `tests/test_review_web.py`, th
 - That run found that a private link pasted into a locked tab did nothing. Both pages now reload when a non-empty fragment arrives. A second run confirmed the fix on both pages and covered the résumé picker, a saved check, editing a rating and the fictional contact draft.
 - The owner has not tried the shared site yet.
 - The board still includes its existing Outcomes tab. Today and the contact card are Site 3. Applied, People, Archive, the new Outcomes page and revised follow-ups are Site 4. The live installation, service, Discord and private data were untouched during Site 2. Rollout remains deferred until after Site 4.
+
+## Site 3 · Today and contact card
+
+The owner approved the design on 2026-12-22 with pay on the top cards, copyable email, optional X profiles, no phone numbers in contact records and no message drafts. The phone restriction leaves posting text and personal notes unchanged.
+
+- Today opens at `/`. The existing Board moved to `/board` and Practice stays at `/practice`. All three use the same private access rules. The due count opens Board and disappears at zero. The locked page gives the command its own line.
+- Today uses the original local pick date and the preceding 14 calendar days, including the fourteenth day. Earlier open jobs stay available after **Later**. The list shows pay from the existing salary check. Opening a job loads the saved description and evidence. Scores and explanations stay hidden while a Practice draw is blind.
+- The site and earlier Discord buttons share one decision write path. A retry uses the original receipt even after undo. Undo checks for a later decision, application status, linked application or outreach before removing the one feedback row.
+- Contact cards use existing provider responses and saved alternatives. A provider must return an X handle or profile on a record with the same LinkedIn identity. A manually entered email or X takes precedence across lookups. Clearing one keeps the field blank. **I reached out** records a channel and uses the existing five-business-day follow-up. The composer and draft buttons are gone. Old feedback remains readable.
+- Schema 28 separates contact details from request caching. Untouched suggestions expire after seven days. Applying, contacting someone or adding or editing details keeps the card until 90 days after rejection, withdrawal or acceptance. Cleanup checks all linked jobs and preserves aggregate outcome history.
+
+### Site 3 test changes
+
+The shared `suggestions` fixture moved from `tests/test_outreach_drafts.py` to `tests/conftest.py` and uses the current local pick date so it also exercises Today. Two tests were removed and nine were changed or moved.
+
+| Existing test | Change and reason |
+| --- | --- |
+| `test_fact_boundaries_application_and_copy_variants` | Removed with the draft composer. There are no message variants or application-specific templates to check. |
+| `test_outage_and_hostile_material_never_quoted` | Removed with the composer and its failure handling. Today has separate hostile posting and name coverage. |
+| `test_real_private_views_and_alternative_receipt` | Moved to `test_outreach_board.py`. Keeps owner access, alternative and receipt checks. Checks corrections, closed openings and the absence of draft buttons. |
+| `test_correction_and_replacement_no_labels` | Moved to `test_outreach_board.py` and uses its time zone. Keeps correction, replacement and rating isolation coverage. |
+| `test_changed_posting_invalidates_cache_without_extra_exa` | Checks Board availability after a posting changes. The former draft action no longer exists. |
+| `test_reuse_alternative_and_keep_aggregate_after_expiry` | Expects the applied job to keep the promoted contact after the request cache expires. |
+| `test_upgrade_keeps_delivery_and_owner_history` | Expects schema 28 after upgrading delivery history. |
+| `test_loopback_permissions_and_packaged_assets` | Checks Today, the relocated Board, navigation, the locked command and the new assets. |
+| `test_api_access_and_action_isolation` | Runs the access and malformed request checks on `/api/today` too and checks that actions cannot cross endpoints. |
+| `test_authenticated_dashboard_and_cli` | Expects the retired draft request to fail while retaining the Board, receipt and CLI checks. |
+| `test_demo_subprocess_isolation_and_fictional_actions` | Exercises Today, manual contact details, X, outreach, decisions and undo inside the demo audit. Checks fictional URLs and rejects the old draft action. |
+
+### Site 3 verification and hand checks
+
+- The review checked all four site scripts with `node --check` and ran the full offline suite in four parallel groups with separate temporary directories. All 1,083 tests passed with no skips. The groups passed 188, 230, 425 and 240 tests. The new `tests/test_site_today.py` accounts for 72 cases, including rollback and upgrade from schemas 24, 26 and 27. The existing Discord dependency emitted an `audioop` deprecation warning.
+- The sandbox blocked sockets, so temporary pipes carried loopback HTTP and asyncio wakeups. An initial restart check found a stale pipe in the temporary transport. The review corrected that transport, reran the restart and busy-port checks, then reran all four groups. The temporary transport was removed after the run.
+- The review exercised Today with simulated browser objects and the real handlers on a temporary demo database. The 25 requests covered loading and advancing, the earlier list, a lost response and retry, undo, the finished state, copy and blocked clipboard fallback, contact edits, alternatives, outreach and demo link isolation.
+- Before round 1, the review reran the full suite with real sockets. All 1,083 tests passed. The review drove the demo in a browser at 1440 and 1100 pixels in both light and dark themes. The page matched the approved design well.
+- Site 4 covers Applied, People, Archive, the new Outcomes page and the remaining follow-up rules. Gmail and any additional lookup provider remain later milestones. Rollout stays deferred until after Site 4. The live installation, service and private data were untouched.
+
+### Site 3 · Round 1
+
+1. The review fetched two previously scored postings with ten-digit requisition numbers. Phone filtering changed the text and both scores disappeared. A changed posting can also lose its pending pick. Restored the Site 2 handling of titles, companies, locations, descriptions, deduplication keys, Practice text and skip notes. Phone filtering is confined to contact records.
+2. The review found that numeric LinkedIn slugs and evidence links could disappear during lookup or upgrade. Contact cleanup now drops phone fields, preserves HTTP and HTTPS links and removes numbers from free text while keeping the rest of each excerpt.
+3. A closed posting blocked application logging and the contact card. Today now hides the apply link and keeps **I applied**, **Skip**, contact edits, adding someone and **I reached out** available. A final application outcome still stops outreach.
+4. **Later** previously blocked applying for the rest of the day. It still counts as decided in the headline, and the job can be opened, applied to or skipped the same day.
+5. Undo used to disappear with the six-second notice. The decision panel now offers **Undo** after reload while the original receipt is still valid. If the job has left the earlier list, **Last decision** reopens the panel. The skip notice no longer claims the choice is permanent.
+6. **Someone else** used to stop at the last suggestion. It now opens **Add someone** after the saved alternatives. A new contact appears first. The form checks for duplicate profiles, email addresses and X handles, and for matching names when a profile is missing.
+7. **Why it was picked** previously showed only posting lines. A supported check can now show a short excerpt from a cited fact in the résumé beside the site config. Missing files or facts leave the posting line alone. A blind Practice draw hides the whole explanation. The demo has matching citations.
+8. Today now explains gaps in plain sentences, labels shared background with a colon and uses letters for initials. Discord and report wording are unchanged.
+
+#### Round 1 test changes
+
+`tests/test_site_today.py` adds 24 cases. No tests were removed. The following existing tests changed.
+
+| Test | Reason |
+| --- | --- |
+| `test_numbers_removed_at_provider_and_posting_boundaries` | Renamed to `test_contact_numbers_removed_without_losing_urls_or_excerpts` for the corrected contact-only rule. Separate tests now verify unchanged postings, scores, pending picks, notes and Practice text. |
+| `test_schema_28_preserves_history_and_rolls_back_all_changes` | Exercise numeric profile and evidence URLs and partial excerpt cleanup on upgrades from 24, 26 and 27. |
+| `test_receipts_concurrent_retry_and_undo` | Check that a valid Undo receipt appears only in the matching detail and disappears after use. |
+| `test_refuse_stale_undo` | Check that a later change also removes the stale receipt from the detail. |
+| `test_saved_alternatives_only_and_contact_fields` | Check the transition to **Add someone**, the shared background label and letter-only initials. |
+| `test_delivered_cards_lazy_description_pay_and_evidence` | Verify the demo's posting line and matching résumé excerpt without fact IDs. |
+| `test_drawn_job_scores_and_reasons_blind_until_passed` | Verify that cited facts stay hidden during blind Practice and appear after a pass. |
+
+**Round 1 results are pending review.** Recheck the suite with real sockets and the demo controls in a browser.

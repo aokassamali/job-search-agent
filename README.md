@@ -4,9 +4,9 @@ A local job-search pipeline that finds up to three recent jobs a day that meet y
 
 ## Current checkpoint
 
-This branch saves deliveries locally and sends one Discord notice a day. One private site hosts the existing application board and Practice. The Today page and the rest of the redesign are still pending. Keep this branch separate from the live installation until the [planned rollout](docs/specs/site-first.md#milestones). Back up the database before upgrading to schema 27. Older releases cannot open it.
+This branch saves deliveries locally and sends one Discord notice a day. The private site opens on **Today**, with **Board** and **Practice** in the sidebar. Keep this branch separate from the live installation until the [planned rollout](docs/specs/site-first.md#milestones). Back up the database before upgrading to schema 28. Older releases cannot open it.
 
-For an offline preview, run `uv run --offline --no-sync jobagent site --demo` in this worktree. Open the private link printed in the terminal. The **Demo** label identifies fictional data on port 8793. Contact research, drafts and employer checks use canned responses. Ctrl+C removes the temporary database. The demo ignores `--data-dir`, the private environment file and provider keys.
+For an offline preview, run `uv run --offline --no-sync jobagent site --demo` in this worktree. Open the private link printed in the terminal. The **Demo** label identifies fictional data on port 8793. Contact research and employer checks use fictional results. LinkedIn, X and Apollo controls show a demo notice. Ctrl+C removes the temporary database. The demo ignores `--data-dir`, the private environment file and provider keys.
 
 The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It checks postings from the last 24 hours first. If fewer than three verified first-day matches meet both thresholds, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If first-day slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](sample_data/public_boards.yaml)
 
@@ -64,11 +64,15 @@ Once the shared site is deployed, the WSL service hosts it on `127.0.0.1:8791` b
 uv run --offline --no-sync jobagent site --link
 ```
 
-Open the complete link once in the browser you use for Discord links. The browser removes the key from the address bar and remembers it after sign-in. Both **Board** and **Practice** use that key. The morning notice links to the board without a key. Keep the private link out of messages and screenshots.
+Open the complete link once in the browser you use for Discord links. The browser removes the key from the address bar and remembers it after sign-in. The morning notice links to **Today** at `/` without a key. **Board** at `/board` and **Practice** at `/practice` share the same sign-in. Keep the private link out of messages and screenshots.
 
 `uv run --offline --no-sync jobagent site` starts the site in the terminal. If the same site is already running, the command prints its link and exits. A different listener on that port produces an error. Use Ctrl+C to stop a site you started in the terminal. The `outreach` and `reviews --web` subcommands are aliases of `site`.
 
-**Log application** accepts public links. Search by company, role or person. Open **Check contacts** on a recent main pick or **Check & research** on an eligible linked application. Check the evidence, edit a draft and send it yourself. Record the channel and later outcomes separately. **Follow-ups due** shows the private reminder queue. The board's existing **Outcomes** tab includes counts, rates and sample sizes. No application or message is sent from this dashboard.
+On **Today**, open a pick to see pay, posting age, work and fit, supporting evidence and the saved description. When no pick qualified, the site shows any delivered close matches and their gaps. Open the employer page or posting to apply yourself. **I applied**, **Later** and **Skip** advance to the next job. Use **Undo** in the confirmation to reverse the last decision while it is still safe. Earlier undecided jobs stay available for 14 days, including jobs marked **Later**.
+
+The contact card shows the evidence for a suggestion. Copy the address, check the profile and write and send any message yourself. **I reached out** records LinkedIn, Email or X and starts the existing follow-up timer. Use **Add someone** when you find a person independently. The notice for due follow-ups opens Board.
+
+On **Board**, **Log application** accepts public links. Search by company, role or person. Open **Check contacts** on a recent main pick or **Check & research** on an eligible linked application. Check the evidence and record the channel and later outcomes separately. **Follow-ups due** shows the private reminder queue. The board's existing **Outcomes** tab includes counts, rates and sample sizes. No application or message is sent from this dashboard.
 
 See the [outreach guide and evaluation](docs/outreach.md) and [contact guide](docs/discord.md#private-contact-research).
 

@@ -4,6 +4,8 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from jobagent.privacy import PHONE
+
 AREAS = {
     "data science": r"data scien\w*|applied scien\w*",
     "analytics": r"analytics|data analys\w*|business intelligence|bi analyst",
@@ -32,7 +34,7 @@ UNSAFE = re.compile(r"[@<>\\\x00-\x1f]|https?:|www\.|\b(ignore|instructions?|sec
 
 
 def clean(value, size=100):
-    if not isinstance(value, str) or len(value) > size or UNSAFE.search(value):
+    if not isinstance(value, str) or len(value) > size or UNSAFE.search(value) or PHONE.search(value):
         return ""
     value = " ".join(value.split())
     return value if re.fullmatch(r"[\w .,'’&()+/–—|:·-]+", value) else ""

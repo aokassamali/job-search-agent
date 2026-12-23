@@ -335,7 +335,7 @@ def test_upgrade_keeps_delivery_and_owner_history(database, postings, version):
     assert applications.history(database) == history and len(history) == 1
     assert card_job(database, 111) == 1 and card_job(database, 333) == 3
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (27,)
+        assert db.execute("PRAGMA user_version").fetchone() == (28,)
         assert db.execute("SELECT job_id,rank,delivered_at FROM picks ORDER BY rank").fetchall() == [
             (1, 1, str(DAY)), (2, 2, None)]
         assert db.execute("SELECT job_id,rank,delivered_at FROM stretch_picks").fetchall() == [
