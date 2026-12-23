@@ -4,7 +4,7 @@ A job search assistant that runs on one PC. Overnight it searches job boards, sc
 
 It never applies to a job or messages anyone. The owner does both.
 
-![The Today page with three fictional picks, the reasons for the first one and a contact card](docs/images/today.png)
+![The Today page with three fictional picks, the main requirements of the first one and a contact card](docs/images/today.png)
 
 *All companies and people in the screenshots are fictional.*
 
@@ -41,7 +41,7 @@ After switching scorers, you can [release undecided Qwen picks](docs/setup.md#re
 - **Private by default.** The site listens only on the local machine and needs a key. Résumé, history and credentials stay out of the repository.
 - **Safe to change your mind.** Status changes are stored as history. Undo, two open tabs and repeated requests can't overwrite newer data.
 - **Few dependencies.** The site is plain HTML, CSS and JavaScript on Python's standard HTTP server, with no build step.
-- **Tested.** 1,227 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
+- **Tested.** 1,734 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
 
 ## How the scorer learns from ratings
 
