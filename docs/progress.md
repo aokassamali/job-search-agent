@@ -449,7 +449,7 @@ All 733 offline tests passed, including the upgrade from v16, a local browser ca
 
 Public checks verified the OAuth metadata and the unauthenticated MCP challenge. A public Next Play listing redirected to an Ashby job that renders its application controls in JavaScript. The original HTML check returned unverified. The updated check followed the redirect and confirmed the exact published employer, title and posting ID from the destination. Test cases cover an expired deadline, a hidden posting and conflicting IDs.
 
-Live authenticated search, response compatibility, and the number of new eligible roles still need a local employee grant. Follow [Connect Next Play](../README.md#connect-next-play), then check the first fetch and later coverage for repeat IDs, scored jobs and deliveries. The offline test did not use an account, send any résumé content or contact Discord.
+Live authenticated search, response compatibility, and the number of new eligible roles still need a local employee grant. Follow [Connect Next Play](setup.md#connect-next-play), then check the first fetch and later coverage for repeat IDs, scored jobs and deliveries. The offline test did not use an account, send any résumé content or contact Discord.
 
 ## Resume Next Play details from saved searches
 
@@ -767,3 +767,14 @@ No existing test was removed. The shared outreach tests moved from `test_outreac
 - All 30 upgrade cases passed in two parallel groups. All 1,227 tests passed in four parallel groups (324, 200, 321 and 382) with separate `--basetemp` folders. The sandbox blocked TCP. The suite used temporary pipes after fixing a stale simulated port in the test setup. Warnings concerned `audioop` and fork in a multithreaded process.
 - A temporary database created by the earlier schema 26 code with sample jobs upgraded to 29 with all counts intact and no foreign key errors. The site answered on the saved port. A separate rehearsal of the recovery commands refused a mismatched release and restored the matching snapshot while keeping the upgraded database and sidecars. Both used fake service controls.
 - **Passed review on 2026-12-22.** The review ran all 1,227 tests with real sockets. It then rehearsed the upgrade on a separate install with sample history, a real systemd user service and its own port. The older unit stopped with exit 143, the backup verified, every count matched, schema 26 moved to 29 and the site answered. A second run changed nothing. A site that failed to answer left the service stopped and printed the recovery steps.
+
+## Site rollout
+
+The owner approved the rollout after Site 4. On 2026-12-22 the live installation moved from schema 26 to 29 in one run.
+
+- The verified backup and the upgraded database had the same row count in all nine checked tables and the same number of applied jobs. There were no foreign key errors.
+- The service held its scheduler lock and stayed up without a restart or a warning in its log. All six pages opened in a browser on the live site with no script errors. The old Board address redirects to Applied.
+- That day's picks had already gone to Discord under the earlier release, so no second notice was sent. No application was old enough for an automatic rejection.
+- The former README is now the [setup guide](setup.md). The new README introduces the project with screenshots of the fictional demo.
+
+Still to check by hand: the first 07:00 notice and its link, the buttons on an earlier Discord card, the health message and practice delivery.
