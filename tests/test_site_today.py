@@ -11,7 +11,7 @@ import sqlite3
 import pytest
 
 from contact_scenarios import Replay, case, person
-from jobagent import applications, contact_cards, db as storage, demo, discord_bot, outreach, outreach_board, today
+from jobagent import applications, contact_cards, db as storage, demo, discord_bot, outreach, tracking, today
 from jobagent.db import SCORE_REVISION, connect_db, initialize_db
 from jobagent.pipeline import contacts, review_desk, reviews
 from jobagent.pipeline.contact_fields import handle
@@ -52,7 +52,7 @@ def test_delivered_cards_lazy_description_pay_and_evidence(database, act, monkey
     monkeypatch.setattr(today, "sections", lambda *a: pytest.fail("split on list"))
     listing = act()
     a, b, c = listing["picks"]
-    assert listing["day"] == str(DAY) and listing["due"] == 1
+    assert listing["day"] == str(DAY) and listing["due"] == 2
     assert (a["company"], a["title"], a["location"], a["age"], a["work"], a["fit"]) == (
         "Ribbon Works", "Product data scientist", "US remote", "Posted 6 hours ago", 9, 8)
     assert [x["pay"] for x in (a, b, c)] == ["$135,000 to $160,000", "$115,000 to $130,000", "Pay not listed"]
@@ -70,7 +70,7 @@ def test_delivered_cards_lazy_description_pay_and_evidence(database, act, monkey
         db.execute("UPDATE job_scores SET reason='Unverified',evidence='[\"fabricated\"]' WHERE job_id=1")
         db.execute("DELETE FROM job_scores WHERE job_id=3")
         db.execute("UPDATE contact_openings SET due=NULL")
-    assert act()["picks"][0]["pay"] == "from $141,000" and not act()["due"]
+    assert act()["picks"][0]["pay"] == "from $141,000" and act()["due"] == 1
     for job in (1, 3):
         item = act("detail", job)
         assert not item["why"] and not item["gaps"] and "Unverified" not in str(item)
@@ -157,6 +157,7 @@ def test_close_matches_only_when_no_main_and_empty_discord_reason(database, act)
     with connect_db(database) as db:
         db.execute("UPDATE stretch_picks SET delivered_at=NULL")
         db.execute("UPDATE contact_openings SET due=NULL")
+        db.execute("INSERT INTO older_applications VALUES ('15')")
         db.execute("INSERT INTO runs(kind,run_date,status,counts) VALUES('post',?,'succeeded',?)",
                    (str(DAY), json.dumps(dict(shortfall="Two openings closed.", deferred_scores={"9": "fixture"}))))
     notice, _ = discord_bot._daily_notice(database, discord_bot.DiscordSettings("fixture", 1, 2), NOW)
@@ -276,7 +277,7 @@ def test_receipts_concurrent_retry_and_undo(database, act, action):
     with connect_db(database) as db:
         assert db.execute("SELECT action,reason FROM feedback WHERE job_id=1").fetchall() == [
             (action, "pay" if action == "skip" else None)]
-    board = outreach_board.snapshot(database, NOW, ZONE)
+    board = tracking.snapshot(database, NOW, ZONE)
     assert bool(next(j for j in board["jobs"] if j["ref"] == "1")["applied"]) == (action == "applied")
     with pytest.raises(ValueError):
         act(action, 2, **data)
@@ -415,9 +416,9 @@ def test_add_person_contact_and_business_day_reminder(database, act, channel, mo
     with pytest.raises(ValueError):
         act("contacted", 3, channel=channel, receipt="morgan-contacted", **person_args(card))
     due = datetime(2026, 12, 29, 9, tzinfo=ZONE)
-    assert act(now=due - timedelta(seconds=1))["due"] == 1
-    assert act(now=due)["due"] == 2
-    entry = next(c for c in outreach_board.snapshot(database, due, ZONE)["contacts"] if c["job_id"] == 3)
+    assert act(now=due - timedelta(seconds=1))["due"] == 3
+    assert act(now=due)["due"] == 3
+    entry = next(c for c in tracking.snapshot(database, due, ZONE)["contacts"] if c["job_id"] == 3)
     assert entry["channel"] == channel and entry["dueNow"] and entry["due"] == due.timestamp()
     assert [e["action"] for e in entry["history"]] == ["contacted"]
 
@@ -521,7 +522,7 @@ def test_edit_refresh_clear_and_no_provider_numbers(database, suggestions, confi
         assert lead.email == card["email"] == ("" if clear else "saved+work@example.org")
         assert lead.x == card["x"] == ("" if clear else "owner_value")
         assert card["emailAdded"] == card["xAdded"] == (not clear)
-        board = outreach_board.snapshot(database, stamp, ZONE)
+        board = tracking.snapshot(database, stamp, ZONE)
         assert next(p for p in board["contacts"] if p["id"] == card["id"])["email"] == card["email"]
         with connect_db(database) as db:
             assert number not in str(list(db.iterdump()))
@@ -578,7 +579,7 @@ def test_refetch_requisition_preserves_scored_pending_pick_and_original_text(dat
     policy = load_filter_policy(config)
     detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
     assert detail["title"] == title and number in str(detail["sections"]) and "555-0199" in str(detail["sections"])
-    assert outreach_board.snapshot(database, NOW, ZONE)["jobs"][0]["title"] == title
+    assert tracking.snapshot(database, NOW, ZONE)["jobs"][0]["title"] == title
     today.respond(database, policy, dict(action="skip", reason="other", note=body,
                                         receipt="saved-note", id=1), now=NOW)
     with connect_db(database) as db:
@@ -622,22 +623,22 @@ def test_separate_card_lifetime_and_event_counts(database, act, condition):
         act("contacted", job, channel="email", receipt="email-sent", **person_args(lead))
     future = NOW + timedelta(days=100)
     contacts.warm(database, future, ZONE)
-    board = outreach_board.snapshot(database, future, ZONE)
+    board = tracking.snapshot(database, future, ZONE)
     saved = next(p for p in board["contacts"] if p["id"] == lead["id"])
     assert saved["name"] == lead["name"] and saved["profile"] == lead["profile"]
     if condition in ("edited", "manual"):
         assert saved["emailAdded"] and saved["email"]
     if condition != "applied":
         assert outreach.application(database, str(job), 0, "applied", "new-application", future)
-    before = outreach_board.snapshot(database, future, ZONE)
+    before = tracking.snapshot(database, future, ZONE)
     version = next(j for j in before["jobs"] if j["ref"] == str(job))["version"]
     assert outreach.application(database, str(job), version, "rejected", "final-stage", future)
     end = future + timedelta(days=90)
     contacts.warm(database, end - timedelta(seconds=1), ZONE)
-    assert lead["name"] in str(outreach_board.snapshot(database, end - timedelta(seconds=1), ZONE))
-    assert lead["name"] not in str(outreach_board.snapshot(database, end, ZONE))
+    assert lead["name"] in str(tracking.snapshot(database, end - timedelta(seconds=1), ZONE))
+    assert lead["name"] not in str(tracking.snapshot(database, end, ZONE))
     contacts.warm(database, end, ZONE)
-    after = outreach_board.snapshot(database, end, ZONE)
+    after = tracking.snapshot(database, end, ZONE)
     for metric in ("Contacted", "Applications", "Replies", "Shown"):
         assert before["stats"]["totals"][metric] == after["stats"]["totals"][metric]
     with connect_db(database) as db:
@@ -659,7 +660,7 @@ def test_shared_person_keeps_details_until_both_jobs_expire(database, act):
     assert outreach.application(database, "2", 0, "accepted", "first-final", NOW)
     day90 = NOW + timedelta(days=90)
     contacts.warm(database, day90, ZONE)
-    board = outreach_board.snapshot(database, day90, ZONE)
+    board = tracking.snapshot(database, day90, ZONE)
     other = next(p for p in board["contacts"] if p["job_id"] == 3)
     assert other["name"] == lead["name"] and other["email"] == "shared@example.org"
     assert outreach.application(database, "3", 0, "withdrawn", "last-final", day90)
@@ -679,7 +680,7 @@ def test_no_draft_actions_or_controls_but_old_feedback_readable(database, config
         board = http.post(TRACKER, json=dict(action="list")).json()
         assert any("poor draft" in r["feedback"] for r in board["contacts"])
         assert "draft" not in str(board["feedback"])
-        for route in ("/", "/board", "/today.js", "/tracker.js"):
+        for route in ("/", "/applied", "/today.js", "/tracking.js"):
             assert "draft" not in http.get(route).text.lower()
 
     async def check():
@@ -733,7 +734,7 @@ def test_schema_28_preserves_history_and_rolls_back_all_changes(database, postin
     initialize_db(database)
     assert applications.history(database) == history and storage.card_job(database, 333) == 3
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (28,)
+        assert db.execute("PRAGMA user_version").fetchone() == (29,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT count(*) FROM today_decisions").fetchone() == (0,)
         assert db.execute("SELECT work,fit FROM card_ratings").fetchone() == (4, 7)

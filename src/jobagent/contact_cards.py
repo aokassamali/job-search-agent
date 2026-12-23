@@ -67,10 +67,12 @@ def overrides(db, result):
 _LINKS = """
     SELECT o.*,p.profile,p.owner_email,p.owner_x,a.state stage,a.stamp final_at,
            EXISTS(SELECT 1 FROM feedback WHERE job_id=o.job_id AND action='applied') applied,
-           EXISTS(SELECT 1 FROM contact_events WHERE link=o.id AND action='contacted') messaged
+           EXISTS(SELECT 1 FROM contact_events WHERE link=o.id AND action='contacted'
+                  AND (receipt IS NULL OR receipt NOT IN (SELECT receipt FROM tracking_undos))) messaged
     FROM contact_openings o JOIN contact_people p ON p.id=o.person
     LEFT JOIN application_events a ON a.id=(
-        SELECT id FROM application_events WHERE ref=CAST(o.job_id AS TEXT) ORDER BY id DESC LIMIT 1)
+        SELECT id FROM application_events WHERE ref=CAST(o.job_id AS TEXT)
+        AND (receipt IS NULL OR receipt NOT IN (SELECT receipt FROM tracking_undos)) ORDER BY id DESC LIMIT 1)
 """
 
 
@@ -106,7 +108,7 @@ def prune(db, now):
 
 
 def entries(db, now, job=None):
-    """Public projection shared by Today and Board. Never expose cache JSON or synthetic IDs."""
+    """Public projection shared by Today and application details. Never expose cache JSON or synthetic IDs."""
     query = _LINKS + (" WHERE o.job_id=?" if job is not None else "") + " ORDER BY o.id DESC"
     keys, blocked = {}, {}
     for row in db.execute(query, (job,) if job is not None else ()):

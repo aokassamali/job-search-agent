@@ -1,4 +1,5 @@
 """Job/person links, append-only actions and separate contact feedback."""
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 import json
 import os
@@ -11,7 +12,8 @@ FEEDBACK = ("correct person", "wrong person", "too senior", "wrong department", 
             "inaccurate information", "dismiss")
 REMOVE = {"wrong person", "too senior", "wrong department", "incorrect employer", "outdated profile",
           "incorrect alumni", "inaccurate information", "dismiss"}
-REPLIED = {"replied", "positive reply", "conversation scheduled", "referred", "declined"}
+CONVERSATION = {"replied", "positive reply", "conversation scheduled", "referred"}
+REPLIED = CONVERSATION | {"declined"}
 ACTIONS = ("reviewed", "contacted", "snooze", "follow-up sent", "dismiss reminder", "replied",
            "positive reply", "conversation scheduled", "referred", "declined", "closed")
 CHANNELS = ("unspecified", "LinkedIn", "email", "X", "other")
@@ -82,7 +84,8 @@ def excluded(db, job):
     return {r[0] for r in db.execute("""SELECT p.profile FROM contact_people p
         JOIN contact_openings o ON p.id=o.person WHERE
         (o.job_id=? AND o.state='dismissed') OR EXISTS
-        (SELECT 1 FROM contact_events WHERE link=o.id AND action IN ('contacted','declined','closed'))
+        (SELECT 1 FROM contact_events WHERE link=o.id AND action IN ('contacted','declined','closed')
+                    AND (receipt IS NULL OR receipt NOT IN (SELECT receipt FROM tracking_undos)))
         OR EXISTS (SELECT 1 FROM contact_feedback WHERE link=o.id
                    AND value IN ('wrong person','incorrect employer','outdated profile','dismiss'))""", (job,))}
 
@@ -111,6 +114,8 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
     if receipt and db.execute("""SELECT 1 FROM contact_events WHERE receipt=?
                              UNION SELECT 1 FROM contact_feedback WHERE receipt=?""", (receipt, receipt)).fetchone():
         return False
+    if action == "contacted" and terminal(db, link["job_id"]):
+        return False
     state, due = link["state"], link["due"]
     if action in FEEDBACK:
         if state == "dismissed":
@@ -128,8 +133,6 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
     elif action in ("snooze", "dismiss reminder", "follow-up sent"):
         if state != "contacted" or (not due and action != "follow-up sent"):
             return False
-        if action == "snooze" and stamp < due:
-            return False
         due = after_business_days(now, 2, zone) if action == "snooze" else None
         if action == "follow-up sent":
             state = action
@@ -142,6 +145,10 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
                          (state, due, action, channel, ident, link["version"])).rowcount
     if not changed:
         return False
+    if action in CONVERSATION:
+        # News about this opening also cancels reminders for other people on it.
+        db.execute("""UPDATE contact_openings SET due=NULL,version=version+1
+                      WHERE job_id=? AND due IS NOT NULL""", (link["job_id"],))
     if action in FEEDBACK:
         db.execute("INSERT INTO contact_feedback(link,value,stamp,receipt) VALUES(?,?,?,?)",
                    (ident, action, stamp, receipt))
@@ -186,46 +193,46 @@ def record(path, job_id, profile, action, receipt=None, channel="unspecified", z
         return transition(db, link, action, datetime.now(UTC), receipt=receipt, channel=channel, zone=zone)
 
 
-STAGES = ("interested", "applied", "recruiter screen", "interview", "rejected", "withdrawn", "offer", "accepted")
+STAGES = ("interested", "applied", "replied", "recruiter screen", "interview", "offer", "rejected",
+          "withdrawn", "accepted")
 TERMINAL = {"rejected", "withdrawn", "accepted"}
+TALKING = {"replied", "recruiter screen", "interview", "offer"}
 
 
 def terminal(db, job):
-    row = db.execute("SELECT state FROM application_events WHERE ref=? ORDER BY id DESC LIMIT 1",
-                     (str(job),)).fetchone()
-    return bool(row and row[0] in TERMINAL)
+    from jobagent import followups
+
+    row = followups.stage(db, str(job))
+    return bool(row and row[1] in TERMINAL)
 
 
-def reminders(db, now, *, include_future=False):
-    """A durable inbox item, not a send attempt. Refreshes cannot append duplicate notices."""
-    until = 2**62 if include_future else int(now.timestamp())
-    result, shown = [], set()
-    for row in db.execute("""SELECT o.id,o.job_id,o.person,o.version,o.due,j.company,j.title,p.profile,json_extract(o.card,'$.name')
-        FROM contact_openings o JOIN jobs j ON j.id=o.job_id JOIN contact_people p ON p.id=o.person
-        LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
-        WHERE o.state='contacted' AND o.due<=? AND coalesce(a.status,'')!='closed'
-        AND (j.expires_at IS NULL OR j.expires_at>?)
-        AND NOT EXISTS(SELECT 1 FROM contact_feedback f WHERE f.link=o.id AND f.value='dismiss')
-        AND NOT EXISTS(SELECT 1 FROM contact_openings other WHERE other.person=o.person
-                       AND other.state IN ('replied','positive reply','conversation scheduled','referred','declined','closed'))
-        ORDER BY o.due,o.id""", (until, int(now.timestamp()))):
-        ident, job, person, version, due, company, title, profile, name = row
-        if person in shown or terminal(db, job):
-            continue
-        shown.add(person)
-        result.append(dict(id=ident, job=job, version=version, due=due, company=company, title=title,
-                           name=name, profile=profile if profile.startswith("https://") else ""))
-    return result
+def histories(db, job=None):
+    events = defaultdict(list)
+    for link, action, stamp in db.execute("""
+        SELECT e.link,e.action,e.stamp FROM contact_events e JOIN contact_openings o ON o.id=e.link
+        WHERE (? IS NULL OR o.job_id=?)
+        AND (e.receipt IS NULL OR e.receipt NOT IN (SELECT receipt FROM tracking_undos))
+        ORDER BY e.id""", (job, job)):
+        events[link].append(dict(action=action, stamp=stamp))
+    return events
 
 
-def inbox(path, now=None):
+def reminders(db, now, *, include_future=False, zone=ZONE, void_after_days=14):
+    from jobagent import followups
+
+    return followups.inbox(db, now, zone, void_after_days, include_future=include_future)
+
+
+def inbox(path, now=None, *, zone=ZONE, void_after_days=14):
     from jobagent.db import connect_db
 
     with connect_db(path, read_only=True) as db:
-        return reminders(db, now or datetime.now(UTC))
+        db.execute("BEGIN")
+        return reminders(db, now or datetime.now(UTC), zone=zone, void_after_days=void_after_days)
 
 
-def update(path, ident, version, action, receipt, *, now=None, channel="unspecified", zone=ZONE, reminder=False):
+def update(path, ident, version, action, receipt, *, now=None, channel="unspecified", zone=ZONE, reminder=False,
+           void_after_days=14):
     from jobagent.db import connect_db, stage_lock
 
     now = now or datetime.now(UTC)
@@ -236,7 +243,7 @@ def update(path, ident, version, action, receipt, *, now=None, channel="unspecif
                           JOIN contact_people p ON p.id=o.person WHERE o.id=?""", (ident,)).fetchone()
         if not row or row["version"] != version:
             return False
-        if reminder and ident not in {r["id"] for r in reminders(db, now)}:
+        if (reminder or action == "snooze") and ident not in {r["id"] for r in reminders(db, now, zone=zone, void_after_days=void_after_days)}:
             return False
         if action == "contacted" and row["profile"] in excluded(db, row["job_id"]):
             return False
@@ -245,7 +252,7 @@ def update(path, ident, version, action, receipt, *, now=None, channel="unspecif
 
 def application(path, ref, version, state, receipt, now):
     """Use existing applied facts. Additional outcomes never label job suitability."""
-    from jobagent import applications
+    from jobagent import applications, followups
     from jobagent.db import connect_db
 
     if state not in STAGES or not isinstance(ref, str):
@@ -254,9 +261,13 @@ def application(path, ref, version, state, receipt, now):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM application_events WHERE receipt=?", (receipt,)).fetchone():
             return False
-        current = db.execute("SELECT id,state FROM application_events WHERE ref=? ORDER BY id DESC LIMIT 1",
-                             (ref,)).fetchone()
-        if (current[0] if current else 0) != version or current and current[1] == state:
+        current = followups.stage(db, ref)
+        if version not in (current[0] if current else 0, followups.revision(db, ref)):
+            return False
+        stage = followups.current_stage(followups.history(db, ref))
+        if stage and stage["state"] == state and not followups.can_repeat(stage, now, ZONE):
+            return False
+        if stage and stage["state"] == "accepted" and state == "replied":
             return False
         if ref.isdecimal() and len(ref) < 19:
             known = db.execute("""SELECT 1 FROM picks WHERE job_id=? AND delivered_at IS NOT NULL
@@ -276,9 +287,5 @@ def application(path, ref, version, state, receipt, now):
             return False
         if not applied and state not in ("interested", "applied"):
             raise ValueError("Record your application first.")
-        db.execute("INSERT INTO application_events(ref,state,stamp,receipt) VALUES(?,?,?,?)",
-                   (ref, state, int(now.timestamp()), receipt))
-        if state in TERMINAL:
-            db.execute("UPDATE contact_openings SET due=NULL,version=version+1 WHERE job_id=? AND due IS NOT NULL",
-                       (ref,))
+        followups.set_stage(db, ref, state, receipt, now, ZONE)
         return True

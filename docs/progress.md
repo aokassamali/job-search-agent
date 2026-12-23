@@ -696,4 +696,67 @@ The owner approved the design. Today, Board, Practice and the locked page now sh
 - Added 25 tests in `tests/test_site_theme.py` for contrast, local assets, missing and invalid files, unlisted and traversing paths, font and reading styles, saved choices, cross-tab updates, focus, copying and the two Today changes. No existing tests changed or were removed.
 - The lowest measured text contrast across the six palettes was 4.62 to 1. The offline wheel included all 16 site files byte for byte, including both font subsets and the license.
 - All four scripts passed `node --check`. The full suite passed in four parallel groups with separate temporary directories (203, 182, 440 and 307 tests, 1,132 total). The sandbox blocked sockets, so the local run used temporary pipes. A Node check with a simulated browser also exercised Practice ratings by button and keyboard, including Enter to save and Escape to close the picker.
-- **Review results pending.** Check the full suite with real sockets and compare all four views with the approved design at 1440 and 1100 pixels. Check the picker in two tabs, optional local artwork, keyboard focus, email wrapping and Practice ratings and shortcuts. Rollout remains deferred until after Site 4.
+- **Passed review on 2026-12-22.** The review reran the full suite with real sockets and all 1,132 tests passed. In a browser it compared Today, Board, Practice and the locked page with the approved design, with and without local artwork. It checked the picker by mouse and keyboard, the saved choice across pages, an old saved theme, email wrapping, artwork paths and sideways scrolling at 1100 pixels. It also repeated the earlier Today checks. The picker was not checked in two open tabs in a browser; a test covers it. Rollout waits for Site 4.
+
+## Site 4 — Applied, People, Archive and Outcomes
+
+The owner chose a quiet period for applications that go unanswered. Fresh and The void are calculated from dates. The site never asks for a verdict on silence. The service records a separate automatic rejection after the configured time in the void. A late reply moves an archived application directly to In conversation.
+
+- Added the four pages to the shared navigation. Old `/board` links redirect to `/applied` and keep the first-visit fragment. The pages reuse Today’s detail view, evidence, contact controls, description sections and clipboard fallback. A pasted link without a saved opening shows its link and history. Practice stays blind in details and aggregate rates.
+- One calendar supplies Today, the Applied badge, Applied, People, the Discord morning count and the private History queue. It compares local dates so the 07:00 notice sees reminders stored for 09:00. It limits each job to one reminder and each person to one follow-up. A posting closing after application leaves reminders intact.
+- Five weekdays after applying, reach out if nobody has been messaged. Messaging replaces this with a person follow-up. Snooze moves the reminder two weekdays. `JOBAGENT_FOLLOWUP_DAYS=0` disables both. Applications already present at upgrade keep existing person reminders and never acquire a reach-out reminder.
+- News from the company stops reminders. After 14 days without news, even a conversation moves to The void. Offers stay open. The owner’s own messages leave that clock alone. Reach-out reminders end there and person follow-ups can still come due. After another 90 days, the service appends a rejection. Startup catches up, and the daily check rechecks history under the write lock before counting the morning notice. Failures log only the error type. The two periods are configurable and automatic rejection can be disabled.
+- Schema 29 adds the upgrade time, pre-upgrade membership, receipts, reminder history and reversals in one transaction. A late match of a pasted link carries its history and snooze to the saved opening. Status updates check the version and append history. Undo restores the reminders they cleared and refuses dependent changes. Reopening stops the 90-day contact cleanup countdown, preserves the original application date and starts a fresh period. Reopened skips return to earlier picks even outside the 14-day window. Delivery history stays intact.
+- Pages check for updates once a minute while idle. A conflicting edit shows the current entry. The demo keeps all three picks and includes both reminders, a conversation, a fresh application, the void and every Archive result. All demo links to external services stay closed.
+
+### Where Board actions moved
+
+| Previous action | Where to find it |
+| --- | --- |
+| Log application, search | Applied has **Log an application**. Applied and Archive search by company, title or person. |
+| Check contacts, Check & research | **Find a contact** on an eligible job’s contact card. Existing posting checks, request budgets and the manual lookup restrictions still apply. |
+| Review a suggestion, see alternatives, inspect evidence | Open the job. The shared card has **Reviewed**, **Someone else**, **Evidence** and contact history. The job shows application history. |
+| Record contact, copy email, open a profile | The shared card has **I reached out** and the channel choices. Applied and People also have profile and email actions. |
+| Application stages | Today records **I applied**. A tracked job before application has **Interested** and **I applied** in its detail. Applied has **Update status**. Archive has **Reopen** and **Got a reply**. |
+| Update conversation, follow up, snooze, dismiss | **Needs you** on Applied has the immediate actions. **Update** on People has the conversation outcomes, follow-up sent, snooze and dismissal. |
+| Correct contact details or suggestions | The card has the email and X editors. **Give feedback** on the card and on People keeps the original correction choices. |
+| Counts, conversion rates and breakdowns | Outcomes leads with four totals and weekly bars, followed by all counts and the rates table with numerators and denominators. |
+
+### Site 4 test changes
+
+No existing test was removed. The shared outreach tests moved from `test_outreach_board.py` to `test_outreach.py` with their helper pointed at the replacement tracking handler. The old Board assets and handler were retired.
+
+| Existing test | Reason for the change |
+| --- | --- |
+| `test_restart_retries_business_days_snooze_and_reply` | The negative check now falls on the previous local day because a reminder is due all day. |
+| `test_closed_role_or_terminal_application_no_contact_or_new_labels` | A closed posting keeps an applied job’s reminder. Fixed dates separate that case from final outcomes. |
+| `test_multiple_contacts_conversion_and_unique_counts`, `test_external_link_dedup_late_resolution_preserves_events` | Use the version supplied with the job. It now covers contact, decision and timer changes too. |
+| `test_one_plain_owner_notice_site_visible_no_repeats`, `test_discord_outage_retries_only_notice` | Read the shared tracking snapshot to check local delivery. |
+| `test_upgrade_keeps_delivery_and_owner_history`, `test_schema_28_preserves_history_and_rolls_back_all_changes` | Expect schema 29 while preserving the earlier migration and rollback assertions. |
+| `test_loopback_permissions_and_packaged_assets` | Check the new routes and assets. The shared page list also extends `test_all_page_assets_are_served_locally`, `test_explicit_demo_folder` and `test_incomplete_or_invalid_art_is_entirely_absent` to the new pages. |
+| `test_pending_practice_scores_also_hidden_from_board_rates` | Verify that opening a tracked job also withholds grades, reasons and gaps. |
+| `test_demo_subprocess_isolation_and_fictional_actions` | Select the intended sample contact explicitly and exercise the new groups, badge, status, snooze, reopening and Undo in the isolated demo. |
+| `test_delivered_cards_lazy_description_pay_and_evidence`, `test_close_matches_only_when_no_main_and_empty_discord_reason` | Account for the demo reach-out reminder as well as the existing person reminder, including the empty fixture. |
+| `test_add_person_contact_and_business_day_reminder` | Check the shared snapshot and all reminders due on the local date. |
+| `test_receipts_concurrent_retry_and_undo`, `test_edit_refresh_clear_and_no_provider_numbers`, `test_refetch_requisition_preserves_scored_pending_pick_and_original_text`, `test_separate_card_lifetime_and_event_counts`, `test_shared_person_keeps_details_until_both_jobs_expire` | Read the replacement snapshot for the same decision, privacy, posting and retention checks. |
+| `test_no_draft_actions_or_controls_but_old_feedback_readable` | Check the current routes and scripts for retired actions. |
+
+### Site 4 checks
+
+- Added 48 cases in `tests/test_followups.py`. They include the 07:00 Discord send, weekdays and daylight saving, restarts, the two quiet months before an interview request, concurrent automatic checks, late replies, Undo, contact retention, unmatched links, and rollback from schemas 26, 27 and 28. The HTTP path runs from a Today pick through application, contact, follow-up, the void, automatic rejection, late reply, company rejection, reopening and Undo.
+- Added six cases in `tests/test_site.py` for navigation, the redirect, shared details, conflicting tabs and rendering the four demo pages with an offline Node harness.
+- All four scripts passed `node --check`. The full suite passed in four parallel groups with separate `--basetemp` folders (294, 200, 321 and 371 tests, 1,186 total). Each group reported the existing Discord dependency’s `audioop` deprecation warning. The sandbox blocked sockets. This run used temporary local pipes, removed along with the test folders after the run.
+- A separate offline Node check opened the details for seven Applied entries, two People entries and five Archive entries, including a pasted link without a saved posting. Repeated rendering kept the Outcomes table in place.
+- The review ran all 1,186 tests with real sockets and checked upgrades from schemas 26 and 28, the owner’s two-month example, the 07:00 count, stale tabs and all pages in a browser. Those checks passed. The review also found the issues below.
+
+### Site 4 — Round 1
+
+- **Got a reply** on In conversation rows and in the opened job records news without losing the current screen, interview or offer. The same rule applies to a reply from the void. A final result ends that stage, so a reply from Archive starts a new conversation. Another screen or interview can be logged on a later local day. Each round restarts the quiet period.
+- Outcomes now counts rejections, automatic rejections, withdrawals and acceptances from current results in both totals and rates. Screens, interviews and offers still count once per job across all rounds.
+- Removed automatic rejection Undo from Archive and the server. The old reversal left the deadline in the past. **Reopen** starts a fresh period that survives the next daily check. Accepted jobs offer only **Reopen**.
+- Submitted jobs on Applied, People and Archive have a normal **Open posting** button. The primary application link remains available before submission. Applied places email and Copy under the reminder text, with the existing clipboard fallback.
+- The weekly chart includes zero weeks, ending with the current local week. It shows up to 12 weeks and reports how many applications came earlier. The two short-term counts now read **Applied today** and **Applied this week**.
+- Added 11 cases in `tests/test_followups.py` for multiple rounds, replies in and after conversations, current results, historical milestones and the weekly chart. Replaced `test_automatic_undo_restores_pending_person_reminder` with `test_automatic_rejection_requires_reopen_and_stays_fresh_next_run` because automatic rejections now require reopening or recording a reply. Extended `test_tracking_script_renders_demo_without_network` to check the revised buttons, email placement, stage choices, chart and labels.
+- All four scripts passed `node --check`. The full suite passed in four parallel groups with separate `--basetemp` folders (294, 200, 321 and 382 tests, 1,197 total). The only warning was the existing Discord dependency’s `audioop` deprecation. The sandbox blocked sockets. A temporary pipe stand-in initially kept a test port reserved after a fixture exited. After correcting the stand-in, the full run passed. The temporary files were removed.
+- An additional offline Node check exercised both reminder types. Copy put the bare address on the clipboard, and a blocked clipboard selected the address and showed the Ctrl+C prompt. The check also verified the submitted posting link and the reply button in an open interview.
+- **Round 1 passed review on 2026-12-22.** The review reran the full suite with real sockets and all 1,197 tests passed. Its own script checked repeated interviews, replies from the void and Archive, current results in Outcomes, and a reopened application after the next daily run. In a browser it checked every page at 1440 and 1100 pixels, the new buttons, a stale tab and the color choice across two open tabs. Rollout waits for the owner's approval. Inbox work follows it.

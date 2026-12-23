@@ -26,7 +26,7 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False):
             LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
             WHERE j.id=? AND EXISTS(SELECT 1 FROM application_links WHERE job_id=j.id)
               AND EXISTS(SELECT 1 FROM feedback WHERE job_id=j.id AND action='applied')
-              AND NOT EXISTS(SELECT 1 FROM feedback WHERE job_id=j.id AND action='skip')
+              AND NOT EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=j.id AND action='skip')
               AND (j.expires_at IS NULL OR j.expires_at>?)
         """, (job_id, now.timestamp())).fetchone()
     else:
@@ -36,7 +36,7 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False):
             JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
             WHERE p.job_id=? AND p.delivered_at IS NOT NULL AND p.score_revision=?
               AND (j.expires_at IS NULL OR j.expires_at>?)
-              AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=j.id AND action='skip')
+              AND NOT EXISTS (SELECT 1 FROM latest_decisions WHERE job_id=j.id AND action='skip')
         """, (job_id, SCORE_REVISION, now.timestamp())).fetchone()
     if not row or not row_age(row, now, zone).outreach or row["status"] == "closed":
         return None
@@ -166,7 +166,8 @@ def status(path):
         ):
             record = Contact(**json.loads(raw))
             sent = db.execute("SELECT 1 FROM contact_openings o JOIN contact_events e ON e.link=o.id "
-                              "WHERE o.job_id=? AND e.action='contacted'", (job_id,)).fetchone()
+                              "WHERE o.job_id=? AND e.action='contacted' AND (e.receipt IS NULL OR "
+                              "e.receipt NOT IN (SELECT receipt FROM tracking_undos))", (job_id,)).fetchone()
             label = ("contacted" if marked or sent else record.diagnostics or
                      ("profile cached" if record.profile else "no supported profile"))
             yield f"#{job_id} · {label}" + (f" · {record.issues}" if record.issues else "")

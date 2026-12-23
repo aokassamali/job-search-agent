@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from jobagent import applications, discord_bot, outreach, outreach_board, review_web
+from jobagent import applications, discord_bot, outreach, tracking, review_web
 from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, card_job, connect_db, initialize_db, save_job_score, save_jobs
 from jobagent.discord_bot import DiscordSettings, JobAgentBot, deliver_daily
@@ -115,7 +115,7 @@ def test_one_plain_owner_notice_site_visible_no_repeats(database, morning, add):
     with connect_db(database) as db:
         assert db.execute("SELECT delivered_at,discord_message_id FROM picks").fetchall() == [(NOW.isoformat(), None)] * 3
         db.execute("UPDATE contact_openings SET due=NULL")
-    board = outreach_board.snapshot(database, NOW, SETTINGS.zone)
+    board = tracking.snapshot(database, NOW, SETTINGS.zone)
     assert len(board["jobs"]) == 3 and all(job["tier"] == "main" and job["method"] == "pick" for job in board["jobs"])
     assert board["stats"]["totals"]["Shown"] == 3
     assert tick(NOW + timedelta(days=1))
@@ -205,7 +205,7 @@ def test_discord_outage_retries_only_notice(database, add, morning, monkeypatch)
     stages = read_stages(database, DAY)
     assert stages["post"].status == "succeeded" and stages["notify"].status == "failed"
     assert not channel.posts
-    job, = outreach_board.snapshot(database, NOW, SETTINGS.zone)["jobs"]
+    job, = tracking.snapshot(database, NOW, SETTINGS.zone)["jobs"]
     assert job["ref"] == "1" and job["tier"] == "main"
     monkeypatch.setattr("jobagent.scheduler.delivery_picks", lambda *a, **k: pytest.fail("reselected"))
     monkeypatch.setattr(contacts, "warm", lambda *a: pytest.fail("repeated contact lookup"))
@@ -335,7 +335,7 @@ def test_upgrade_keeps_delivery_and_owner_history(database, postings, version):
     assert applications.history(database) == history and len(history) == 1
     assert card_job(database, 111) == 1 and card_job(database, 333) == 3
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (28,)
+        assert db.execute("PRAGMA user_version").fetchone() == (29,)
         assert db.execute("SELECT job_id,rank,delivered_at FROM picks ORDER BY rank").fetchall() == [
             (1, 1, str(DAY)), (2, 2, None)]
         assert db.execute("SELECT job_id,rank,delivered_at FROM stretch_picks").fetchall() == [

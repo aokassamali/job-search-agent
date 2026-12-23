@@ -6,9 +6,10 @@ import sqlite3
 import httpx
 import pytest
 
-from jobagent import applications, outreach, outreach_board
+from jobagent import applications, outreach, tracking
 from jobagent.db import SCHEMA_VERSION, connect_db, initialize_db
 from jobagent.pipeline import availability, contacts
+from jobagent.pipeline.filters import FilterPolicy
 
 REAL_READ = contacts.Directory.read
 ZONE = outreach.ZONE
@@ -17,7 +18,7 @@ URL = "https://example.org/job/77"
 
 
 def board(db, action="list", now=None, **data):
-    return outreach_board.respond(db, ZONE, dict(action=action, **data), now=now)
+    return tracking.respond(db, FilterPolicy(30, (), timezone=ZONE), dict(action=action, **data), now=now)
 
 
 def first(db, profile):
@@ -36,7 +37,7 @@ def test_restart_retries_business_days_snooze_and_reply(database, suggestions):
     link = send(database, suggestions.profile)
     due = datetime.fromtimestamp(link["due"], ZONE)
     assert (due.day, due.hour, due.weekday()) == (13, 9, 4)  # DST crossed.
-    assert not outreach.inbox(database, due-timedelta(seconds=1))
+    assert not outreach.inbox(database, due-timedelta(hours=10))
     for _ in range(3):
         initialize_db(database)
         assert len(outreach.inbox(database, due)) == 1
@@ -69,13 +70,13 @@ def test_no_reminder_after_interaction(database, suggestions, action):
 @pytest.mark.parametrize("condition", ["closed", "withdrawn", "rejected"])
 def test_closed_role_or_terminal_application_no_contact_or_new_labels(database, suggestions, condition, monkeypatch):
     send(database, suggestions.profile)
-    applications.log_links(database, URL)
+    applications.log_links(database, URL, now=NOW)
     if condition == "closed":
         with connect_db(database) as db:
             db.execute("UPDATE job_availability SET status='closed'")
     else:
         assert outreach.application(database, "1", 0, condition, "receipt-a", datetime.now(UTC))
-    assert not outreach.inbox(database, datetime.now(UTC))
+    assert bool(outreach.inbox(database, NOW + timedelta(days=8))) == (condition == "closed")
     monkeypatch.setattr(contacts.Directory, "read", lambda *a, **k: pytest.fail("provider call"))
     assert not contacts.manual(database, 1, ZONE).profile
     assert not contacts.research(database, [1], ZONE)[0].profile
@@ -93,7 +94,7 @@ def test_multiple_contacts_conversion_and_unique_counts(database, suggestions):
     assert outreach.update(database, second["id"], second["version"], "replied", "reply", now=NOW+timedelta(hours=3))
     second = first(database, alt.profile)
     assert outreach.update(database, second["id"], second["version"], "referred", "referral", now=NOW+timedelta(days=3))
-    version = 0
+    version = board(database)["jobs"][0]["version"]
     for step in ("recruiter screen", "interview", "offer"):
         result = board(database, "stage", ref="1", version=version, value=step, receipt="record-"+step.split()[0])
         version = result["jobs"][0]["version"]
@@ -114,7 +115,7 @@ def test_external_link_dedup_late_resolution_preserves_events(database, monkeypa
     assert len(saved["jobs"]) == 1 and not saved["contacts"]
     assert len(board(database, "log", urls=raw)["jobs"]) == 1
     external = saved["jobs"][0]
-    board(database, "stage", ref=external["ref"], version=0, value="recruiter screen", receipt="receipt-1")
+    board(database, "stage", ref=external["ref"], version=external["version"], value="recruiter screen", receipt="receipt-1")
     assert external["tier"] == "external" and not external["method"]
     now = datetime.now(UTC)
     with connect_db(database) as db:

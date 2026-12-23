@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="Show the local database and its row counts")
     contacts = commands.add_parser("contacts", help="Show contact configuration and non-personal outcome codes")
     contacts.add_argument("--contracts", action="store_true", help="Check Monid metadata only within existing caps")
-    site = commands.add_parser("site", aliases=["outreach"], help="Open the private application board and Practice")
+    site = commands.add_parser("site", aliases=["outreach"], help="Open the private job site")
     mode = site.add_mutually_exclusive_group()
     mode.add_argument("--link", action="store_true", help="Print the private link without starting the site")
     mode.add_argument("--demo", action="store_true", help="Use temporary fictional data and no providers")

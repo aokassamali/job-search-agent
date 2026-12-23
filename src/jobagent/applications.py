@@ -98,6 +98,10 @@ def index_link(db, job_id, value):
     # An outcome entered while the URL was unresolved follows the existing application.
     if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='application_events'").fetchone():
         db.execute("UPDATE application_events SET ref=? WHERE ref=?", (str(job_id), key))
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='tracking_changes'").fetchone():
+        db.execute("UPDATE tracking_changes SET ref=? WHERE ref=?", (str(job_id), key))
+        db.execute("UPDATE OR IGNORE older_applications SET ref=? WHERE ref=?", (str(job_id), key))
+        db.execute("DELETE FROM older_applications WHERE ref=?", (key,))
     db.execute("UPDATE application_links SET job_id=? WHERE link_key=?", (job_id, key))
     return True
 
@@ -131,7 +135,7 @@ class Logged:
         return f"Applications saved · {self.added} new · {self.duplicate} already recorded"
 
 
-def log_links(path, raw):
+def log_links(path, raw, *, now=None):
     from jobagent.db import connect_db
 
     links = []
@@ -142,17 +146,19 @@ def log_links(path, raw):
             links.append(url)
     if not links:
         raise ValueError("Paste at least one public job link.")
+    stamp = now.isoformat() if now else None
     added = 0
     with connect_db(path) as db:
         db.execute("BEGIN IMMEDIATE")
         for url in links:
             key = _key(url)
             known = db.execute("SELECT job_id FROM job_aliases WHERE alias=?", (key,)).fetchone()
-            if known and not _apply(db, known[0]):
+            if known and not _apply(db, known[0], stamp):
                 continue
             added += db.execute(
-                "INSERT OR IGNORE INTO application_links(link_key,url,job_id) VALUES (?,?,?)",
-                (key, url, known[0] if known else None),
+                """INSERT OR IGNORE INTO application_links(link_key,url,job_id,applied_at)
+                   VALUES (?,?,?,coalesce(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')))""",
+                (key, url, known[0] if known else None, stamp),
             ).rowcount
     return Logged(added, len(links) - added)
 

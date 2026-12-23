@@ -371,4 +371,13 @@ document.addEventListener("keydown", event => {
     run(() => submit());
   }
 });
-if (site.unlocked) run(next);
+if (site.unlocked) {
+  run(next);
+  const refreshBadge = async () => {
+    if (!site.unlocked || !site.idle()) return;
+    try { site.badge((await site.request({action: "badge"}, undefined, "tracker")).due); }
+    catch { site.failed(); }
+  };
+  refreshBadge();
+  setInterval(refreshBadge, 60000);
+}

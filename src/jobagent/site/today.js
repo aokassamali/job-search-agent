@@ -8,7 +8,12 @@ const paths = {
   out: "M9 5H5v14h14v-4M14 4h6v6M20 4 11 13", mail: "M3 6h18v13H3zM3 7l9 6.5L21 7",
   x: "M4 4l16 16M20 4 4 20", link: "M4 4h16v16H4zM8 11v5M8 8v.1M12 16v-5M12 13c.5-2.5 4-2.5 4 .5V16"
 };
-let listing, busy = false, timer;
+let listing, busy = false, timer, currentJob;
+const trackingPage = location.pathname !== "/";
+const trackingRequest = payload => site.request(payload, undefined, "tracker");
+const readable = value => value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
+const statusName = value => ({replied: "Got a reply", "recruiter screen": "Recruiter screen",
+  "follow-up sent": "Followed up", contacted: "Messaged", reopened: "Reopened"})[value] || readable(value);
 
 // All saved text and owner input enter the DOM as text nodes.
 function el(tag, cls, ...children) {
@@ -41,6 +46,7 @@ function toast(text, action) {
   timer = setTimeout(() => { box.hidden = true; }, 6000);
 }
 function external(url, label, cls) {
+  if (demo) return button(label, preview, cls || "preview");
   if (!/^https?:\/\//i.test(url)) return null;
   const link = el("a", cls, label);
   link.href = url;
@@ -53,8 +59,21 @@ function profile(url, label, cls) {
   return demo ? button(label, preview, cls || "preview") : external(url, label, cls);
 }
 function localDate(day, weekday = false) {
+  const year = (listing?.today || listing?.day)?.slice(0, 4);
   return new Date(day + "T12:00:00Z").toLocaleDateString("en-US",
-    {month: "long", day: "numeric", weekday: weekday ? "long" : undefined, timeZone: "UTC"});
+    {month: "long", day: "numeric", year: year && !day.startsWith(year) ? "numeric" : undefined, weekday: weekday ? "long" : undefined, timeZone: "UTC"});
+}
+
+function stampDate(stamp, zone) {
+  const value = new Date(stamp * 1000);
+  const year = value.toLocaleDateString("en-US", {year: "numeric", timeZone: zone});
+  const current = (listing?.today || listing?.day)?.slice(0, 4);
+  return value.toLocaleDateString("en-US", {month: "long", day: "numeric", timeZone: zone,
+    year: year === current ? undefined : "numeric"});
+}
+
+function reloadPage() {
+  return trackingPage ? loadTracking() : refresh({reopen: currentJob});
 }
 
 async function run(task) {
@@ -64,8 +83,12 @@ async function run(task) {
     await task();
   } catch (error) {
     site.failed();
-    if ($("dialog").open) $("problem").textContent = error.message;
-    else if (site.unlocked) toast(error.message, button("Refresh", () => run(() => refresh())));
+    if (site.unlocked && /changed|later change|already decided/i.test(error.message)) {
+      $("dialog").close();
+      toast(error.message);
+      await reloadPage().catch(site.failed);
+    } else if ($("dialog").open) $("problem").textContent = error.message;
+    else if (site.unlocked) toast(error.message, button("Refresh", () => run(reloadPage)));
   } finally {
     busy = false;
   }
@@ -73,8 +96,10 @@ async function run(task) {
 function openChoices(picks) {
   return picks.filter(j => !j.decision).filter(j => !j.closed);
 }
-async function refresh({reopen, decided} = {}) {
-  listing = await site.request({action: "list"});
+async function refresh({reopen, decided, idle = false} = {}) {
+  const fresh = await site.request({action: "list"});
+  if (idle && !site.idle()) return;
+  listing = fresh;
   const {picks, earlier, previous, day, due, empty} = listing;
   const remaining = openChoices(picks);
   const count = remaining.length;
@@ -92,13 +117,16 @@ async function refresh({reopen, decided} = {}) {
     "Last decision: " + labels[previous.decision] + ", " + previous.title + " at " + previous.company,
     () => openEarlier(previous.id)));
   // A posting may have closed while the previous card was open.
-  const nextEarlier = decided && decided.day !== day && openChoices(earlier)[0];
+  const nextEarlier = decided && (decided.reopened || decided.day !== day) && openChoices(earlier)[0];
   const selected = [...picks, ...earlier].find(j => j.id === reopen) || nextEarlier || remaining[0]
     || picks.find(j => j.id === decided?.id) || picks.find(j => !j.closed);
   showCards(selected?.id);
-  $("detail").replaceChildren();
-  if (selected) await openJob(selected.id);
-  else if (empty.includes("\n")) $("detail").append(el("p", "panel empty", empty.split("\n").slice(1).join("\n")));
+  if (selected) await openJob(selected.id, null, idle);
+  else {
+    currentJob = null;
+    $("detail").replaceChildren();
+    if (empty.includes("\n")) $("detail").append(el("p", "panel empty", empty.split("\n").slice(1).join("\n")));
+  }
 }
 function scores(job) {
   if (!job.work || !job.fit) return null;
@@ -110,7 +138,7 @@ function showCards(id) {
     const card = button(el("span", "muted small", job.company), () => run(() => openJob(job.id)), "pick");
     card.setAttribute("aria-pressed", String(job.id === id));
     card.append(el("strong", "", job.title));
-    if (job.close) card.append(el("span", "close small", ["Close match", job.gap].filter(Boolean).join(" · ")));
+    if (job.close) card.append(el("span", "close small", ["Close match", job.gap].filter(Boolean).join(", ")));
     if (job.location) card.append(el("span", "muted small", job.location));
     card.append(el("span", "pay small" + (job.pay === "Pay not listed" ? " muted" : ""), job.pay),
       el("span", "row muted small", el("span", "", job.age.replace(/^Posted /, "")),
@@ -138,10 +166,17 @@ function reasons(title, lines, gap) {
       el("span", "", gap ? item : item.line,
         item.excerpt && el("span", "excerpt muted small", "Your resume: " + item.excerpt))))));
 }
+function jobHistory(job) {
+  if (!job.history?.length) return null;
+  return el("details", "history small", el("summary", "", "Application history"),
+    ...job.history.map(event => el("p", "", stampDate(event.stamp, job.zone) + ": " +
+      (event.label || statusName(event.state)))));
+}
 function article(job) {
   const text = el("article", "panel read", el("p", "muted", job.company), el("h2", "", job.title),
     el("div", "facts", ...[job.location, job.pay, job.age].filter(Boolean).map(v => el("span", "", v)),
       scores(job), job.close && el("span", "close", "Close match")));
+  if (job.history?.length) text.append(jobHistory(job));
   if (job.why.length || job.gaps.length) {
     text.append(el("section", "why", reasons("Why it was picked", job.why),
       reasons("Check before applying", job.gaps, true)));
@@ -153,15 +188,21 @@ function article(job) {
   }
   return text;
 }
-async function openJob(id, person) {
-  const job = await site.request({action: "detail", id});
-  showCards(id);
-  const rail = el("aside", "rail", decisions(job));
-  if (!job.undoOnly && !job.final && job.decision !== "skip") {
+function detailView(job, person, actions) {
+  if (!job.id) return el("article", "panel read", external(job.url, job.url), jobHistory(job), actions);
+  const rail = el("aside", "rail", actions);
+  if (!job.undoOnly && ((!job.final && job.decision !== "skip") || job.people.length)) {
     const index = Math.max(0, job.people.findIndex(p => p.id === person));
     rail.append(contact(job, index));
   }
-  $("detail").replaceChildren(article(job), rail);
+  return el("div", "detail", article(job), rail);
+}
+async function openJob(id, person, idle = false) {
+  const job = await site.request({action: "detail", id});
+  if (idle && !site.idle()) return;
+  currentJob = id;
+  showCards(id);
+  $("detail").replaceChildren(detailView(job, person, decisions(job)));
 }
 
 function modal(title, fields, submit) {
@@ -197,7 +238,7 @@ function undoButton(id, receipt) {
 function decide(job, action, extra = {}) {
   const receipt = crypto.randomUUID();
   const save = async () => {
-    const result = await site.request({action, id: job.id, receipt, ...extra});
+    const result = await site.request({action, id: job.id, jobVersion: job.version, receipt, ...extra});
     $("dialog").close();
     await refresh({decided: job});
     toast(result.notice, undoButton(job.id, result.undo));
@@ -262,14 +303,68 @@ function apollo(name, company) {
   }
   window.open("https://app.apollo.io/", "_blank", "noopener,noreferrer");
 }
+function chooseChannel(save) {
+  modal("How did you reach out?", ["LinkedIn", "Email", "X"].map(label =>
+    button(label, () => save(label === "Email" ? "email" : label))));
+}
 function saveContact(job, person, action, data) {
+  const receipt = crypto.randomUUID();
+  if (trackingPage) return changeTracking({action, ref: job.ref, version: job.version, contact: person?.id,
+    contactVersion: person?.version, receipt, ...data}, person?.id);
   run(async () => {
     const result = await site.request({action, id: job.id, contact: person?.id, version: person?.version,
-      receipt: crypto.randomUUID(), ...data});
+      jobVersion: job.version, receipt, ...data});
     $("dialog").close();
     await openJob(job.id, person?.id);
-    toast(result.notice);
+    const badge = await trackingRequest({action: "badge"});
+    site.badge(badge.due);
+    if ($("notice").hidden !== !badge.due || badge.due !== listing.due) await refresh({reopen: job.id});
+    toast(result.notice, result.contactUndo && undoTracking(result.contactUndo));
   });
+}
+function undoTracking(receipt) {
+  return button("Undo", () => run(async () => {
+    const data = await trackingRequest({action: "undo", receipt});
+    await reloadPage();
+    toast(data.notice);
+  }));
+}
+function findContact(job) {
+  if (!job.method) return null;
+  const payload = {action: "research", ref: job.ref, version: job.version};
+  return button("Find a contact", () => {
+    if (trackingPage) return changeTracking(payload);
+    run(async () => {
+      const data = await trackingRequest(payload);
+      await refresh({reopen: job.id});
+      toast(data.notice);
+    });
+  }, "quiet small");
+}
+function corrections(person, job) {
+  const menu = el("select", "quiet small");
+  menu.setAttribute("aria-label", "Give feedback");
+  menu.add(new Option("Give feedback", ""));
+  for (const key of job.feedback) menu.add(new Option(readable(key), key));
+  menu.onchange = () => {
+    const value = menu.value;
+    menu.value = "";
+    if (value) updatePerson(job, person, value);
+  };
+  return menu;
+}
+function updatePerson(job, person, value) {
+  const payload = {action: "outreach", id: person.id, version: person.version, jobVersion: job.version,
+    value, receipt: crypto.randomUUID()};
+  if (trackingPage) return changeTracking(payload, person.id);
+  run(async () => {
+    const result = await trackingRequest(payload);
+    await refresh({reopen: job.id});
+    toast(result.notice, result.undo?.receipt === payload.receipt && undoTracking(payload.receipt));
+  });
+}
+function canEdit(job) {
+  return !job.final && job.decision !== "skip";
 }
 function contactField(job, person, key) {
   const address = key === "email";
@@ -289,6 +384,7 @@ function contactField(job, person, key) {
     if (!address) end.append(profile("https://x.com/search?f=user&q=" +
       encodeURIComponent(person.name + " " + job.company), "Find", "quiet"));
   }
+  if (!canEdit(job)) return el("li", "", icon(address ? "mail" : "x"), main, end);
   const edit = value ? "Edit" : "Add";
   const control = button(edit, () => modal(edit + " " + label,
     [field(address ? "Email" : "X handle or profile URL", "value", value),
@@ -308,11 +404,10 @@ function contact(job, index) {
       encodeURIComponent(job.company + " " + job.team);
     return el("div", "panel", el("h3", "", "Contact"),
       el("p", "muted small absent", "No confirmed person for this team yet."),
-      el("div", "stack", profile(url, "Search LinkedIn", "search"), button("Add someone", add)));
+      el("div", "stack", profile(url, "Search LinkedIn", "search"), button("Add someone", add), findContact(job)));
   }
   const initials = person.name.split(/\s+/).map(s => s.match(/\p{L}/u)?.[0]).filter(Boolean).slice(0, 2).join("");
-  const choose = () => modal("How did you reach out?", ["LinkedIn", "Email", "X"].map(label =>
-    button(label, () => saveContact(job, person, "contacted", {channel: label === "Email" ? "email" : label}))));
+  const choose = () => chooseChannel(channel => saveContact(job, person, "contacted", {channel}));
   const next = () => {
     if (job.people[index + 1]) panel.replaceWith(contact(job, index + 1));
     else add();
@@ -325,14 +420,28 @@ function contact(job, index) {
   links.append(contactField(job, person, "email"), contactField(job, person, "x"));
   const panel = el("div", "panel",
     el("div", "row person", el("div", "face", initials), el("div", "", el("h3", "", person.name),
-      el("p", "small muted", [person.role, job.company].filter(Boolean).join(" · ")))),
+      el("p", "small muted", [person.role, job.company].filter(Boolean).join(", ")))),
     el("p", "small about", person.note),
     person.shared.length > 0 && el("p", "small", "Shared background: " + person.shared.join(", ")),
-    links, el("div", "stack",
-      el("div", "two", person.available ? button("I reached out", choose) : el("span", "done", "Reached out"),
-        button("Someone else", next)),
-      button("Find on Apollo", () => apollo(person.name, job.company), "quiet small")));
+    links, person.evidence?.length > 0 && el("details", "history small",
+      el("summary", "", "Evidence"), ...person.evidence.map(item => el("p", "", item.excerpt || item.kind,
+        " ", item.url && profile(item.url, "Source")))),
+    person.history?.length > 0 && el("details", "history small", el("summary", "", "Contact history"),
+      person.history.map(e => el("p", "", stampDate(e.stamp, job.zone) + ": " + statusName(e.action)))),
+    el("div", "stack",
+      canEdit(job) ? el("div", "two", person.available ? button("I reached out", choose) : el("span", "done", "Reached out"),
+        button("Someone else", next)) :
+        job.people.length > 1 && button("Someone else", () => panel.replaceWith(contact(job, (index+1) % job.people.length))),
+      button("Find on Apollo", () => apollo(person.name, job.company), "quiet small"),
+      canEdit(job) && findContact(job),
+      canEdit(job) && person.state === "suggested" && button("Reviewed", () => updatePerson(job, person, "reviewed"), "quiet small"),
+      canEdit(job) && corrections(person, job)));
   return panel;
 }
 
-if (site.unlocked) run(() => refresh());
+if (site.unlocked && !trackingPage) {
+  run(() => refresh());
+  setInterval(() => {
+    if (site.unlocked && site.idle()) run(() => refresh({reopen: currentJob, idle: true}));
+  }, 60000);
+}
