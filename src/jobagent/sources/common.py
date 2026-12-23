@@ -21,6 +21,7 @@ class RawPosting:
     published_at: str = ""
     salary_bands: str | None = None
     employment_type: str = ""
+    workplace_type: str = ""
 
 
 class BoardFetchError(RuntimeError):

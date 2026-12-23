@@ -180,7 +180,7 @@ def test_delivery_preserves_rank_and_evidence_locally_without_cards(database, sa
     assert [(p.job_id, p.rank) for p in saved.picks] == [(first, 1), (second, 2)]
     pick = saved.picks[0]
     assert (pick.url, pick.track, pick.work_alignment, pick.fit) == ("https://example.com/biz", "biz", 7, 8)
-    assert (pick.location, pick.work_mode, pick.effort) == ("San Francisco, CA", "hybrid", "low")
+    assert (pick.location, pick.work_mode, pick.effort) == ("Hybrid · San Francisco, CA", "hybrid", "low")
     assert pick.evidence == ("Design controlled experiments", "Evaluate activation", "Work with product")
 
 

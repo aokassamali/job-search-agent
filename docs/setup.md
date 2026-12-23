@@ -131,7 +131,7 @@ To pause, set `nextplay.enabled` to `false` in `config.yaml` and restart the ser
 
 ## Compare FreeHire and Headcount Labs
 
-The optional source pilot compares live listings with your existing SQLite inventory using your current title, duties, metro, US remote, salary and experience rules. The manual command produces a comparison report. Its saved postings are available for the next nightly résumé review. The WSL service and `jobagent run` run the local-first workflow automatically. FreeHire works without a key. For Headcount, add `HEADCOUNT_LABS_API_KEY=your-key` to your local `.env` in WSL. The command reads that variable and sends it only to the Headcount API.
+The optional source pilot compares live listings with your existing SQLite inventory using your current title, duties, location, salary and experience rules. The manual command produces a comparison report. Its saved postings are available for the next nightly résumé review. The WSL service and `jobagent run` run the local-first workflow automatically. FreeHire works without a key. For Headcount, add `HEADCOUNT_LABS_API_KEY=your-key` to your local `.env` in WSL. The command reads that variable and sends it only to the Headcount API.
 
 ```sh
 uv run --locked --env-file .env jobagent source-pilot
@@ -166,7 +166,11 @@ uv run --locked jobagent filter
 
 - The 30-day window uses the publication date when available and the first-seen time otherwise. A date-only posting qualifies through the entire cutoff day in the configured timezone. Triage skips jobs with a current score or feedback, along with picks from earlier days.
 - Title queries, deny lists, and job duties determine which tracks reach triage. Two configured duty signals can identify a track under an adjacent or generic title. Overlapping matches remain one posting with multiple possible tracks.
-- The location check accepts US remote or an office in a configured metro, including its suburbs. The defaults cover NYC and North Jersey, central NJ and the NJ side of the Philadelphia metro, Seattle, Boston, Chicago, Northern Virginia and DC, Austin, Dallas–Fort Worth, Houston, Raleigh–Durham, Atlanta, Los Angeles, Orange County, San Diego, Minneapolis–St. Paul, Denver, Boulder, Colorado Springs, Fort Collins–Loveland, and the San Francisco Bay Area. A state-only label needs a specific worksite in the posting.
+- With `location.scope = "us"`, on-site and hybrid jobs qualify anywhere in the United States. A single US office is enough. Today lists US offices first and shows the work arrangement when known. Skip cities you would avoid.
+- A plain city counts as an office. Conditional remote language in the description does not set the work arrangement. A fully remote role that explicitly requires living elsewhere can still be excluded.
+- A remote label naming only a state or list of states limits where you can live unless the posting opens the role more widely. The screen checks residence rules, including distance requirements and lists of approved states. A label such as **Remote · Atlanta, GA** can refer to the employer’s office. Today keeps the job and prompts you under **Check first** when the posting leaves the residence question open.
+- If the label is missing or generic, the posting must identify a US workplace, require US work authorization or give US dollar pay alongside a US employment statement. For remote labels such as “Nationwide” or “Multiple States”, explicit US pay or US work authorization is enough. Jobs with uncertain locations stay unscored. The next local import checks earlier FreeHire and Headcount exclusions again within the posting window. This needs no extra requests.
+- For a custom metro list, set `location.scope` to `"markets"` and supply `location.markets` from the names in `src/jobagent/pipeline/markets.py`. Existing configurations without a scope retain their metro list or search radius. The US scope ignores those settings and any secondary work floor.
 - The annual base-pay floor is $80,000 USD. A $70,000–$95,000 range qualifies and is labeled as crossing the floor. A $65,000–$75,000 range is excluded. Undisclosed or unverified base pay stays eligible with a label. When the employer publishes different ranges by location, a qualifying office or remote option must have suitable or undisclosed pay. Hourly rates use the published weekly hours or a full-time equivalent of 2,080 hours per year. Part-time postings with unspecified hours get an unverified label.
 - The default experience limit is five required years. A six-year minimum is excluded before model scoring. A range of five to seven years, a preferred seven years, or an unstated minimum can proceed to resume review.
 - Greenhouse, Lever, and Ashby are low effort. Workday is high effort. Other application systems receive an unknown label.
@@ -227,7 +231,7 @@ Use `--profile PATH` to select another profile. `--limit N` stops after N attemp
 
 ### How the shortlist is scored
 
-Nemotron reads the complete posting for work and fit. Work uses goals and track rubrics. Fit uses résumé facts, origins and documented years. A private layer adjusts each ten-value distribution. The most likely values are the two scores. Work and fit must each reach 7, in all accepted locations. A clearly required degree, license or already-held clearance can block a pick. Preferred credentials, accepted lower degrees, experience alternatives and obtainable clearances do not block picks. Gaps in years, scope, ownership and tools never lower the scores.
+Nemotron reads the complete posting for work and fit. Work uses goals and track rubrics. Fit uses résumé facts, origins and documented years. A private layer adjusts each ten-value distribution. The most likely values are the two scores. Work and fit must each reach 7, in all accepted locations. Nemotron judges fit for education requirements. A degree never blocks a pick. Selection checks the posting for a required current clearance, including on saved scores. A required license or exact graduation date still has to match. No rescore is needed and delivered picks stay in place. Gaps in years, scope, ownership and tools never lower the scores.
 
 After any released jobs, the agent upgrades visible undecided jobs on Today before scoring new candidates. They retain their dates and positions. Earlier scores stay in SQLite. Applied, skipped and tracked jobs keep their scores. Run `jobagent triage --recheck-misses` to do just the upgrades and preview available jobs. Revision 6 alone qualifies for new picks. Overlong or truncated inputs are deferred until the text changes.
 
@@ -235,7 +239,9 @@ Each freshness group must finish before it fills seats. Inside a group, the prob
 
 ### Requirements and freelance work
 
-Set `selection.notes` in `config.yaml` to `"rules"` (default) or `"model"`. Rules mode uses the current posting and résumé when you open a job. It ignores saved model notes, skips the Qwen worker and has no pending notes. Model notes are off because even validated citations sometimes paired requirements with unrelated résumé lines. Both modes filter boilerplate and look for individual duties and qualifications in postings without headings. Only clearly mandatory missing credentials can block selection. Preferred degrees, accepted alternative routes and clearances obtainable after hire do not block it.
+Set `selection.notes` in `config.yaml` to `"rules"` (default) or `"model"`. Rules mode uses the current posting and résumé when you open a job. It ignores saved model notes, skips the Qwen worker and has no pending notes. Model notes are off because even validated citations sometimes paired requirements with unrelated résumé lines. Both modes filter boilerplate and look for individual duties and qualifications in postings without headings. In **Check first**, a higher degree comes first. The note distinguishes a request from a preference and compares it with the documented degree. Unclear wording prompts a question. An MSc abbreviation needs academic context to trigger a degree note.
+
+The screen reads each security clearance field with its value, even across lines or after a preferred list. A named level generally blocks selection. An option to obtain the clearance, eligibility or sponsorship gets a reminder instead. A named type with no clearance required to start also gets a reminder. A separate requirement to hold a lower clearance at the start still blocks selection. Conditional requirements prompt a question. Preferences, Public Trust and negative values such as “None” produce no notice.
 
 With `selection.include_freelance_gigs` set to `false`, the screen excludes freelance or independent contractor work training AI models or assessing their output. Ordinary employer contracts, consulting and employee evaluation roles remain eligible. Set it to `true` to include these gigs. `jobagent coverage` reports the `freelance_gig` count. Employer names and titles display decoded HTML references while imported job identities stay stable.
 
@@ -257,7 +263,7 @@ The preview includes saved match odds. Add `--near-misses` to check the separate
 uv run --locked jobagent select
 ```
 
-`select` saves up to three verified picks overall. Every accepted location uses work and fit thresholds of 7/10. Other installations can opt into `location.secondary_minimum_work_alignment` with configured core markets. The minimum annual base pay and worksite rules still apply.
+`select` saves up to three verified picks overall. Every accepted location uses work and fit thresholds of 7/10. Installations using metro lists can opt into `location.secondary_minimum_work_alignment` with configured core markets. The minimum annual base pay and worksite rules still apply.
 
 A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. A blank page, sign-in wall, rate limit or temporary error defers the job. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The nightly pipeline continues in posting-date order until all three slots have verified jobs or its eligible inventory and discovery budget are exhausted.
 
@@ -372,6 +378,36 @@ Use `--once` to refresh today's local picks and exit without starting another li
 uv run --locked --env-file .env jobagent post --once
 ```
 
+## Exclude employers and industries
+
+Create `excluded_employers.json` beside `agent.db` in your private data directory (the directory selected by `--data-dir`). Keep it local and restrict access to your account, for example with `chmod 600 excluded_employers.json` from that directory. The following example is fictional.
+
+```json
+{
+  "groups": [
+    {
+      "name": "Widgets",
+      "names": ["example widgets"],
+      "contains": ["widget works"],
+      "except": ["widget credit union"],
+      "phrases": ["widget factory", ["WDG", "Department of Widgets"]],
+      "decisive": ["WX/QZ"]
+    }
+  ]
+}
+```
+
+Give each group a `name` and the three arrays `names`, `contains` and `phrases`. Use `[]` for an unused array. The `except` and `decisive` arrays are optional.
+
+- Employer names ignore case and treat punctuation as spaces. `names` matches the whole name with or without an initial “the” and trailing Inc, LLC, Ltd, Corp, Corporation, Company, Co, LP or PLC. `contains` matches whole words anywhere in the name. An exact `except` entry keeps that employer eligible across all groups, including text matches.
+- The title and description can identify work even when a listing omits the employer or names an agency. A phrase containing capitals is case-sensitive. Lowercase phrases match any case. All matches use whole words. The two spellings in the inner array above count as one phrase.
+- One decisive mention, two different phrases from the same group or three occurrences of one phrase exclude a posting. Sentences about equal opportunity, veterans, military status or spouses, discrimination, drug tests, smoke-free or tobacco-free workplaces, health insurance surcharges and benefits do not count.
+- A weaker mention keeps the job eligible and adds the matched wording under **Check first**. The site never displays the group list.
+
+A missing file turns the filter off. An invalid file stops the run with a format or permissions error. The filter runs before scoring and again when choosing jobs, including jobs with saved scores. Existing deliveries, saved jobs and applications keep their history. Excluded employers receive no board checks or contact lookups.
+
+Use `jobagent coverage` to check the **Employer exclusions** count. Nightly health reports the same measure. It includes current postings filtered out of the local feed cache before import. Neither report lists the matches.
+
 ## Discovery and coverage
 
 The agent keeps its inventory and review history in `data/agent.db`. Newest eligible openings reach the local model first. Previously scored, unshown openings can still fill a later shortlist while fresh. Only three verified first-day matches can end discovery early. After the scheduled searches, older matches can fill open slots.
@@ -380,10 +416,10 @@ The agent keeps its inventory and review history in `data/agent.db`. Newest elig
 | --- | --- | --- |
 | Direct employer boards | Greenhouse hosts Airbnb, Affirm, Anthropic, Chime, Coinbase, DoorDash, Faire, Mercury, Oscar Health and StackAdapt. Ashby hosts Modal, Plaid, Ramp, Snowflake and Vanta. Lever hosts Wealthfront. | Fetch each selected employer’s public listings and follow Lever pages to the end. The default schedules eight employers per night and remembers its place after missed nights. |
 | Himalayas | Remote job board that gathers employer openings and also accepts direct posts. The agent searches its US-remote feed. | Refresh page one and resume older numbered pages for Data Analyst and one rotating phrase. Allow four discovery requests per local calendar day, including failed attempts. Finalist availability checks are separate. |
-| HiringCafe | Cross-employer search returning up to 25 results per query. | Rotate titles through US-remote, nationwide hybrid/onsite, and metro-centered searches. Allow up to eight searches and ten full descriptions within 20 total HTTP requests per local calendar day, including setup and retries. |
+| HiringCafe | Cross-employer search returning up to 25 results per query. | Rotate titles with one US remote and one US hybrid/on-site search per track. Allow up to eight searches and ten full descriptions within 20 total HTTP requests per local calendar day, including setup and retries. |
 | Next Play | Optional startup discovery through the official MCP. Requires a local read-only login. | Up to four 20-result searches and 12 full descriptions within 24 MCP requests per local day, shared across manual and scheduled fetches. |
 
-Run `uv run --locked jobagent sources` to see your employer list, nightly board count and enabled aggregators. The local database tracks the employers selected for each search night. A retry reuses that night’s group. The next run prioritizes employers least recently scheduled, including any newly added employers. Every full posting faces the same local title or duties, age, location, pay and required-experience checks before scoring. The query radius helps HiringCafe find jobs around a metro center.
+Run `uv run --locked jobagent sources` to see your employer list, nightly board count and enabled aggregators. The local database tracks the employers selected for each search night. A retry reuses that night’s group. The next run prioritizes employers least recently scheduled, including any newly added employers. Every full posting faces the same local title or duties, age, location, pay and required-experience checks before scoring. FreeHire and Headcount use US country filters. Himalayas uses its US remote feed and time-zone checks. Next Play searches by title and the employer boards supply their listings directly. None requires a metro filter.
 
 **Himalayas.** Set the first item in `himalayas.phrases` to the search to run nightly. The remaining phrases rotate. Each page's stable IDs and full descriptions are saved in the same transaction as its page number. Successful pages survive restarts. An empty page ends the walk and the next visit begins a fresh pass. A short page or a repeated ID can occur before the end. Provider estimates and page contents change as employers add and close jobs. Only the US-remote search uses this source. [Himalayas public API](https://himalayas.app/api)
 
@@ -401,7 +437,7 @@ For a read-only report, run `uv run --locked jobagent coverage`. Add `--phrase "
 
 ## Board lists and checks
 
-For your own board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers and board slugs. Your local file takes precedence over the defaults. Set `employer_boards.per_night` in `config.yaml` to the desired number of employers or `null` to check the whole list when the employer-board stage runs. One board can require multiple requests for pagination or retries. Use `fetch --source boards` for the scheduled group or `fetch --boards PATH` to explicitly fetch every board in that file. The YAML files use JSON syntax so the standard library can read them.
+For your own board list, copy `sample_data/public_boards.yaml` to `data/companies.yaml` and edit the company names, ATS providers and board slugs. Your local file takes precedence over the defaults. Set `employer_boards.per_night` in `config.yaml` to the desired number of employers or `null` to check the whole list when the employer-board stage runs. One board can require multiple requests for pagination or retries. Use `fetch --source boards` for the scheduled group or `fetch --boards PATH` to fetch every eligible board in that file. Both modes respect employer exclusions. The YAML files use JSON syntax so the standard library can read them.
 
 Run `uv run --locked pytest` to test with fictional postings. For a live smoke test that uses a disposable database, run the following commands.
 

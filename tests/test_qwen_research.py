@@ -310,25 +310,12 @@ def test_fit_scale_uses_scope_and_coverage(database, postings, sample_data, monk
         assert "Designed product experiments" not in reason
 
 
-@pytest.mark.parametrize(("section", "degree", "expected_fit"), [
-    ("Qualifications", "A PhD in behavioral economics, or a related field.", 3),
-    ("Preferred qualifications", "A PhD in behavioral economics.", 8),
-    ("Qualifications", "A PhD in behavioral economics or equivalent experience.", 8),
-    ("Qualifications", "A PhD or master's degree in behavioral economics.", 3),
-])
-def test_unambiguous_required_graduate_degree_caps_fit(
-    database, postings, sample_data, monkeypatch, section, degree, expected_fit,
-):
+def test_required_degree_goes_through_ordinary_evidence_review(database, postings, sample_data, monkeypatch):
     posting = Job(**postings[0])
-    save_jobs(database, [replace(posting, raw_text=f"{posting.raw_text}\n{section}\n{degree}")])
+    save_jobs(database, [replace(posting, raw_text=posting.raw_text + "\nQualifications\nA PhD in economics.")])
     requests = _mock_local_model(monkeypatch)
-
-    result, traces = replay(database, sample_data)
-    fit, reason = result["fit"], result["reason"]
-    assert fit == expected_fit
-    if fit == 3:
-        assert ("master's degree" if "master" in degree else "doctorate") in reason
-        assert len(requests) == 1
+    result, _ = replay(database, sample_data)
+    assert result["fit"] == 8 and len(requests) > 1
 
 
 @pytest.mark.parametrize("line,label", [

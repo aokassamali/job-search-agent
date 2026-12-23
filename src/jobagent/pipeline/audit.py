@@ -82,7 +82,7 @@ def _replay(model, decision, profile, rubrics, details):
 
 
 def audit_picks(db, config, day, profile_path, *, replay=False, details=False, compare=False, job_id=None):
-    policy = load_filter_policy(config)
+    policy = load_filter_policy(config, db)
     rules = selection_rules(config)
     as_of = datetime.combine(day, time.max, policy.timezone)
     with connect_db(db, read_only=True) as conn:
@@ -187,7 +187,7 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False, c
         if details:
             item.update(stored_description=job.raw_text, original_traces=old,
                         saved_assessment=assessments.get(row["id"]))
-        if replay and not compare:
+        if replay and not compare and decision.reason != "excluded_employer":
             result = availability.probe(job.url, job.title, datetime.now(policy.timezone).timestamp())
             item["availability_now"] = {
                 "status": result.status,

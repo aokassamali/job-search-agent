@@ -74,8 +74,22 @@ def test_concurrent_runs_score_each_job_in_the_tier_once(database, postings, sam
     assert len(requests) == 8
 
 
-def test_location_filter_precedes_any_model_call(database, postings, sample_data, monkeypatch):
-    posting = replace(Job(**postings[0]), location="Albany, NY (Onsite)")
+def test_nationwide_offices_use_identical_model_inputs_and_thresholds(database, postings, sample_data, monkeypatch):
+    base = Job(**postings[0])
+    save_jobs(database, [replace(base, location=place, url=f"https://example.test/{i}", dedupe_key=str(i))
+                         for i, place in enumerate(("Oakland", "Indianapolis (Hybrid)", "New Orleans"))])
+    requests = mock_scorer(monkeypatch, work=7, fit=7)
+    assert main(_args(database, sample_data)) == 0
+    assert len(requests) == 3 and all(request == requests[0] for request in requests)
+    with connect_db(database, read_only=True) as db:
+        scores = db.execute("SELECT fit, work_alignment, json_extract(assessment,'$.match'), work_mode FROM job_scores").fetchall()
+    assert [r[:3] for r in scores] == [(7, 7, 1)] * 3
+    assert sum(r[3] == "hybrid" for r in scores) == 1
+
+
+@pytest.mark.parametrize("location", ["Chennai, TN (Onsite)", "Remote, Georgia, USA", "North Wing", None])
+def test_location_filter_precedes_any_model_call(database, postings, sample_data, monkeypatch, location):
+    posting = replace(Job(**postings[0]), location=location)
     save_jobs(database, [posting])
     requests = mock_scorer(monkeypatch)
 

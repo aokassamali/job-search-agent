@@ -283,7 +283,7 @@ def respond(path, policy, data, *, now=None, resume_path=None, demo=False):
             if not ref.isdecimal():
                 return dict(ref=ref, url=job["url"], history=job["history"], zone=str(zone))
             row = next(today._jobs(db, now, now.astimezone(zone).date(), int(ref), tracked=True))
-            return today._detail(db, row, policy, now, resume_path or path.parent / "master_resume.yaml")
+            return today._detail(db, row, policy.for_database(path), now, resume_path or path.parent / "master_resume.yaml")
     elif action == "research":
         current = snapshot(path, now, zone, policy.void_after_days, policy.reject_after_days)
         job = next((j for j in current["jobs"] if j["ref"] == ref), None)

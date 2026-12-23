@@ -104,7 +104,7 @@ def searches_for(path: Path, day: date | None = None) -> list[Search]:
         seen.add(phrase)
         # Each location periodically gets a broader search for employers with missing metadata.
         broad_turn = (visit + track_index) % 4
-        physical = None
+        physical = "United States" if policy.scope == "us" else None
         if policy.markets:
             # Give one physical slot to the whole US and advance the other tracks through metro centers.
             cycle, turn = divmod(day.toordinal() + track_index, len(policy.tracks))
@@ -405,4 +405,4 @@ def detail_posting(result: dict, external_id: str) -> tuple[str, RawPosting]:
     if pay and not re.search(r"\b(?:estimated?|ote|on[- ]target earnings|total compensation)\b", pay, re.I):
         bands = text_bands(f"Base salary: {pay}", employment_type + "\n" + description)
     return title[3], RawPosting(title[1], url, description, office_locations(locations, fields.get("Workplace")), fields.get("Posted", "").strip(),
-                                encode_bands(bands), employment_type)
+                                encode_bands(bands), employment_type, fields.get("Workplace", ""))

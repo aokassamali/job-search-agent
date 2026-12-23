@@ -42,9 +42,9 @@ def _posting(item):
 
 def _flags(post, profile):
     """Diagnostic flags only. They are never used as training inputs or owner labels."""
-    degree, specialist, requirement, years, ownership = _constraints(post, Requirements.extract(post.raw_text), profile)
+    credential, specialist, requirement, years, ownership = _constraints(post, Requirements.extract(post.raw_text), profile)
     return [key for key, flagged in (
-        ("credential", degree), ("specialized_tenure", specialist),
+        ("credential", credential), ("specialized_tenure", specialist),
         ("total_tenure", requirement and requirement[0] > years), ("ownership", ownership)
     ) if flagged]
 

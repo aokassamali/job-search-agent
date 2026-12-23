@@ -23,8 +23,8 @@ flowchart LR
 ```
 
 1. **Search.** Pulls from Greenhouse, Lever and Ashby boards, HiringCafe, Himalayas and optional feeds within daily request limits. One failing source doesn't stop the others.
-2. **Screen.** Plain rules drop postings with the wrong title, place, pay, experience or age before any model runs.
-3. **Score.** Nemotron 3.5 Decision 8B uses a private scoring layer and private rating scales. Work and résumé fit must both reach 7/10 in every market. Fresher groups come first, then the highest odds of meeting both thresholds. Missing mandatory credentials block selection.
+2. **Screen.** Plain rules drop postings with the wrong title, pay, experience or age before any model runs. The search covers on-site and hybrid jobs anywhere in the United States, plus remote jobs that don't restrict where you live. A private list can exclude employers and whole industries.
+3. **Score.** Nemotron 3.5 Decision 8B uses a private scoring layer and private rating scales. Work and résumé fit must both reach 7/10 across the US. Fresher groups come first, then the highest odds of meeting both thresholds. Degree differences appear under **Check first**. A clearance required up front, a missing license or an exact graduation-date mismatch can block selection.
 4. **Deliver.** Keep up to three distinct picks and one optional **Stretch** with work at least 8, fit 6 and a 30% or higher chance of fit reaching 7. Today quotes the main requirements and flags specific issues to check. Model notes are off by default because some résumé citations were unrelated. Jobs stay available locally if Discord is down.
 5. **Track.** The site reminds the owner to follow up after five business days, moves quiet applications to **The void** after two weeks and counts them as rejected after three more months. A late reply brings one back in a click.
 
@@ -41,7 +41,7 @@ After switching scorers, you can [release undecided Qwen picks](docs/setup.md#re
 - **Private by default.** The site listens only on the local machine and needs a key. Résumé, history and credentials stay out of the repository.
 - **Safe to change your mind.** Status changes are stored as history. Undo, two open tabs and repeated requests can't overwrite newer data.
 - **Few dependencies.** The site is plain HTML, CSS and JavaScript on Python's standard HTTP server, with no build step.
-- **Tested.** 1,734 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
+- **Tested.** 2,060 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
 
 ## How the scorer learns from ratings
 

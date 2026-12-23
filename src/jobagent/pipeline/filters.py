@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 import json
@@ -11,11 +11,13 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jobagent.db import StoredJob, read_stored_jobs
+from jobagent.pipeline import exclusions
 from jobagent.pipeline.descriptions import (
     exceeds_experience_limit, matches_duties, normalized_duties, operations_research_title,
 )
 from jobagent.pipeline.identity import Effort, application_effort
 from jobagent.pipeline.locations import LocationStatus, classify_location
+from jobagent.pipeline.us_locations import resolve_us
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
 from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.titles import TitleMatcher, compile_query, contains_denied_term, words
@@ -51,9 +53,27 @@ class FilterPolicy:
     minimum_work_alignment: int = 7
     notes: Literal["rules", "model"] = "rules"
     include_freelance_gigs: bool = False
+    scope: Literal["us", "markets"] = "markets"
+
+    excluded: exclusions.Exclusions = exclusions.EMPTY
+
+    def for_database(self, path):
+        return replace(self, excluded=exclusions.load(path))
+
+    def location_status(self, location, description):
+        return classify_location(location, description, self.radius_miles, self.markets, scope=self.scope)
+
+    def display_location(self, location, description, work_mode=None):
+        if self.scope != "us":
+            return location
+        return resolve_us(location, description, work_mode).label
+
+    def salary(self, encoded, description, location, *, short=False):
+        return assess_salary(encoded, description, self.minimum_annual_base_usd, self.markets,
+                             location or "", short=short, scope=self.scope)
 
     def alignment_floor(self, location, description, salary_bands, base):
-        if not self.secondary_alignment:
+        if self.scope == "us" or not self.secondary_alignment:
             return base
         core = classify_location(location, description, self.radius_miles, self.core_markets)
         if core in ("us_remote", "target_market") and assess_salary(
@@ -94,7 +114,7 @@ def detail_priority(title, location, mode, years, policy):
         return 4
     if location:
         where = f"Remote, {location}" if mode.lower() == "remote" else location
-        if classify_location(where, "", policy.radius_miles, policy.markets) == "outside":
+        if policy.location_status(where, "") == "outside":
             return 4
     if not matching:
         return 2
@@ -103,7 +123,7 @@ def detail_priority(title, location, mode, years, policy):
     return 0 if any(t.name in {"da", "ds"} for t in matching) else 1
 
 
-def load_filter_policy(path: Path) -> FilterPolicy:
+def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
     config = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(config, dict) or not isinstance(config.get("selection"), dict):
         raise ValueError(f"{path} must define selection and tracks")
@@ -111,7 +131,12 @@ def load_filter_policy(path: Path) -> FilterPolicy:
     if type(age) is not int or age < 1:
         raise ValueError("selection.posting_max_age_days must be a positive integer")
     location = config.get("location", {})
-    radius = location.get("radius_miles", 50) if isinstance(location, dict) else None
+    if not isinstance(location, dict) or location.get("scope", "markets") not in ("us", "markets"):
+        raise ValueError("location.scope must be us or markets.")
+    scope = location.get("scope", "markets")
+    if scope == "us":
+        location = {}  # No radius, market list or secondary work cutoff applies.
+    radius = location.get("radius_miles", 50)
     if type(radius) not in (int, float) or not isfinite(radius) or radius <= 0:
         raise ValueError("location.radius_miles must be a positive number")
     tracks = config.get("tracks")
@@ -171,7 +196,8 @@ def load_filter_policy(path: Path) -> FilterPolicy:
         raise ValueError("selection.include_freelance_gigs must be true or false.")
     return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config),
                         tuple(dict.fromkeys(markets)), floor, tuple(core), secondary, quiet, reject,
-                        *score_cutoffs(config["selection"]), notes, gigs)
+                        *score_cutoffs(config["selection"]), notes, gigs, scope,
+                        exclusions.load(db_path) if db_path else exclusions.EMPTY)
 
 
 def integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:
@@ -243,6 +269,7 @@ def filter_database(
     now: datetime | None = None,
     include_scored: bool = False,
 ) -> list[EligibilityDecision]:
+    policy = policy.for_database(path)
     current = now if now is not None else datetime.now(UTC)
     cutoff = current - timedelta(days=policy.max_age_days)
     return [
@@ -266,16 +293,25 @@ def filter_session():
         cache.cache_clear()
 
 
+def initial_rejection(job: StoredJob, policy: FilterPolicy, cutoff: datetime, *, delivered=False) -> str | None:
+    """Checks shared by the full screen and the count of current employer exclusions."""
+    posting = job.posting
+    if job.already_seen and not delivered:
+        return "already_seen"
+    if posting.expires_at is not None and posting.expires_at <= (cutoff + timedelta(days=policy.max_age_days)).timestamp():
+        return "closed"
+    if not delivered and posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
+        return "too_old"
+    if policy.excluded.check(posting.company, posting.title, posting.raw_text).excluded:
+        return "excluded_employer"
+    return None
+
+
 def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scored_years: float | None = None, delivered=False) -> EligibilityDecision:
     posting = job.posting
     ats, effort = application_effort(posting.url, posting.ats or posting.source)
-    if job.already_seen and not delivered:
-        return EligibilityDecision(job, ats, effort, "already_seen")
-
-    if posting.expires_at is not None and posting.expires_at <= (cutoff + timedelta(days=policy.max_age_days)).timestamp():
-        return EligibilityDecision(job, ats, effort, "closed")
-    if not delivered and posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
-        return EligibilityDecision(job, ats, effort, "too_old")
+    if reason := initial_rejection(job, policy, cutoff, delivered=delivered):
+        return EligibilityDecision(job, ats, effort, reason)
 
     # A changed listing, policy or experience estimate must get a fresh decision.
     check = _checks.get() or _check_content
@@ -326,19 +362,20 @@ def _check_content(posting, policy, scored_years):
         return ("title_denied",)
     match_source = "title" if title_matches.intersection(tracks) else "description"
 
-    location_status = classify_location(posting.location, posting.raw_text, policy.radius_miles, policy.markets)
+    location_status = policy.location_status(posting.location, posting.raw_text)
     reason = {
         "outside": "outside_location",
         "uncertain": "uncertain_location",
         "within_radius": "eligible",
         "target_market": "eligible",
+        "us_office": "eligible",
         "us_remote": "eligible",
     }[location_status]
     if reason == "eligible" and exceeds_experience_limit(posting.raw_text, policy.maximum_required_years, scored_years):
         reason = "required_experience_above_limit"
     pay_label = None
     if reason == "eligible" and policy.minimum_annual_base_usd:
-        reason, pay_label = assess_salary(posting.salary_bands, posting.raw_text, policy.minimum_annual_base_usd, policy.markets, posting.location or "")
+        reason, pay_label = policy.salary(posting.salary_bands, posting.raw_text, posting.location)
     return reason, tracks, location_status, match_source, pay_label
 
 

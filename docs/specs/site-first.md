@@ -27,6 +27,7 @@ A normal morning:
 | Apollo | No API. Its free tier requires a work email. |
 | Email lookup | Optional Hunter button, only if Hunter accepts the owner's Gmail sign-up. |
 | Scoring | Milestone 4d. Nemotron, trained on the owner's ratings, scores work and fit. Work and fit must both reach 7. Today quotes the posting and shows rule checks by default. Qwen notes are optional. Sources and the three-pick limit stay the same. |
+| Location | On 2026-12-22 the owner chose all US offices, including on-site work. The owner will skip cities they would avoid. Exclude remote work when a residence rule requires relocation. Flag ambiguous remote city labels for review. |
 
 ## Out of scope
 
@@ -121,8 +122,9 @@ The owner approved this switch on 2026-12-22. Until now the live agent scored ev
 - Compare normalized titles and similar descriptions across employers and boards. Keep different duties and locations separate. Prefer the direct employer listing and then the earlier posting. Exclude copies of anything shown, applied to or skipped.
 - Fresher groups still come first (24 hours, 3 days, 7 days, older). Inside a group, the best match odds win instead of the newest posting.
 - Every eligible job in a freshness group is scored before that group fills a seat. Older groups are scored only while seats are open. One night scores at most 400 jobs.
-- Only a clearly mandatory missing degree, license or already-held clearance can block a score. Respect preferred headings in flattened text, sentence-level preferences and alternatives accepting lower degrees or experience. An obtainable clearance is insufficient to block. Keep unclear cases for review. Existing location, pay, age and required-years filters still apply.
-- Judge each clearance clause separately. Block only clear requirements to hold a clearance already. Recognize optional headings, alternative routes across bullets, experience substitutions and education discounts. State abbreviations alone carry no degree requirement.
+- Decision on 2026-12-22. Degrees never block selection. Nemotron judges fit. Retain license and exact graduation-date checks. Recompute clearance eligibility from the current posting for regular, stretch and pending picks, including stored revision 6 scores. Preserve scores and delivered picks.
+- Read each government security clearance label with its value, including in flattened text. Ignore Markdown and separators when interpreting the field. A clearance label ends a preferred section. Keep the original posting for evidence. Ignore absent requirements, preferences, Public Trust, retail and customs uses, and application instructions.
+- A named clearance level or a requirement to hold an active or current clearance blocks selection. An explicit option to obtain it, eligibility or sponsorship gets a reminder. A named type with no clearance required to start gets the same reminder. A separate requirement for an existing level takes precedence over permission to obtain a higher one. Ask for clarification only when the clearance itself is conditional. Keep a spaced level such as T S/SCI together and treat a following commute condition separately.
 - Decode HTML references in company names and titles at intake and for saved displays. Preserve the original identity keys. Default `selection.include_freelance_gigs` to false. Exclude and count `freelance_gig` only for explicit freelance or independent contractor arrangements paired with AI model training or output evaluation.
 - Prefer a location field for hybrid, remote and on-site labels. Only use description wording about the role’s working arrangement.
 - A posting too long for the model is set aside and counted. It is never cut short.
@@ -130,7 +132,7 @@ The owner approved this switch on 2026-12-22. Until now the live agent scored ev
 **Notes**
 
 - Default to `selection.notes = "rules"`. Review found that model notes still paired requirements with unrelated résumé evidence. Skip Qwen entirely in the nightly run. There is no pending notes count, missing-notes notice or unfinished disclosure in this mode.
-- **Main requirements** quotes up to six required lines directly from the posting. If none are available, quote duties. **Check first** shows at most three warnings about a credential or clearance, documented years, an absent named tool or ownership. Use “Check whether this is required.” for ambiguous credentials. Leave out résumé excerpts and inferred matches.
+- **Main requirements** quotes up to six required lines directly from the posting. If none are available, quote duties. **Check first** shows at most three warnings about a credential or clearance, documented years, an absent named tool or ownership. Put a higher degree first. Use “Asks for” or “Prefers” with the documented level, or ask whether the degree is required. For an obtainable clearance, show “Needs a security clearance you'd have to obtain.” For conditional requirements, show “Check whether a clearance is required.” An MSc abbreviation needs degree context so mail stops do not trigger education notes. Leave out résumé excerpts and inferred matches.
 - In both modes strip list numbers and omit questions, recruiter and agency terms, legal and accessibility boilerplate, URLs, language boilerplate, culture blurbs and role introductions. Use individual duty and qualification sentences in postings without headings.
 - In `"model"` mode Qwen runs after Nemotron exits, only for jobs about to be shown and undecided jobs still on Today without current notes. Allow 20 jobs before 06:45. Select at most ten real requirements and duties per job, required first, then specific duties. Omit everyday tools, general traits, pay, benefits, locations, application instructions, legal text and company descriptions. Send up to six at a time with the most relevant résumé facts first.
 - In model mode **What matches** pairs at most five specific all or most verdicts with matching résumé passages. Validate citations by skill family or distinctive shared terms, falling back to retrieved evidence. Names, titles, dates and generic terms do not count. Use a fact at most twice. Put unsupported claims and failed checks in the closed disclosure.
@@ -152,6 +154,27 @@ The owner approved this switch on 2026-12-22. Until now the live agent scored ev
 - Remove released jobs from Today and the morning count. With nothing left to decide, Today says “New jobs arrive at 7:00 AM.” Preserve any scoring failure explanation.
 - Check released candidates first on the next run within the existing budget. Require both scores to reach 7, the same credential and eligibility checks, a current posting and a verified link. Take at most one of the three seats per day for the highest match odds among qualifying released jobs, before freshness ordering. Exclude duplicate copies. Fill all remaining seats normally. A released job cannot use the separate stretch slot.
 - On re-selection show “Second look” and the original date on Today. The new delivery follows the normal decision flow. Test release, safe undo, contact and Practice isolation, Discord actions, scoring priority, duplicate handling and the daily limit.
+
+### Anywhere in the US
+
+- Set `location.scope` to `"us"`. A single US office qualifies, even alongside foreign offices or a restricted remote option. Treat a plain city as an office. Only an explicit residence limit on a fully remote role can override that inference. Ignore conditional language when identifying work mode.
+- Honor explicit residence limits, including distance requirements and complete lists of approved states. A remote state label limits residence unless the posting opens the job more widely. Keep a remote city label and show “Remote · Atlanta, GA” with “Listed as remote in Atlanta. Check whether you can live elsewhere.” under **Check first** when residence is unclear.
+- Read a city followed by its state or district as a city even when the names coincide. A general residence list takes precedence over a narrower list for hourly roles. Keep a US option alongside a foreign country and accept nationwide labels with US work authorization.
+- Recognize state codes before cities, city and county pairs, known cities in building labels and US country labels. Read foreign place names as a whole. For a missing or generic label, require a US workplace, US work authorization or US pay with a US employment statement. For nationwide and multiple-state remote labels, explicit US pay also suffices. Leave uncertain jobs unscored.
+- Apply the same rule to new and cached jobs, reports, selection and the $80,000 base-pay floor by worksite. Today lists US options first with city, state and known work arrangement. Preserve existing scores. Distance to an office carries no warning or score adjustment.
+- Use United States for each HiringCafe physical search. Keep the existing remote queries, request and page budgets, freshness order, 400-job scoring limit, three seats and separate stretch. Preserve custom metro configurations.
+
+### Excluded employers
+
+**Goal** (Site 4f, approved 2026-12-22). The user can privately exclude employers and industries before scoring and again before selection. No score overrides an exclusion. Skip excluded boards and contact lookups. Keep prior deliveries and application history.
+
+Read `excluded_employers.json` beside the database. A missing file disables exclusions. A malformed file stops the run. Match normalized names and whole words, with explicit exceptions taking precedence across groups. For posting text, ignore boilerplate and require a decisive phrase, two distinct phrases in one group, or three mentions of one phrase. A weaker match adds one **Check first** reminder quoting the posting. Keep the list private and report only the count.
+
+**Out of scope** includes a settings page, automatic learning from skips, score changes and rewriting saved history.
+
+**Files** include `pipeline/exclusions.py`, its callers in discovery, filters, scoring, selection, Practice, board and contact requests, Today, scheduling and coverage, plus [setup](../setup.md#exclude-employers-and-industries).
+
+**Check** with `tests/test_exclusions.py` using fictional names and postings. Verify thresholds, exceptions, skipped text, private reminders, invalid files, saved scores, application history, request limits and counts. Time 5,000 fictional postings locally.
 
 ### Contact card
 
@@ -231,6 +254,8 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4b | Layout for wide windows | Browser checks at 2560, 1920, 1440 and 1100 pixels on every page: no empty half, no sideways scroll, nothing covered by the color picker, keyboard order and focus kept. The owner checks it on their monitor |
 | 4c | Fair warnings and three scoring corrections | `pytest tests/test_site_today.py tests/test_triage.py tests/test_assessment.py` covers unfinished checks, the three-warning limit, everyday tools, review leadership, technical and commercial pipelines, required headings and targeted rechecks. Check score changes, concurrent decisions, seats and delivery history |
 | 4d | Nemotron chooses the jobs | Compare requests and arithmetic with fictional labels. Verify private reference counts, tier completion, restart limits, distinct openings, a separate stretch, credential routes, both notes modes, encoded names, freelance filtering and board fetch during an outage. |
+| 4e | Anywhere in the US | `tests/test_us_locations.py` checks US and foreign options, remote restrictions, uncertain evidence, cached imports, site pay, Today and unchanged search counts. Check legacy metro rotation too. |
+| 4f | Excluded employers | `tests/test_exclusions.py` checks the private file, text and employer rules, saved candidates, preserved history, skipped requests and aggregate counts. |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

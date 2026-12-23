@@ -11,7 +11,7 @@ import sqlite3
 from jobagent.applications import public_link
 from jobagent.release import EXPOSED
 from jobagent.db import SCORE_REVISION, connect_db
-from jobagent.pipeline import availability
+from jobagent.pipeline import availability, exclusions
 from jobagent.pipeline.filters import filter_session, load_filter_policy
 from jobagent.pipeline.selection import _passes_filters, selection_rules
 from jobagent.pipeline.titles import words
@@ -59,6 +59,8 @@ def _employer(name):
 
 def employer_page(path, item):
     """One explicit, read-only lookup. Prefer a direct page already associated with this job."""
+    if exclusions.load(path).check(item.company, item.title, item.raw_text).excluded:
+        return None
     with connect_db(path, read_only=True) as db:
         urls = [item.url]
         urls.extend("https://" + key[8:] for key, in db.execute(
@@ -179,7 +181,7 @@ def _progress(db, day):
 def inventory(path, config, *, now=None):
     """Count today's pending and eligible unseen examples without reserving any."""
     now = now or datetime.now(UTC)
-    policy = load_filter_policy(config)
+    policy = load_filter_policy(config, path)
     day = policy.pick_date(now)
     with connect_db(path, read_only=True) as db, filter_session():
         db.row_factory = sqlite3.Row
@@ -231,7 +233,7 @@ def extend(path, day):
 def _queue(path, config, now, daily_target, *, single=False):
     """Extend today's queue atomically only once all current examples are resolved."""
     now = now or datetime.now(UTC)
-    policy = load_filter_policy(config)
+    policy = load_filter_policy(config, path)
     day = policy.pick_date(now)
     with connect_db(path) as db, filter_session():
         db.row_factory = sqlite3.Row

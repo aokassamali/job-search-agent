@@ -1,9 +1,11 @@
 """Read-only inventory and review progress for the local job database."""
+from collections import Counter
 from datetime import UTC, datetime
 import json
 from pathlib import Path
 
 from jobagent.db import SCORE_REVISION, connect_db
+from jobagent.pipeline.discovery import excluded_count
 from jobagent.pipeline.filters import filter_database, filter_session, load_filter_policy
 from jobagent.pipeline.triage import scoring_queue
 from jobagent.sources.himalayas import next_page
@@ -14,8 +16,11 @@ def show_coverage(db_path: Path, config: Path, phrase: str | None = None) -> Non
     policy, now = load_filter_policy(config), datetime.now(UTC)
     with filter_session():
         tiers = scoring_queue(db_path, policy, now)
-        gigs = sum(d.reason == "freelance_gig" for d in filter_database(db_path, policy, now=now, include_scored=True))
-    print(f"Freelance AI gigs excluded (freelance_gig) · {gigs}")
+        reasons = Counter(d.reason for d in filter_database(db_path, policy, now=now, include_scored=True))
+    excluded = excluded_count(db_path, config, now, reasons["excluded_employer"])
+    print(f"Employer exclusions (excluded_employer) · {excluded}")
+    print(f"Freelance AI gigs excluded (freelance_gig) · {reasons['freelance_gig']}")
+    print(f"Location exclusions · {reasons['outside_location']} outside · {reasons['uncertain_location']} uncertain")
     waiting = {d.job.id for jobs in tiers.values() for d in jobs}
     with connect_db(db_path, read_only=True) as conn:
         conn.execute("BEGIN")

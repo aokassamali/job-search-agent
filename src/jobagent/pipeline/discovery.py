@@ -5,8 +5,9 @@ import json
 import os
 from pathlib import Path
 
-from jobagent.db import StoredJob, connect_db, store_job
-from jobagent.pipeline.filters import evaluate_job, load_filter_policy, posting_timestamp
+from jobagent.db import StoredJob, connect_db, read_stored_jobs, store_job
+from jobagent.pipeline import exclusions
+from jobagent.pipeline.filters import evaluate_job, initial_rejection, load_filter_policy, posting_timestamp
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.source_pilot import run_pilot
 from jobagent.pipeline.source_report import is_test_listing
@@ -23,24 +24,38 @@ def fallback_settings(config: Path) -> tuple[bool, int]:
     return enabled, limit
 
 
-def import_cached(db_path: Path, config: Path, as_of, source=None, ids=None) -> int:
+def excluded_count(db_path, config, now, inventory=None):
+    """Count current exclusions once, including records screened out before import."""
+    if exclusions.load(db_path) is exclusions.EMPTY:
+        return 0
+    if inventory is None:
+        policy = load_filter_policy(config, db_path)
+        cutoff = now - timedelta(days=policy.max_age_days)
+        jobs = read_stored_jobs(db_path, include_scored=True, pick_date=policy.pick_date(now))
+        inventory = sum(initial_rejection(job, policy, cutoff) == "excluded_employer" for job in jobs)
+    return inventory + import_cached(db_path, config, now, count_excluded=True)
+
+
+def import_cached(db_path: Path, config: Path, as_of, source=None, ids=None, *, count_excluded=False) -> int:
+    policy = load_filter_policy(config, db_path)
     cache = db_path.with_name("source-pilot.db")
     if not cache.is_file() or ids == []:
         return 0
-    policy = load_filter_policy(config)
     cutoff = as_of - timedelta(days=policy.max_age_days)
     added = 0
-    with connect_db(cache, read_only=True) as local, connect_db(db_path) as inventory:
+    with connect_db(cache, read_only=True) as local, connect_db(db_path, read_only=count_excluded) as inventory:
         if not local.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='records'").fetchone():
             return 0
         rows = local.execute("""SELECT source,external_id,job,first_seen,aliases,observed FROM records
             WHERE observed>=? AND source IN ('freehire','headcount')
             AND (? IS NULL OR (source=? AND external_id IN (SELECT value FROM json_each(?))))
             ORDER BY observed DESC""", (stamp(cutoff), source, source, json.dumps(ids)))
-        inventory.execute("BEGIN IMMEDIATE")
+        inventory.execute("BEGIN" if count_excluded else "BEGIN IMMEDIATE")
         for provider, external_id, payload, seen, aliases, observed in rows:
             key = f"provider:{provider}:{external_id}"
             known = inventory.execute("SELECT job_id FROM job_aliases WHERE alias=?", (key,)).fetchone()
+            if count_excluded and known:
+                continue
             digest = sha256(payload.encode()).hexdigest()
             previous = inventory.execute("SELECT observed,digest FROM source_import_state WHERE source=? AND external_id=?",
                                          (provider, external_id)).fetchone() if known else None
@@ -61,6 +76,9 @@ def import_cached(db_path: Path, config: Path, as_of, source=None, ids=None) -> 
                 if first_seen is None:
                     continue
                 stored = StoredJob(0, job, stamp(first_seen), False)
+                if count_excluded:
+                    added += initial_rejection(stored, policy, cutoff) == "excluded_employer"
+                    continue
                 if not known and not evaluate_job(stored, policy, cutoff=cutoff).eligible:
                     continue
                 _, new = store_job(inventory, job, external_id=external_id, aliases=json.loads(aliases),

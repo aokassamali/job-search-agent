@@ -101,13 +101,14 @@ def _parse_job(item: dict) -> tuple[str, Job]:
     countries, zones = item.get("locationRestrictions"), item.get("timezoneRestrictions")
     if not isinstance(countries, list) or not all(isinstance(v, str) for v in countries) or not isinstance(zones, list):
         raise BoardFetchError("Invalid Himalayas location restrictions")
-    # The source defines timezone restrictions in standard UTC offsets. Fremont is UTC-8.
+    # The source uses standard UTC offsets for time-zone restrictions.
     if zones and -8 not in zones:
         locations = ("Remote (time zone restricted outside Pacific time)",)
     elif not countries or {c.casefold() for c in countries}.intersection({"us", "usa", "united states", "united states of america"}):
         locations = ("Remote, United States",)
     else:
-        locations = tuple(f"Remote, {c}" for c in countries)
+        # Country codes here can overlap with state codes.
+        locations = tuple(f"Remote, {c}" if len(c) != 2 else f"Remote, foreign country ({c})" for c in countries)
     published, expires = item.get("pubDate"), item.get("expiryDate")
     if type(published) is not int or (expires is not None and type(expires) is not int):
         raise BoardFetchError("Invalid Himalayas publication or expiry date")

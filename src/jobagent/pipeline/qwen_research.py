@@ -411,7 +411,7 @@ def _constraints(posting, plan, profile):
     requirements = list(experience_requirements(posting.raw_text, degree=degree))
     experience = max(requirements, key=lambda item: item[0], default=None)
     specialist = [(gap, line) for n, line in requirements if (gap := specialist_gap(n, line, citations))]
-    credential = credential_gap(plan.required, profile.facts.values(), degree, posting=posting.raw_text)
+    credential = credential_gap(plan.required, profile.facts.values(), posting=posting.raw_text)
     years = profile.professional_experience_years
     known = documented_years(citations) if years is None else years
     ownership = missing_ownership([*plan.required, *plan.duties.splitlines()], citations)

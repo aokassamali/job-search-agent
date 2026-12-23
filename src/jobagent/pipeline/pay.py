@@ -6,6 +6,7 @@ from math import isfinite
 import re
 
 from jobagent.pipeline.locations import classify_location
+from jobagent.pipeline.us_locations import Site, foreign, resolve_us, us_site
 from jobagent.pipeline.markets import market_membership, state_only, worksite_options
 
 
@@ -88,8 +89,13 @@ def _region(label: str) -> str:
     if (re.search(r"\b(?:national|nationwide)\b", label, re.I)
             and not re.search(r"\b(?:except|excluding|outside|other than)\b", label, re.I)):
         return ""
-    value = re.sub(r"\b(?:annual|base|salary|pay|band|range|wage|notice|tier|for|the|in)\b", " ", label, flags=re.I)
+    value = re.sub(r"\b(?:annual|base|salary|pay|band|range|wage|notice|tier|for|the|in)\b",
+                   lambda m: "IN" if m[0] == "IN" else " ", label, flags=re.I)
     return " ".join(value.strip(" :,-–—").split())
+
+
+def _scoped(region):
+    return bool(region and (market_membership(region) or foreign(region) or us_site(region)))
 
 
 def _number(s: str) -> float:
@@ -118,10 +124,10 @@ def text_bands(description: str, work_schedule: str = "") -> tuple[Band, ...]:
                 continue
             evidence = prefix + " " + suffix
             region = _region(prefix)
-            scoped = bool(region and market_membership(region))
+            scoped = _scoped(region)
             if i == 0 and (not prefix.strip() or scoped) and not _PAY.search(evidence):
                 evidence = previous[-120:] + " " + evidence
-                if not scoped and market_membership(_region(previous)):
+                if not scoped and _scoped(_region(previous)):
                     region, scoped = _region(previous), True
             if _CASH.search(evidence) or _FOREIGN.search(evidence):
                 continue
@@ -156,8 +162,34 @@ def encode_bands(bands) -> str | None:
     return json.dumps(rows, separators=(",", ":")) if rows else None
 
 
+def _us_bands(bands, location, description):
+    # A high range for an unrelated office cannot rescue a low US offer.
+    # Keep the existing unknown-pay policy if a second US site is uncovered.
+    workplace = resolve_us(location, description)
+    sites = set(workplace.sites)
+    applicable, covered = [], set()
+    for band in bands:
+        region = _region(band.region)
+        if foreign(region):
+            continue
+        area = us_site(region) if region else None
+        if not area or area == Site() or Site() in sites:
+            matched = sites
+        elif area.city:
+            matched = {s for s in sites if (not s.city or s.city == area.city)
+                       and (not s.state or not area.state or s.state == area.state)}
+            if workplace.status == "us_remote":
+                matched = sites if "sf_bay" in market_membership(region) else set()
+        else:
+            matched = {s for s in sites if s.state == area.state}
+        if matched:
+            applicable.append(band)
+            covered.update(matched)
+    return applicable, bool(sites - covered)
+
+
 def assess_salary(encoded: str | None, description: str, floor: float, markets: tuple[str, ...],
-                  location: str = "", *, short=False) -> tuple[str, str]:
+                  location: str = "", *, short=False, scope="markets") -> tuple[str, str]:
     bands = [Band(*row) for row in json.loads(encoded)] if encoded else list(text_bands(description))
     if encoded and any(b.hourly for b in bands):
         # Old records already contain annualized amounts. Recheck those in place
@@ -171,8 +203,16 @@ def assess_salary(encoded: str | None, description: str, floor: float, markets: 
         # Older rows stored [] on a parse miss. A missing part-time schedule may
         # also have suppressed an hourly band, so never infer its hours here.
         bands = [b for b in text_bands(description) if not b.hourly]
+    # Old text-derived bands could lose an unrecognized region, including
+    # a foreign office. Restore only labels whose amounts still match exactly.
+    if scope == "us" and encoded and len(bands) > 1 and any(not b.region for b in bands):
+        parsed = text_bands(description)
+        if [(b.low, b.high, b.hourly) for b in bands] == [(b.low, b.high, b.hourly) for b in parsed]:
+            bands = [old if old.region else new for old, new in zip(bands, parsed, strict=True)]
     uncovered = False
-    if markets and any(b.region for b in bands):
+    if scope == "us" and any(b.region for b in bands):
+        bands, uncovered = _us_bands(bands, location, description)
+    elif markets and any(b.region for b in bands):
         location = worksite_options(location, description)
         target = set(markets)
         sites = set()

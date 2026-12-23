@@ -7,7 +7,7 @@ import sqlite3
 from jobagent.db import (
     PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, no_decision, serialized_stage,
 )
-from jobagent.pipeline import availability
+from jobagent.pipeline import availability, exclusions
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.duplicates import Openings
 from jobagent.pipeline.filters import (
@@ -15,9 +15,9 @@ from jobagent.pipeline.filters import (
 )
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.gaps import gap_description
-from jobagent.pipeline.locations import classify_location
+from jobagent.pipeline.us_locations import resolve_us
 from jobagent.pipeline.normalize import Job, display_label
-from jobagent.pipeline.pay import assess_salary
+from jobagent.pipeline.qualifications import selection_block
 from jobagent.pipeline.ranking import ranking_note, reserve_review, review_input, run_review, trace_review
 from jobagent.pipeline.titles import words
 from jobagent.release import RELEASED, SECOND_LOOK, untracked_application
@@ -220,7 +220,7 @@ def selection_pool(
                 continue
             if row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
                 continue
-            if json.loads(row["assessment"]).get("credential_block"):
+            if selection_block(row["raw_text"], json.loads(row["assessment"])):
                 continue
             low_work, low_fit = row["work_alignment"] < _work_floor(row, policy, rules), row["fit"] < rules.fit
             if _blocked(row, now):
@@ -278,10 +278,12 @@ def _blocked(row, now):
 
 
 def _reserved_eligible(row, policy, rules, now):
+    if row["delivered_at"]:
+        policy = replace(policy, excluded=exclusions.EMPTY)
     scored_at = datetime.fromisoformat(row["scored_at"])
     if scored_at.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC.
         scored_at = scored_at.replace(tzinfo=UTC)
-    return (not row["acted"] and not json.loads(row["assessment"]).get("credential_block")
+    return (not row["acted"] and (row["delivered_at"] or not selection_block(row["raw_text"], json.loads(row["assessment"])))
             and not _blocked(row, now) and row["work_alignment"] is not None and row["fit"] >= rules.fit
             and row["work_alignment"] >= _work_floor(row, policy, rules)
             and row["latest_track"] in {t.name for t in policy.tracks}
@@ -291,6 +293,7 @@ def _reserved_eligible(row, policy, rules, now):
 
 @serialized_stage
 def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, pick_date=None, fresh_only=False):
+    policy = policy.for_database(db_path)
     day = pick_date or policy.pick_date(now)
     with connect_db(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -327,7 +330,7 @@ def select_daily(
     now: datetime | None = None,
     live_at: datetime | None = None,
 ) -> DailySelection:
-    policy = load_filter_policy(config_path)
+    policy = load_filter_policy(config_path, db_path)
     rules = selection_rules(config_path)
     reviewer = ReviewSettings.load(config_path)
     current = now if now is not None else datetime.now(UTC)
@@ -396,7 +399,7 @@ def select_daily(
 def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
     """Read currently verified openings without reserving a rank, invoking a reviewer or contacting a source."""
     now = datetime.now(UTC)
-    policy, rules = load_filter_policy(config_path), selection_rules(config_path)
+    policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     with connect_db(db_path, read_only=True) as conn:
         ranks, rows, _, _ = selection_pool(conn, policy, rules, now, blocked_links=blocked_links)
         active = [row for row in rows if row["availability_status"] == "active" and row["retry_after"] > now.timestamp()]
@@ -405,7 +408,7 @@ def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
 
 def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
     """Preview the same verified stretches without recording delivery or reserving slots."""
-    policy, rules = load_filter_policy(config_path), selection_rules(config_path)
+    policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     rows, _, _ = _verified_stretches(db_path, policy, rules, now or datetime.now(UTC), blocked_links)
     return rows
 
@@ -448,7 +451,7 @@ def read_daily_picks(
     now: datetime | None = None,
     live_at: datetime | None = None,
 ) -> tuple[DailySelection, dict[int, str]]:
-    policy = load_filter_policy(config_path)
+    policy = load_filter_policy(config_path, db_path)
     current = now if now is not None else datetime.now(UTC)
     pick_date = policy.pick_date(current)
     current = live_at or current
@@ -467,7 +470,7 @@ def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_compa
     selected = select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
     saved, receipts = read_daily_picks(db_path, config_path, now=now or live_at, live_at=live_at)
     saved = replace(saved, shortfall=selected.shortfall)
-    policy, rules = load_filter_policy(config_path), selection_rules(config_path)
+    policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     if not rules.stretch.limit or saved.date != policy.pick_date(live_at):
         return saved, receipts
     rows, shown, shortfall = _verified_stretches(db_path, policy, rules, live_at)
@@ -539,15 +542,16 @@ def _rank_key(row, target_names, now, zone):
 def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
     age = row_age(row, now, policy.timezone)
     ats, effort = application_effort(row["url"], row["ats"] or row["source"])
-    pay_label = assess_salary(row["salary_bands"], row["raw_text"], policy.minimum_annual_base_usd,
-                              policy.markets, row["location"] or "")[1] if policy.minimum_annual_base_usd else None
-    geo = classify_location(row["location"], row["raw_text"], policy.radius_miles, policy.markets)
-    mode = "remote" if geo == "us_remote" else row["work_mode"]
-    if (mode == "remote" and geo != "us_remote") or (
-        mode == "onsite" and "remote" in words(row["location"] or "").split()
-    ):
-        # A multi-office location can include a remote option. Leave the source
-        # label visible without appending a contradictory inferred mode.
+    pay_label = policy.salary(row["salary_bands"], row["raw_text"], row["location"])[1] if policy.minimum_annual_base_usd else None
+    location = row["location"]
+    mode = row["work_mode"]
+    if policy.scope == "us":
+        workplace = resolve_us(location, row["raw_text"], mode)
+        location = workplace.label
+        mode = workplace.mode
+    elif policy.location_status(location, row["raw_text"]) == "us_remote":
+        mode = "remote"
+    elif mode == "remote" or (mode == "onsite" and "remote" in words(location or "").split()):
         mode = None
     market = None
     if policy.secondary_alignment:
@@ -555,6 +559,10 @@ def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
         tier = "Secondary market" if floor > rules.alignment else "Core market or US remote"
         market = f"{tier} · work ≥{floor}/10"
     reason = row["reason"]
+    assessment = json.loads(row["assessment"])
+    if (not stretch and reason == (assessment.get("credential_block") or {}).get("reason")
+            and not selection_block(row["raw_text"], assessment)):
+        reason = f"Nemotron match probability {assessment['match']:.1%}." if "match" in assessment else ""
     # This fallback means there was a single check and no specific evidence
     # pair to display. It is not confirmation of the full job requirements.
     if reason.endswith("The qualification check passed."):
@@ -562,7 +570,7 @@ def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
             "Only one criterion was checked. Verify the full requirements in the posting."
         )
     return Pick(
-        row["id"], row["rank"], display_label(row["company"]), display_label(row["title"]), row["url"], row["location"], mode,
+        row["id"], row["rank"], display_label(row["company"]), display_label(row["title"]), row["url"], location, mode,
         row["track"], row["fit"], row["work_alignment"], ats, effort, reason, tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
         bool(row["review_flag"]), age.label, age.outreach and not stretch,
     )

@@ -100,8 +100,7 @@ def test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy(samp
     path = tmp_path / "config.yaml"
     config["selection"]["posting_max_age_days"] = 21
     config["selection"]["maximum_required_experience_years"] = 4
-    config["location"].pop("markets", None)  # A legacy config still supports the Fremont radius.
-    config["location"]["radius_miles"] = 45
+    config["location"] = {"radius_miles": 45}  # A legacy config still supports the Fremont radius.
     config["hiringcafe"]["results_per_search"] = 25
     path.write_text(json.dumps(config))
     coverage = defaultdict(set)
@@ -417,6 +416,10 @@ def test_schema_six_resumes_pending_ids_and_carries_request_budget(database):
 def test_detail_requires_identity_and_full_description_and_preserves_actual_location():
     _, job = detail_posting(detail("x", location="Toronto or London", workplace="Hybrid"), "x")
     assert job.locations == ("Toronto", "London") and job.description == BODY
+    current = normalize_job("hiringcafe", "Example", None, job)
+    previous = normalize_job("hiringcafe", "Example", None, replace(job, workplace_type=""))
+    assert current.location == "Toronto (Hybrid); London (Hybrid)"
+    assert current.dedupe_key == previous.dedupe_key
     assert detail_posting(detail("x", location="", workplace="Remote"), "x")[1].locations == ("Remote",)
     for item in (detail("wrong"), detail("x", body=""), detail("x", apply="javascript:alert(1)")):
         with pytest.raises(BoardFetchError):

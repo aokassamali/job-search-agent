@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
 from jobagent.pipeline import contacts
-from jobagent.pipeline.discovery import fallback_settings, fetch_one_page, import_cached
+from jobagent.pipeline.discovery import excluded_count, fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_session, load_filter_policy, schedule_timezone
 from jobagent.pipeline.selection import (
@@ -270,7 +270,7 @@ class Pipeline:
         self.schedule = Schedule.load(config)
         self._archive_check = None
         self.local_first, self.request_limit = fallback_settings(config)
-        self.policy, self.rules = load_filter_policy(config), selection_rules(config)
+        self.policy, self.rules = load_filter_policy(config, db), selection_rules(config)
 
     async def fetch(self, counts: dict, day: date) -> Result:
         sources = {}
@@ -480,7 +480,7 @@ class Pipeline:
         count = len(selection.picks)
         if not count and not complete:
             return Result("partial", {"picks": 0}, "Waiting for scheduled sources and triage before posting an empty day")
-        counts = {"picks": count}
+        counts = {"picks": count, "excluded_employer": await asyncio.to_thread(excluded_count, self.db, self.config, as_of)}
         if not count and selection.shortfall:
             counts["shortfall"] = selection.shortfall.explain()
         if selection.ranking:
@@ -495,6 +495,7 @@ class Pipeline:
             self._archive_check = local.date()
 
     async def tick(self, notify, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
+        self.policy = self.policy.for_database(self.db)
         now = clock()
         schedule = self.schedule
         day = schedule.cycle(now)
@@ -662,6 +663,8 @@ def health_line(night: Night, schedule: Schedule) -> str:
         summary.append(f"{len(deferred)} {label} deferred until next night ({examples})")
     selected = stages.get("select")
     if selected and selected.status == "succeeded":
+        if "excluded_employer" in selected.counts:
+            summary.append(f"Employer exclusions {selected.counts['excluded_employer']}")
         count = selected.counts["picks"]
         if count:
             summary.append(f"{count} pick(s)")

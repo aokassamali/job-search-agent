@@ -10,14 +10,14 @@ import httpx
 
 from jobagent import contact_cards, outreach
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
-from jobagent.pipeline import availability
+from jobagent.pipeline import availability, exclusions
 from jobagent.pipeline.freshness import row_age
 from jobagent.providers.contacts import Directory, LIMITS, configured, limit
 from jobagent.pipeline.contact_rank import Contact, opening_key, research as _research, work_email as _work_email
 from jobagent.pipeline.professional import resume
 
 
-def _eligible(db, job_id, now, zone, *, refresh=False, manual=False):
+def _eligible(db, job_id, now, zone, *, refresh=False, manual=False, excluded=exclusions.EMPTY):
     db.row_factory = sqlite3.Row
     if manual:
         row = db.execute("""
@@ -40,7 +40,7 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False):
         """, (job_id, SCORE_REVISION, now.timestamp())).fetchone()
     if not row or not row_age(row, now, zone).outreach or row["status"] == "closed":
         return None
-    if outreach.terminal(db, row["id"]):
+    if excluded.check(row["company"], row["title"], row["raw_text"]).excluded or outreach.terminal(db, row["id"]):
         return None
     if refresh and (row["retry_after"] is None or row["retry_after"] <= now.timestamp()):
         return row if availability.cached_check(db, row, now) == "active" else None
@@ -55,8 +55,9 @@ def _lookup(path, job_id, directory, zone):
 
 def _provider_result(path, job_id, directory, zone):
     now = directory.clock()
+    excluded = exclusions.load(path)
     with connect_db(path) as db:
-        row = _eligible(db, job_id, now, zone, refresh=True, manual=directory.manual)
+        row = _eligible(db, job_id, now, zone, refresh=True, manual=directory.manual, excluded=excluded)
         if row is None:
             return Contact("Research requires a verified active recommendation or linked application posted within seven days.")
         saved = db.execute("SELECT * FROM contact_cache WHERE job_id=?", (row["id"],)).fetchone()
