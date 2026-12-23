@@ -4,12 +4,12 @@ from jobagent.pipeline.titles import words
 
 
 _ROLE_HEADING = re.compile(
-    r"(?im)^(?:about (?:the|this) (?:role|job)|the role|role overview|(?:key )?responsibilities|"
+    r"(?im)^(?:about (?:the|this) (?:role|job)|the role|role overview|(?:key |your )?responsibilities|"
     r"what you(?:['’]ll| will) (?:do|be doing)|job (?:duties|summary))\s*:?\s*$",
 )
 _END_HEADING = re.compile(
     r"(?im)^(?:(?:benefits|perks and benefits|compensation(?: and benefits)?|equal opportunity|"
-    r"application deadline|logistics)\s*:?\s*$|"
+    r"application deadline|how to apply|what we offer|logistics)\s*:?\s*$|"
     r"the annual compensation range\b|at [^\n,]+, we are committed to fostering\b)",
 )
 _DUTY = re.compile(
@@ -31,11 +31,63 @@ _BOILERPLATE = re.compile(
     r"all qualified applicants|applicant privacy)\b",
     re.IGNORECASE,
 )
-_PREFERRED_HEADING = re.compile(
-    r"(?im)^[ \t]*(?:preferred(?: qualifications| experience| skills)?|desired (?:characteristics|skills|qualifications)|"
-    r"[^()\n]{1,100}\(preferred qualifications\)|nice[ -]to[ -]haves?|bonus(?: points| qualifications| skills)?|"
-    r"strong candidates may also have experience with)\s*:?\s*$",
+_PREFERRED_LABELS = (
+    r"preferred (?:qualifications(?:,\s*capabilities,?\s*(?:and|&)\s*skills)?|"
+    r"education(?: (?:&|and) experience)?|experience|skills)|"
+    r"desired(?: (?:characteristics|skills|qualifications))?|desirable|nice[ -]to[ -]haves?|"
+    r"bonuses \(not at all necessary\)|what other skills/experience would be helpful to have\?|"
+    r"it['’]d be even better if you have one or more of the following|ideal candidates|"
+    r"nice if you have|bonus(?: points| qualifications| skills)?|"
+    r"additional consideration will be given to candidates who possess|"
+    r"strong candidates may also have experience with"
 )
+_PREFERRED_HEADING = re.compile(
+    rf"(?im)^[ \t]*(?:{_PREFERRED_LABELS}|preferred|[^()\n]{{1,100}}\(preferred qualifications\))\s*:?\s*$",
+)
+# Feed adapters can flatten a complete posting into one line. Keep portions
+# between recognized labels verbatim, including the evidence punctuation.
+_BOUNDARY = re.compile(
+    rf"(?<!\S)[*_#]*(?P<label>{_PREFERRED_LABELS}|"
+    r"required qualifications, capabilities,? and skills|(?:required|basic|minimum) qualifications|"
+    r"minimum requirements(?: for the role)?|required skills(?: (?:and|&) qualifications)?|must[ -]haves?|"
+    r"requirements|qualifications|(?:key |your )?responsibilities|job duties|"
+    r"what you(?:['’]ll| will) (?:do|bring|need)|what you bring|about us|"
+    r"compensation and benefits|benefits|how to apply|what we offer|salary range|about the company)(?=\b|[_*:\s]|$)[*_]*[ \t]*:?[ \t]*[*_]*", re.I,
+)
+
+
+def section_lines(text):
+    for line in text.splitlines(keepends=True):
+        if required_heading(_clean(line)) or _PREFERRED_HEADING.fullmatch(_clean(line)):
+            yield line
+            continue
+        start = 0
+        for m in _BOUNDARY.finditer(line):
+            label = m["label"]
+            if label.lower() == "qualifications" and m.start() < line.find(":") and required_label(line.partition(":")[0]):
+                continue
+            before, after = line[:m.start()].rstrip(), line[m.end():].lstrip()
+            if required_label(label) and label.lower().startswith(("required skills", "must")) and not before:
+                continue
+            marked = ":" in m[0] or "**" in m[0] or "__" in m[0]
+            # A trailing adjective ("degree desired") isn't a section, nor
+            # is a phrase such as "meet requirements for ...".
+            if not marked and before and before[-1] not in ".!?;•" and not label[0].isupper():
+                continue
+            if not marked and after and after[0].islower() and (
+                len(label.split()) == 1 or not _PREFERRED_HEADING.fullmatch(label)
+            ):
+                continue
+            if not after and before and not marked and len(label.split()) == 1:
+                continue
+            if line[start:m.start()].strip():
+                yield line[start:m.start()]
+            yield label
+            start = m.end()
+        if start == 0 or line[start:].strip():
+            yield line[start:]
+
+
 _REQUIRED_HEADING = re.compile(
     r"(?im)^[ \t]*(?:[^()\n]{1,100}\((?:minimum|required|basic) qualifications\)|"
     r"(?:minimum |required |basic )?qualifications|(?:minimum |job )?requirements|(?:required )?experience(?: required)?|must[ -]haves?|"
@@ -43,12 +95,29 @@ _REQUIRED_HEADING = re.compile(
     r"what you bring|what we(?:['’]re looking| look) for(?: in you)?|you may be a good fit if(?: you)?|"
     r"we(?:['’]re| are) excited about you because(?: you(?: have| are)?)?)\s*[:.…]*\s*$",
 )
+# These labels must stand alone. Keep the previous rule available to tell
+# whether a saved assessment actually missed any mandatory criteria.
+_REQUIRED_LABEL = re.compile(
+    r"required(?: skills(?: (?:&|and) qualifications)?| qualifications, capabilities,? and skills|"
+    r" background\s*/\s*skills)?|must[ -]have skills|must[ -]haves?|basic qualifications|"
+    r"minimum requirements for the role", re.I,
+)
+
+
+def required_label(line):
+    return bool(_REQUIRED_LABEL.fullmatch(line.strip(" \t:*_")))
+
+
+def required_heading(line):
+    return bool(_REQUIRED_HEADING.fullmatch(line) or required_label(line))
+
+
 _AFTER_QUALIFICATIONS = re.compile(
     r"(?im)^[ \t]*(?:representative projects|about (?:us|the company)|who we are|our history|"
     r"pay transparency|(?:estimated )?(?:annual )?(?:salary|compensation)(?: range)?)\b",
 )
 _OPTIONAL_CRITERION = re.compile(
-    r"^(?:preferred|optional|bonus)\b|\b(?:preferred|desirable|is a (?:plus|bonus))\s*[.!]?$",
+    r"^(?:(?:the |our )?ideal candidate|optional|bonus)\b|\b(?:preferred|desirable|desired|advantageous|ideally|a (?:plus|bonus))\b",
     re.IGNORECASE,
 )
 # A source credit, the application process and checks performed by the employer
@@ -64,15 +133,53 @@ _PROCESS = re.compile(
     r"\b(?:shortlisted|selected|successful) (?:candidates?|applicants?) (?:will|may|would) (?:therefore )?"
     r"be subject to (?:an? |heightened |additional ){0,2}(?:security|background) checks?\b", re.I,
 )
-_NEGATED = re.compile(r"\b(?:is|are) (?:not|never) required\b|\bno .{1,45} experience (?:is )?required\b", re.I)
+_NEGATED = re.compile(r"\b(?:do not|don['’]t|does not|doesn['’]t) (?:need|require)\b|\b(?:is|are) (?:not|never) required\b|\bno .{1,45} experience (?:is )?required\b", re.I)
 _PROMOTIONAL = re.compile(
     r"^(?:.{1,70} is a (?:global |leading ){1,2}(?:provider|leader|company|firm|.{1,45} partner)\b|"
     r"(?:building|shaping|creating) the future of .{1,75} requires (?:ambition|passion|courage)\b)", re.I,
 )
 
 
+_NOT_A_REQUIREMENT = re.compile(
+    r"(?:https?://|//\w+\.|www\.)|"
+    r"^(?:for (?:MA|MS) positions\b|the requirements listed are representative of\b|"
+    r"(?:we['’]re|we are) (?:seeking|looking for)\b|it['’]s something everyone here embraces\b)|"
+    r"\b(?:unsolicited (?:resumes?|résumés?|applications?)|referral fees?|recruit(?:ing|ment) partners?|"
+    r"(?:recruit(?:ing|ment)|staffing|employment) agenc(?:y|ies)|third.party recruiters?|"
+    r"accommodations?|accessibility|disabilit(?:y|ies)|inclusion|equal (?:employment )?opportunit(?:y|ies)|"
+    r"(?:company|our|inclusive) culture|culture of|language proficiency|"
+    r"(?:written|spoken|verbal|proficient|fluent) english|english (?:skills|is required)|"
+    r"(?:proficiency|fluency|proficient|fluent) (?:in|with) (?:spanish|french|german|mandarin|japanese)|"
+    r"(?:fluen(?:t|cy)|proficien(?:t|cy)) in (?:the )?english|english (?:language|proficiency|fluency)|"
+    r"(?:speak|read|write|communicate) (?:and (?:write|speak) )?(?:in )?English)\b", re.I,
+)
+
+
 def administrative_criterion(line: str) -> bool:
-    return bool(_PROCESS.search(_clean(line)))
+    line = _clean(line)
+    return bool(line.endswith("?") or _PROCESS.search(line) or _NOT_A_REQUIREMENT.search(line))
+
+
+# Ignore a list of routine tools only if nothing substantive remains after
+# removing the names and ordinary proficiency wording. Unknown skills survive.
+_EVERYDAY = re.compile(
+    r"\b(?:git(?:hub)?|(?:source|version)[ -]control|(?:peer )?code[ -]reviews?|"
+    r"pull requests?|(?:microsoft |ms )?office(?: 365)?|excel|word|power\s?point|"
+    r"google workspace|jira|slack)\b", re.I,
+)
+_TOOL_WORDS = re.compile(
+    r"\b(?:and|or|with|in|of|for|to|as|such|like|a|an|the|using|use|used|including|include|"
+    r"basic|basics|standard|common|everyday|working|strong|solid|good|comfortable|"
+    r"proficien(?:t|cy)|familiar(?:ity)?|knowledge|experience|understanding|skills?|"
+    r"ability|required|must|be|have|tools?|systems?|software|applications?|suite|products?|microsoft|ms|"
+    r"collaboration|productivity|participat(?:e|es|ing|ion)|take|taking|part|others|"
+    r"apply|applying|best|practices?|that|peer|e\.g)\b", re.I,
+)
+
+
+def everyday_tools(line):
+    rest, count = _EVERYDAY.subn(" ", line)
+    return bool(count and not re.search(r"\w", _TOOL_WORDS.sub("", rest)))
 
 
 _LEARNING = re.compile(
@@ -106,11 +213,20 @@ def candidate_parts(line: str) -> list[str]:
             and not re.fullmatch(r"(?:an?|this is not an?) .{1,55} (?:job|role)\.?", s, re.I)]
 
 
+_SENTENCE = re.compile(
+    r"(?<!\b\w\.)(?<!ph\.d\.)(?<!phd\.)(?<=[.!?])\s+(?!shortlisted (?:candidates|applicants)\b)|\s+[-•]\s+", re.I,
+)
+
+
 def _criterion_parts(line):
     # Split mixed paragraphs only where needed. Keep a degree and its alternative
     # together and keep the retained wording verbatim for evidence verification.
-    pieces = re.split(r"(?<=[.!?;])\s+(?!shortlisted (?:candidates|applicants)\b)|\s+[-•]\s+", line, flags=re.I)
-    if not _NEGATED.search(line) and not any(administrative_criterion(s) or _PROMOTIONAL.match(s) for s in pieces):
+    pieces = _SENTENCE.split(line)
+    if _OPTIONAL_CRITERION.search(line) or _NEGATED.search(line) or "clearance" in line.lower():
+        pieces = [p for s in pieces for p in re.split(r";\s*|(?<=required),\s+(?:but )?", s, flags=re.I)]
+    if not (_NEGATED.search(line) or _OPTIONAL_CRITERION.search(line) or _DEGREE.search(line) or _BOILERPLATE.search(line)
+            or _CREDENTIAL.search(line) or "clearance" in line.lower()
+            or any(administrative_criterion(s) or _PROMOTIONAL.match(s) for s in pieces)):
         yield line
         return
     for part in pieces:
@@ -123,9 +239,9 @@ def _criterion_parts(line):
 
 
 _DEGREES = (
-    r"bachelor(?:['’]?s)?|b\.?(?:a|sc?)",
+    r"undergraduate degree|bachelor(?:['’]?s)?|b\.?(?:a|sc?)",
     r"master(?:['’]?s|(?=\s+(?:degree|of|in)\b))|(?:advanced|(?:post)?graduate) degree|"
-    r"m\.?(?:a|sc?|b\.?a)(?!\s+(?:office|excel|sql)\b)",
+    r"m\.?(?:sc|b\.?a)|m\.[as]|m[as](?=\s+(?:degree|in|of|or (?:ph\.?d|doctorate|m[as]|mba))\b|/(?:phd|ms|ma|mba)\b)",
     r"ph\.?d|doctorate|doctoral degree",
 )
 _DEGREE = re.compile(r"\b(?:" + "|".join(f"({p})" for p in _DEGREES) + r")\b", re.I)
@@ -153,7 +269,7 @@ _TENURE_CLAUSES = re.compile(
     r",\s*(?=(?:(?:ideally|preferably)\s+)?\d)|\s+[-–—]\s+(?=you (?:must )?have\b)", re.I,
 )
 _OPTIONAL_EXPERIENCE = re.compile(
-    r"\b(?:optional|prefer(?:red|ably)|desirable|nice to have|is a (?:plus|bonus)|or (?:an? )?equivalent)\b",
+    r"\b(?:optional|prefer(?:red|ably)|desirable|advantageous|desired|ideally|nice to have|a (?:plus|bonus)|or (?:an? )?equivalent)\b",
     re.IGNORECASE,
 )
 # Some listings state a separate, longer experience route for applicants
@@ -172,11 +288,17 @@ _ALTERNATE_TENURE = re.compile(
 
 def degree_levels(text: str) -> set[int]:
     # A state abbreviation in a work or school address is not an academic credential.
-    text = re.sub(r",\s*(?:MA|MS)\b(?!\s+(?:in|or)\b)", "", text)
+    text = re.sub(r",\s*(?:MA|MS)\b(?!\s+(?:degree|in|or)\b)", "", text)
     return {m.lastindex for m in _DEGREE.finditer(text) if m.lastindex}
 
 
-def degree_requirement(text: str) -> int | None:
+def degree_requirement(text: str, posting: str = "") -> int | None:
+    # Splitting off a preference can remove the only academic context for
+    # a bare abbreviation, as in "MS required, PhD preferred".
+    if re.fullmatch(r"M[AS] required", text, re.I) and re.search(
+        rf"\b{re.escape(text)},\s+(?:but )?(?:Ph\.?D|doctorate|MBA|master['’]?s)\b", posting, re.I,
+    ):
+        return 2
     start = re.sub(r"^(?:(?:you (?:have|hold|possess)|an?|completed|minimum|earned|education:?)\s+)*", "", text, flags=re.I)
     if _DEGREE.match(start) or re.search(r"\b(?:degree|must (?:have|hold|possess)|required|requires?|mandatory)\b", text, re.I):
         return min(degree_levels(text), default=None)
@@ -240,7 +362,7 @@ def _tenure_floor(clause: str, degree: int | None) -> tuple[float, bool] | None:
 def _joined_lines(role: str) -> list[str]:
     # Keep multiline alternatives together, preserving the original posting text for evidence.
     lines = []
-    for line in role.splitlines(keepends=True):
+    for line in section_lines(role):
         text = _clean(line.strip())
         if lines and (not text or re.match(r"or\b", text, re.I) or re.search(r"\bor\s*$", lines[-1], re.I)):
             lines[-1] += line
@@ -258,7 +380,7 @@ def experience_requirements(role: str, *, above: float | None = None, degree: in
         heading = text.rstrip(": ").strip("* ")
         if _PREFERRED_HEADING.fullmatch(heading) or _AFTER_QUALIFICATIONS.match(heading):
             optional_section = True
-        elif _REQUIRED_HEADING.fullmatch(heading):
+        elif required_heading(heading):
             optional_section = False
             in_requirements = True
         elif _ROLE_HEADING.fullmatch(heading):
@@ -301,9 +423,15 @@ def exceeds_experience_limit(description: str, ceiling: float, scored_minimum: f
 def qualification_inputs(role: str) -> tuple[list[str], str]:
     """Keep substantive duties and mandatory qualifications across section order and formatting."""
     mode, required, duties = "duties", [], []
-    for part in _joined_lines(role):
+    parts = _joined_lines(role)
+    # A heading-free posting can mix company prose, duties and requirements in
+    # a single paragraph. Classify each original sentence independently.
+    if not any(required_heading(_clean(s)) or _PREFERRED_HEADING.fullmatch(_clean(s))
+               or _ROLE_HEADING.fullmatch(_clean(s)) for s in parts):
+        parts = [sentence for part in parts for sentence in _SENTENCE.split(part)]
+    for part in parts:
         line = _clean(part)
-        if _REQUIRED_HEADING.fullmatch(line):
+        if required_heading(line):
             mode = "required"
         elif _PREFERRED_HEADING.fullmatch(line) or _AFTER_QUALIFICATIONS.match(line) or _END_HEADING.match(line):
             mode = "skip"
@@ -311,17 +439,26 @@ def qualification_inputs(role: str) -> tuple[list[str], str]:
             mode = "duties"
         elif mode != "skip":
             # Preserve the mandatory side of lines like "BS required, MS preferred".
-            parts = (part for duty in candidate_parts(line) for segment in _criterion_parts(duty)
-                     for part in re.split(r"[,;]\s+(?=[^,;]*\b(?:preferred|required|optional)\b)", segment, flags=re.I))
-            for part in parts:
+            clauses = (part for duty in candidate_parts(line) for part in _criterion_parts(duty))
+            for part in clauses:
                 value = _criterion(part)
+                if (not value and len(part.split()) <= 3 and not everyday_tools(part)
+                        and not administrative_criterion(part) and not _NEGATED.search(part)
+                        and (mode == "required" or re.search(r"\brequired\b", part, re.I))):
+                    from jobagent.pipeline.fit import _mentions
+                    if any(_mentions(part)) and not part.endswith(":"):
+                        value = part
                 if not value or _OPTIONAL_CRITERION.search(value):
                     continue
                 explicit = re.search(r"\b(?:must (?:have|hold|possess)|required|requires?|mandatory|"
                                      r"graduation date (?:of|in)|must graduate in|you need (?:real )?experience)\b", value, re.I)
                 if not explicit and mode == "duties" and not _ACTION.match(value):
                     explicit = (re.search(r"\b(?:years?|yrs?)\b", value, re.I) and experience_requirement(value)) or (
-                        _DEGREE.match(value) and re.search(r"\b(?:degree|ph\.?d|master['’]?s)\b", value, re.I))
+                        degree_requirement(value) or re.search(
+                            r"\b(?:active|current|existing|valid)\b.{0,30}\b(?:clearance|licen[cs]e|CPA|CFA|RN)\b", value, re.I))
+                if re.search(r"\b(?:experience (?:will|can|may) (?:also )?be considered|"
+                             r"(?:also )?consider .{0,65}\bwith (?:industry|research|work) experience)\b", value, re.I):
+                    explicit = True
                 (required if mode == "required" or explicit else duties).append(value)
     return required, "\n".join(duties)
 
@@ -333,17 +470,19 @@ _ACTION = re.compile(r"^(?:proactively |independently )?(?:implement|ensure|crea
 
 
 def _clean(line):
-    return line.strip(" \t\r\n-*#•·▪●◦–—")
+    return re.sub(r"^\d{1,2}[.)]\s+", "", line.strip(" \t\r\n-*_#•·▪●◦–—"))
 
 
 def _criterion(raw):
     line = _clean(raw)
-    if (not line or line.endswith(":") or _REQUIRED_HEADING.fullmatch(line) or _PREFERRED_HEADING.fullmatch(line)
+    if (not line or line.endswith(":") or required_heading(line) or _PREFERRED_HEADING.fullmatch(line)
             or _ROLE_HEADING.fullmatch(line) or _END_HEADING.match(line) or _BOILERPLATE.search(line)
-            or administrative_criterion(line) or _NEGATED.search(line) or _PROMOTIONAL.match(line)
-            or re.match(r"(?:the |our )?ideal candidate (?:will |combines|is )", line, re.I)):
+            or administrative_criterion(line) or everyday_tools(line) or _NEGATED.search(line) or _PROMOTIONAL.match(line)
+            or _OPTIONAL_CRITERION.match(line)):
         return ""
-    if _DEGREE.search(line) or _CREDENTIAL.search(line):
+    # Keep short mixed lists like "Git, SQL" after excluding tools-only lines.
+    if (_DEGREE.search(line) or _CREDENTIAL.search(line) or _EVERYDAY.search(line)
+            or re.search(r"\bclearance\b|^M[AS] required$", line, re.I)):
         return line
     if len(words(line).split()) < 3 and not _ACTION.match(line) and not _QUALIFICATION.search(line):
         return ""

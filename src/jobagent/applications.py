@@ -177,7 +177,7 @@ def history(path):
 
     with connect_db(path, read_only=True) as db:
         rows = db.execute("""
-            SELECT min(f.created_at) AS stamp, j.company, j.title,
+            SELECT min(f.created_at) AS stamp, display_label(j.company), display_label(j.title),
                    COALESCE((SELECT url FROM application_links WHERE job_id=j.id ORDER BY applied_at LIMIT 1),
                             j.url) AS url
             FROM feedback f
@@ -195,22 +195,25 @@ def history(path):
 
 def rate_card(path, job_id, work, fit):
     """Explicit labels for later evaluation. Rating never marks a job applied or skipped."""
-    from jobagent.db import connect_db
+    from jobagent.db import SCORE_REVISION, connect_db
+    from jobagent.release import RELEASED
 
     if any(type(x) is not int or not 1 <= x <= 10 for x in (work, fit)):
         raise ValueError("Use whole numbers from 1 to 10.")
     with connect_db(path) as db:
-        return bool(db.execute("""
+        return bool(db.execute(f"""
             INSERT INTO card_ratings(job_id, work, fit, rated_at, agent_work, agent_fit)
             SELECT card.job_id, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'), s.work_alignment, s.fit
             FROM (
                 SELECT job_id, score_revision FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
                 UNION ALL SELECT job_id, NULL FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL
+                UNION ALL SELECT job_id, revision FROM {RELEASED} WHERE job_id=?1
+                    AND NOT EXISTS(SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL)
             ) card LEFT JOIN job_scores s ON s.rowid=(
                 SELECT rowid FROM job_scores WHERE job_id=card.job_id
-                AND (score_revision=card.score_revision OR (card.score_revision IS NULL AND fit=7))
-                ORDER BY julianday(scored_at) DESC,rowid DESC LIMIT 1
+                AND (score_revision IN (card.score_revision,?4) OR card.score_revision IS NULL)
+                ORDER BY score_revision=?4 DESC,julianday(scored_at) DESC,rowid DESC LIMIT 1
             )
             WHERE true
             ON CONFLICT(job_id) DO UPDATE SET work=excluded.work,fit=excluded.fit,rated_at=excluded.rated_at
-        """, (job_id, work, fit)).rowcount)
+        """, (job_id, work, fit, SCORE_REVISION)).rowcount)

@@ -5,7 +5,7 @@ The goal is to measure two judgments separately. A role can be fascinating and s
 1. How much would you want to do the work itself? Ignore the pay, location and employer brand.
 2. How well does your résumé substantiate the duties and requirements? Count specific evidence. Distinguish a project from employment, and a related accomplishment from years of specialist experience.
 
-Use the full description, including any additional requirements. A score of 8 or above on fit means you consider yourself a strong match. A 7 can mean a credible stretch. An optional short note can identify a decisive qualification or explain why a skill transfers. Pass if there is too little information. Application decisions, replies and rejections do not assign scores.
+Use the full description, including any additional requirements. A score of 8 or above on fit means you consider yourself a strong match. A 7 can mean a credible stretch worth applying for and meets the live fit threshold. An optional short note can identify a decisive qualification or explain why a skill transfers. Pass if there is too little information. Application decisions, replies and rejections do not assign scores.
 
 ## Local review desk
 
@@ -35,11 +35,13 @@ To host the site in a terminal, use `uv run --offline --no-sync jobagent site`. 
 
 The browser, [Discord](discord.md#blind-review-setup) and terminal practice share the local SQLite queue. New draws use the configured local day and check existing eligibility rules, stored deadlines, known closures, prior application activity and previous recommendations. The web page can draw jobs whenever you open it and continues beyond 60 per day up to 400. Discord practice runs after successful scheduled delivery, including an empty digest. There is no backfill of missed days.
 
-A typical draw includes two jobs a point or two below the fit cutoff, a different miss, an unscored posting and a random eligible job. The draw fills shortages from the remaining inventory and shuffles the display order. It can produce fewer than five if there are too few eligible unseen descriptions. This deliberately samples difficult cases. The resulting error rates describe the reviewed examples and cannot estimate the quality of the entire job market.
+A typical draw includes two jobs at fit 5 or 6 under the default thresholds, a different miss, an unscored posting and a random eligible job. The draw fills shortages from the remaining inventory and shuffles the display order. It can produce fewer than five if there are too few eligible unseen descriptions. This deliberately samples difficult cases. The resulting error rates describe the reviewed examples and cannot estimate the quality of the entire job market.
 
 SQLite freezes the text and the available agent scores at draw time. It deduplicates normalized employer and title pairs and identical descriptions. An unscored job can still get owner labels. If the agent assigned the other track and skipped résumé scoring, its placeholder fit value is excluded from comparisons.
 
-Reserved and delivered picks and close matches are excluded from blind practice. Practice never returns model scores, sampling groups or split assignments. History and Edit show your own ratings. If a job already drawn for Practice appears on Today or Board, its model scores stay hidden until you rate it or choose **Can’t judge**. This includes Today cards, the saved job detail and Board rates. Today also omits scoring explanations and gaps during the blind review. Recording an application, a contact or a skip never completes that review.
+Today defaults to quoted requirements and rule checks because model notes sometimes cited unrelated résumé lines. These checks are separate from owner ratings and stay hidden during a blind review. [Model notes are optional](setup.md#requirements-and-freelance-work).
+
+Reserved and delivered picks and stretches are excluded from blind practice. The [one-time Qwen release](setup.md#release-undecided-qwen-picks) preserves that exclusion and all existing ratings. Practice never returns model scores, sampling groups or split assignments. History and Edit show your own ratings. If a job already drawn for Practice appears on Today or Board, its model scores stay hidden until you rate it or choose **Can’t judge**. This includes Today cards, the saved job detail and Board rates. Today also omits scoring explanations and gaps during the blind review. Recording an application, a contact or a skip never completes that review.
 
 ## Reading a practice job in Discord
 
@@ -59,9 +61,9 @@ Use `--inventory` to count pending jobs for today, estimate how many distinct el
 uv run --offline --no-sync jobagent reviews --inventory
 ```
 
-The report separates training, held-out, skipped, pending and exposed examples from ordinary Discord ratings. It reports mean absolute score errors on comparable training examples and counts jobs crossing the fit cutoff of 8 in either direction. Stored agent scores can span several rubric versions. Re-score paired examples under a fixed baseline before making a model decision.
+The report separates training, held-out, skipped, pending and exposed examples from ordinary Discord ratings. It reports mean absolute score errors on comparable training examples and counts jobs crossing the fit cutoff of 7 in either direction. Stored agent scores can span several rubric versions. Re-score paired examples under a fixed baseline before making a model decision.
 
-Blind review excludes picks and close matches as soon as the agent reserves them, even before morning delivery. If a job already in the review queue becomes a pick, the agent keeps any later rating separate from independent ratings. This applies even when the job has no Discord card. Ordinary daily and stretch ratings stay in `jobagent ratings` because those cards display model scores.
+Blind review excludes picks and stretches as soon as the agent reserves them, even before morning delivery. If a job already in the review queue becomes a pick, the agent keeps any later rating separate from independent ratings. This applies even when the job has no Discord card. Ordinary daily and stretch ratings stay in `jobagent ratings` because those cards display model scores.
 
 The following optional commands write private JSONL datasets to the ignored data directory.
 
@@ -79,4 +81,4 @@ You can run the [training and evaluation pilot](experiments.md) immediately usin
 
 Check the first 25–30 independent ratings for score range, mistakes and missing examples. Around 100 total ratings, inspect how many strong and weak fits are represented and whether both partitions include enough examples near the cutoff. These are planning targets. Preserve a separate private résumé and goals version for the comparison. Use the same inputs for direct Qwen, the existing hybrid pipeline and a candidate adapter.
 
-For work and fit, compare errors separately. At the fit threshold of 8, count strong matches recovered and extra false positives. Check missed mandatory degrees, specialized tenure and unsupported production claims individually. Keep the held-out cases untouched until the candidate is fixed. Review the results with the owner before changing the nightly scorer.
+For work and fit, compare errors separately. At the fit threshold of 7, count qualifying matches recovered and extra false positives. Check missed mandatory degrees, specialized tenure and unsupported production claims individually. Keep the held-out cases untouched until the candidate is fixed. Review the results with the owner before changing the nightly scorer.

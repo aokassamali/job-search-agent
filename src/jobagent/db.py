@@ -1,22 +1,23 @@
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields, replace
+from datetime import date, datetime, timedelta
 from functools import wraps
 import json
 from pathlib import Path
 import sqlite3
 
 from jobagent import applications, outreach
+from jobagent.release import RELEASED, untracked_application
 from jobagent.pipeline.identity import posting_aliases, url_aliases
 from jobagent.pipeline.locations import location_identity
-from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
+from jobagent.pipeline.normalize import Job, display_label
 
 
 SCHEMA_VERSION = 29
-SCORE_REVISION = 5
-# Only today's picks made with an older scorer can re-enter the shortlist.
-PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
+SCORE_REVISION = 6
+# Only today's undelivered reservations made with an older scorer can re-enter the shortlist.
+PICK_BLOCKS_RESELECTION = "(picks.delivered_at IS NOT NULL OR picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
 
 _SCORES_SCHEMA = """
     CREATE TABLE job_scores (
@@ -159,10 +160,6 @@ class StoredJob:
     posting: Job
     first_seen_at: str
     already_seen: bool
-    recheck: bool = False
-    previous_fit: int | None = None
-    previous_work: int | None = None
-    review_gaps: tuple[tuple[str, str], ...] = ()
 
 
 @contextmanager
@@ -170,14 +167,15 @@ def connect_db(path: Path, *, read_only: bool = False) -> Iterator[sqlite3.Conne
     target = f"{path.resolve().as_uri()}?mode=ro" if read_only else str(path)
     with closing(sqlite3.connect(target, uri=read_only)) as connection, connection:
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.create_function("display_label", 1, display_label, deterministic=True)
         yield connection
 
 
 @contextmanager
-def stage_lock(db_path: Path, stage: str):
+def stage_lock(db_path: Path, stage: str, *, blocking=True):
     import fcntl
     with db_path.with_suffix(f".{stage}.lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         yield
 
 
@@ -467,6 +465,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
     row = connection.execute("""
         SELECT job_id FROM job_aliases WHERE alias IN (SELECT value FROM json_each(?))
         ORDER BY job_id LIMIT 1""", (json.dumps(sorted(keys)),)).fetchone()
+    weak_key = row is None
     if row is None:
         row = connection.execute(
             "SELECT id FROM jobs WHERE url=? OR dedupe_key=? ORDER BY (url=?) DESC, id LIMIT 1",
@@ -474,7 +473,9 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
         ).fetchone()
     if row is None and job.location:
         candidates = connection.execute("""
-            SELECT id, location FROM jobs WHERE company=? COLLATE NOCASE AND title=? COLLATE NOCASE
+            SELECT id, location FROM jobs WHERE
+            (company=?1 COLLATE NOCASE OR (company LIKE '%&%;%' AND display_label(company)=?1 COLLATE NOCASE))
+            AND (title=?2 COLLATE NOCASE OR (title LIKE '%&%;%' AND display_label(title)=?2 COLLATE NOCASE))
             AND source != ? AND (source IN ('hiringcafe','himalayas','freehire','headcount','nextplay') OR ? IN ('hiringcafe','himalayas','freehire','headcount','nextplay'))
             AND (? != 'himalayas' OR NOT EXISTS (SELECT 1 FROM himalayas_listings h WHERE h.job_id=jobs.id))
         """, (job.company, job.title, job.source, job.source, job.source)).fetchall()
@@ -483,6 +484,15 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
             matches = [i for i, label in candidates if locations and location_identity(label) == locations]
             if len(matches) == 1:
                 row = (matches[0],)
+    if row and weak_key:
+        from jobagent.pipeline.duplicates import separate_listing
+
+        existing = connection.execute(
+            "SELECT source,url,raw_text,posted_at,location FROM jobs WHERE id=?", (row[0],)
+        ).fetchone()
+        if existing[1] != job.url and separate_listing(job, existing):
+            job = replace(job, dedupe_key=json.dumps([job.dedupe_key, job.url]))
+            row = None
     if row:
         # Prefer the canonical posting. A second source may fill missing pay evidence.
         if job.salary_bands is not None:
@@ -498,7 +508,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
                 (job.url, row[0], job.source, job.url, f"provider:{job.source}:{external_id}", job.url))
         old = connection.execute("SELECT raw_text, title FROM jobs WHERE id=? AND url=? AND source=?",
                                      (row[0], job.url, job.source)).fetchone()
-        if old and job.raw_text and (old[0] != job.raw_text or old[1] != job.title):
+        if old and job.raw_text and (old[0] != job.raw_text or display_label(old[1]) != job.title):
             # Delivered receipts and their scored evidence are history. Re-score changed pending jobs.
             delivered = connection.execute("""
                 SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
@@ -547,6 +557,23 @@ def save_hiringcafe_job(path: Path, external_id: str, job: Job) -> bool:
         return inserted
 
 
+def untracked_job(identifier):
+    """Keep contact-only history eligible only for jobs explicitly released by the owner."""
+    return f"""
+        {untracked_application(identifier)}
+        AND ({identifier} IN (SELECT job_id FROM {RELEASED}) OR (
+            NOT EXISTS (SELECT 1 FROM tracking_changes WHERE ref=cast({identifier} AS TEXT))
+            AND NOT EXISTS (SELECT 1 FROM contact_openings WHERE job_id={identifier}
+                            AND (category='owner' OR state NOT IN ('suggested','reviewed')))
+        ))
+    """
+
+
+def no_decision(identifier):
+    return f"""NOT EXISTS(SELECT 1 FROM feedback WHERE job_id={identifier}
+        AND (action!='later' OR job_id NOT IN (SELECT job_id FROM {RELEASED})))"""
+
+
 def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str | None = None) -> Iterator[StoredJob]:
     with connect_db(path, read_only=True) as connection:
         connection.execute("BEGIN")
@@ -555,37 +582,53 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
         rows = connection.execute(
             f"""
             SELECT jobs.*,
-                   s.assessment AS last_assessment, s.fit AS previous_fit, s.work_alignment AS previous_work,
-                   EXISTS(SELECT 1 FROM picks WHERE job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
-                   OR EXISTS(SELECT 1 FROM stretch_picks WHERE job_id = jobs.id AND delivered_at IS NOT NULL)
-                   OR EXISTS(SELECT 1 FROM feedback WHERE job_id = jobs.id) AS already_seen
-            FROM jobs
-            LEFT JOIN job_scores s ON s.rowid=(
-                SELECT rowid FROM job_scores WHERE job_id = jobs.id AND score_revision = :revision
-                AND :skip_scored ORDER BY julianday(scored_at) DESC, rowid DESC LIMIT 1
-            )
-            ORDER BY jobs.id
+                   (:skip_scored AND EXISTS(SELECT 1 FROM job_scores WHERE job_id=jobs.id AND score_revision=:revision))
+                   OR EXISTS(SELECT 1 FROM picks WHERE job_id=jobs.id AND {PICK_BLOCKS_RESELECTION})
+                   OR EXISTS(SELECT 1 FROM stretch_picks WHERE job_id=jobs.id AND delivered_at IS NOT NULL)
+                   OR NOT ({no_decision("jobs.id")})
+                   OR NOT ({untracked_job("jobs.id")}) AS already_seen
+            FROM jobs ORDER BY jobs.id
             """,
             {"skip_scored": not include_scored, "revision": SCORE_REVISION, "pick_date": pick_date},
         )
         for row in rows:
-            fields = dict(row)
-            job_id = fields.pop("id")
-            first_seen_at = fields.pop("first_seen_at")
-            blocked = bool(fields.pop("already_seen"))
-            saved = fields.pop("last_assessment")
-            fit, work = fields.pop("previous_fit"), fields.pop("previous_work")
-            assessment = json.loads(saved) if not blocked and saved is not None else {}
-            recheck = bool(assessment) and needs_criteria_review(assessment, fit)
-            gaps = ()
-            if recheck and assessment.get("criteria_version", 1) >= HYBRID_VERSION and not misattributed_ownership(assessment):
-                gaps = tuple((c["requirement"], c["gap"]) for c in assessment["checks"]
-                             if c.get("gap") and c.get("requirement"))
-                if len(gaps) != sum(bool(c.get("gap")) for c in assessment["checks"]):
-                    recheck, gaps = False, ()
-            already_seen = blocked or (saved is not None and not recheck)
-            yield StoredJob(job_id, Job(**fields), first_seen_at, already_seen, recheck,
-                            fit if recheck else None, work if recheck else None, gaps)
+            yield StoredJob(row["id"], Job(**{f.name: row[f.name] for f in fields(Job)}),
+                            row["first_seen_at"], bool(row["already_seen"]))
+
+
+def today_since(day: date) -> str:
+    return str(day - timedelta(days=14))
+
+
+def visible_jobs(connection, pick_date: str, now: datetime, job_id: int | None = None, *, unscored=True):
+    """Undecided deliveries still on Today. Repeat under the write lock before upgrading a score."""
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(f"""
+        WITH shown AS (
+            SELECT job_id,pick_date,rank,track,0 AS close FROM picks WHERE delivered_at IS NOT NULL
+            UNION ALL
+            SELECT job_id,pick_date,rank,NULL,1 FROM stretch_picks WHERE delivered_at IS NOT NULL
+        )
+        SELECT j.*,coalesce(sp.track,s.track) track FROM shown sp JOIN jobs j ON j.id=sp.job_id
+        LEFT JOIN job_scores s ON s.rowid=(
+            SELECT rowid FROM job_scores WHERE job_id=j.id
+            ORDER BY score_revision DESC,julianday(scored_at) DESC,rowid DESC LIMIT 1
+        )
+        LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
+        WHERE (:job IS NULL OR j.id=:job)
+          AND sp.pick_date BETWEEN :since AND :day
+          AND (NOT :unscored OR NOT EXISTS (SELECT 1 FROM job_scores WHERE job_id=j.id AND score_revision=:revision))
+          AND (j.expires_at IS NULL OR j.expires_at>:now) AND a.status IS NOT 'closed'
+          AND (sp.pick_date=:day OR a.status IS NOT 'unverified')
+          AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=j.id AND action IN ('applied','skip'))
+          AND {untracked_job("j.id")}
+        ORDER BY sp.pick_date DESC,sp.close,sp.rank
+    """, dict(job=job_id, day=pick_date, since=today_since(date.fromisoformat(pick_date)), now=now.timestamp(),
+              unscored=unscored, revision=SCORE_REVISION))
+    for row in rows:
+        posting = Job(**{f.name: row[f.name] for f in fields(Job)})
+        yield StoredJob(row["id"], posting, row["first_seen_at"], True), row["track"]
 
 
 def save_job_score(
@@ -595,11 +638,19 @@ def save_job_score(
     score: dict,
     *,
     refresh_unshown: bool = False,
+    visible_at: datetime | None = None,
     expected_posting: Job | None = None,
     pick_date: str | None = None,
     on_saved: Callable[[sqlite3.Connection], None] | None = None,
 ) -> bool:
     with connect_db(path) as connection:
+        if visible_at is not None:
+            connection.execute("BEGIN IMMEDIATE")
+            if not pick_date or not expected_posting:
+                return False
+            current = next(visible_jobs(connection, pick_date, visible_at, job_id), None)
+            if not current or current[0].posting != expected_posting:
+                return False
         cursor = connection.execute(
             f"""
             INSERT INTO job_scores (
@@ -611,7 +662,8 @@ def save_job_score(
               AND (:allow_insert OR (
                 NOT EXISTS (SELECT 1 FROM picks WHERE job_id = :job_id AND {PICK_BLOCKS_RESELECTION})
                 AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = :job_id AND delivered_at IS NOT NULL)
-                AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id = :job_id)
+                AND {no_decision(":job_id")}
+                AND {untracked_job(":job_id")}
             ))
             ON CONFLICT (job_id, model, score_revision) DO UPDATE SET
                 track = excluded.track,
@@ -630,8 +682,9 @@ def save_job_score(
                 **score, "job_id": job_id, "model": model, "work_alignment": score.get("work_alignment"),
                 "evidence": json.dumps(score["evidence"]), "flags": json.dumps(score["flags"]),
                 "assessment": json.dumps(score.get("assessment", {})),
-                "revision": SCORE_REVISION, "rescore": refresh_unshown, "pick_date": pick_date,
-                "allow_insert": pick_date is None and not refresh_unshown,
+                "revision": SCORE_REVISION, "rescore": refresh_unshown and visible_at is None,
+                "pick_date": pick_date,
+                "allow_insert": visible_at is not None or (pick_date is None and not refresh_unshown),
                 "body": expected_posting.raw_text if expected_posting else None,
                 "title": expected_posting.title if expected_posting else None,
             },
@@ -647,9 +700,10 @@ def save_job_score(
 def card_job(path: Path, message_id: int) -> int | None:
     """Resolve an existing Discord card once, before opening any private controls."""
     with connect_db(path, read_only=True) as db:
-        row = db.execute("""
+        row = db.execute(f"""
             SELECT job_id FROM picks WHERE discord_message_id=?1 AND delivered_at IS NOT NULL
             UNION ALL SELECT job_id FROM stretch_picks WHERE discord_message_id=?1 AND delivered_at IS NOT NULL
+            UNION ALL SELECT job_id FROM {RELEASED} WHERE message_id=?1
         """, (str(message_id),)).fetchone()
         return row[0] if row else None
 
@@ -681,8 +735,9 @@ def save_discord_feedback(
 
 def save_feedback(connection, job_id, interaction_id, action, reason=None, note=None, stamp=None):
     """Single decision path for delivered picks. Caller holds BEGIN IMMEDIATE."""
-    if not connection.execute("""SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
-            UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL""",
+    if not connection.execute(f"""SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
+            UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL
+            UNION ALL SELECT 1 FROM {RELEASED} WHERE job_id=?1""",
                               (job_id,)).fetchone():
         return None
     replay = connection.execute(
@@ -691,7 +746,8 @@ def save_feedback(connection, job_id, interaction_id, action, reason=None, note=
     if replay is not None:
         return (replay[0], False) if replay[1] == job_id else None
     previous = connection.execute(
-        "SELECT action FROM latest_decisions WHERE job_id = ?", (job_id,),
+        f"""SELECT action FROM latest_decisions WHERE job_id=?1
+            AND id NOT IN (SELECT later FROM {RELEASED} WHERE job_id=?1 AND later IS NOT NULL)""", (job_id,),
     ).fetchone()
     if previous is not None and previous[0] in ("applied", "skip", action):
         return previous[0], False

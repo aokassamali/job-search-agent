@@ -1,8 +1,8 @@
 # Run the agent automatically in WSL2
 
-At 02:00 Pacific the Ubuntu service screens the local inventory and previously fetched FreeHire and Headcount records. It reuses current scores and scores eligible, unseen jobs against the local résumé in recency order. Three verified picks posted in the last 24 hours finish discovery early. Older and undated matches wait until the scheduled searches have run. With vacancies, FreeHire goes first. The agent screens and scores each page before trying Headcount and alternating between the two. Each has up to eight HTTP requests per night by default, including counts. Requests, stable IDs and paging progress survive restarts. Headcount uses the local `HEADCOUNT_LABS_API_KEY` and shares the 90,000-record UTC monthly ceiling with manual runs. FreeHire uses its public API.
+At 02:00 Pacific the Ubuntu service screens the local inventory and previously fetched FreeHire and Headcount records. After an optional [Qwen release](setup.md#release-undecided-qwen-picks), Nemotron checks eligible released jobs first. At most one verified return counts toward the three seats, ranked by match odds across ages. Nemotron then upgrades the other undecided deliveries on Today. It scores every eligible unscored job in the freshest tier before selecting by match odds. Discovery stops when verified first-day matches cover the open seats. Older and undated matches wait until the scheduled searches have run. With vacancies, FreeHire goes first. The agent screens and scores each page before trying Headcount and alternating between the two. Each has up to eight HTTP requests per night by default, including counts. Requests, stable IDs and paging progress survive restarts. Headcount uses the local `HEADCOUNT_LABS_API_KEY` and shares the 90,000-record UTC monthly ceiling with manual runs. FreeHire uses its public API.
 
-If fewer than three first-day picks qualify, the service checks its rotating eight employer boards, resumes Himalayas pages and runs HiringCafe searches. [Connecting Next Play](setup.md#connect-next-play) adds optional startup searches at this stage. The service reads the local grant at fetch time. A failed Next Play fetch still allows delivery from other sources. At 07:00 Pacific it delivers up to three picks meeting résumé fit 8/10 and the market work threshold of 6/10 for core markets and US remote or 8/10 for secondary markets. It saves delivery locally, waits up to 60 seconds for contact preparation and sends [one daily notice](discord.md#morning-delivery), even on an empty day. Additional eligible jobs carry over for later nights within the age and score-retention windows.
+If seats remain open or the scorer cannot start, the service checks its rotating eight employer boards, resumes Himalayas pages and runs HiringCafe searches. [Connecting Next Play](setup.md#connect-next-play) adds optional startup searches at this stage. The service reads the local grant at fetch time. A failed Next Play fetch still allows delivery from other sources. At 07:00 Pacific it delivers up to three picks with both scores at least 7/10 plus at most one separately counted stretch with work ≥ 8, fit 6 and at least a 30% chance of clearing fit 7. It saves delivery locally, waits up to 60 seconds for contact preparation and sends [one daily notice](discord.md#morning-delivery), even on an empty day. Additional eligible jobs carry over for later nights within the age and score-retention windows.
 
 The shipped configuration enables this behavior in `discovery_fallback`. Setting `enabled` to false restores the original scheduled sources and keeps the manual comparison available. `requests_per_source_per_night` accepts 2–60. The monthly Headcount ceiling is fixed. For an existing installation, follow [Upgrade an installed service](#upgrade-an-installed-service).
 
@@ -10,17 +10,17 @@ The shipped configuration enables this behavior in `discovery_fallback`. Setting
 
 The default shortlist reviewer uses your Codex sign-in in the same Ubuntu distribution. Run `codex login` once, then `uv run --locked --env-file .env jobagent ranker-status`. The nightly health line records the reviewer or the reason for local fallback when at least two finalists needed ordering. After changing a provider or executable in `.env`, restart `jobagent.service`. [Provider and fallback settings](setup.md#rank-the-finalists-with-a-subscription-cli)
 
-Use the Ubuntu clone that already has your private profile, working llama.cpp executable, and Discord `.env`. Stop any manual `jobagent post` process with Ctrl+C. To have the service release the GPU after scoring, stop your manually started `llama-server` too.
+[Install and check Nemotron](setup.md#install-the-nemotron-scorer) first. The default rules mode uses no Qwen server. Only add `--model PATH` to the installer for optional Qwen notes or research. Use the Ubuntu clone that already has your private profile, working llama.cpp executable, and Discord `.env`. Stop any manual `jobagent post` process with Ctrl+C. To have the service release the GPU after scoring, stop your manually started `llama-server` too.
 
 ```sh
 cd ~/job-search-agent
 git pull --ff-only
-uv run --locked --env-file .env python ops/install-wsl.py --model "$HOME/models/Qwen3.5-4B-Q6_K.gguf"
+uv run --locked --env-file .env python ops/install-wsl.py
 systemctl --user is-active jobagent.service
 uv run --locked jobagent status
 ```
 
-Use the path to your own GGUF. The installer prints the `llama-server` executable it selected and saves its absolute path for the service. To switch builds, rerun the installer with `--llama-server /absolute/path/to/llama-server` or set `JOBAGENT_LLAMA_SERVER` in `.env` before running it. The command-line option takes priority.
+If you supply a Qwen model, the installer prints the `llama-server` executable it selected and saves its absolute path for the service. To switch builds, rerun the installer with `--llama-server /absolute/path/to/llama-server` or set `JOBAGENT_LLAMA_SERVER` in `.env` before running it. The command-line option takes priority.
 
 With no override, the installer checks the exported Ubuntu PATH, `~/.local/bin`, `~/bin`, and source builds or unpacked releases under `~/llama.cpp`. This includes releases such as `~/llama.cpp/llama-b13132/llama-server`. If it finds multiple distinct builds, it lists their paths. Run the candidate's `--list-devices` command to identify your GPU build, then pass that executable to the installer. To locate executables elsewhere in Ubuntu, run this command.
 
@@ -28,11 +28,11 @@ With no override, the installer checks the exported Ubuntu PATH, `~/.local/bin`,
 find "$HOME" /opt /usr/local -name llama-server -xtype f -executable -print 2>/dev/null
 ```
 
-An installation without a managed model uses the local server provided at `providers.triage.base_url`. The chat and status messages stay in your configured Discord server.
+The server at `providers.triage.base_url` is for optional Qwen notes and historical research. Leave it idle while scoring. Nemotron always starts its own authenticated loopback server on a free port.
 
 ### Check the model runtime
 
-From the installed checkout, run the following command before restarting the service.
+Use `jobagent scorer check` for Nemotron. For an optional Qwen installation, check the runtime before restarting the service.
 
 ```sh
 uv run --offline --no-sync --env-file .env jobagent model-status
@@ -42,7 +42,7 @@ This runs `llama-server --list-devices` using the installed executable and the s
 
 When the Linux executable and CUDA plugin are in `llama-bNNN/`, the agent looks beside that folder for one complete `cudart-llama-bNNN-bin-ubuntu-cuda-X.Y-x64/` with matching build number and runtime, cuBLAS and cuBLASLt libraries. Only the child process gets the extra library path. If the layout differs or there are multiple bundles, set `JOBAGENT_CUDA_RUNTIME_DIR` to the absolute path of the trusted library directory in your local `.env`. Setting it to `off` disables automatic discovery. Restart the user service after updates. A server you started separately keeps its own environment until you stop it.
 
-After a scheduled run, `jobagent status` shows elapsed seconds in completed scoring calls and model request counts per stage. Scoring time includes filtering, startup when needed and finalist checks inside triage. It excludes source fetches, the wait until delivery and Discord. Concurrent model requests overlap in this measurement. Compare similar numbers of calls across nights.
+After a scheduled run, `jobagent status` shows elapsed seconds in completed scoring calls and model request counts per stage. Scoring time includes filtering, startup when needed and finalist checks inside triage. It excludes source fetches, the wait until delivery and Discord. Compare similar numbers of calls across nights.
 
 The installer enables a systemd service for your Linux user and registers a Windows task named `Job Search Agent (<distribution>)` for your Windows sign-in. The task holds a foreground WSL client open after terminal windows close. The service checks for due work as soon as it starts. Sleep and power-off pause execution. On a reboot the Windows task runs at sign-in. The installation uses the existing user accounts. [Microsoft WSL systemd guide](https://learn.microsoft.com/en-us/windows/wsl/systemd) · [WSL instance lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/)
 
@@ -136,9 +136,12 @@ To run just the site in the terminal, use `uv run --offline --no-sync jobagent s
 
 - The scheduler records each stage in SQLite. After a restart it reuses completed fetches, scores, ranks, local deliveries and notice receipts. A second service for the same database exits with a message.
 - When several nights were missed, the scheduler fetches the latest due night once. It publishes older **already saved picks** locally under their original dates without sending old notices.
-- Failed boards, unfinished aggregator requests within their daily allowances, and unavailable model servers retry at 15-minute intervals until local delivery or a new nightly cycle is due. HiringCafe remembers completed searches, downloaded jobs, its request budget, and any provider cooldown. A partial run can deliver qualifying picks from completed work. An empty list waits for the scheduled fetch and triage to finish within their budgets. If Discord is unavailable, the notice retries separately every 15 minutes for the rest of the local day.
-- Each local scoring request has a 300-second read timeout. A validation failure gets one correction attempt with the specific error. If that fails, the request times out, or the full input exceeds the context window, the scheduler records the job ID and failure type in SQLite and continues discovery. The posting stays unscored and becomes eligible for another attempt on the next scheduled night. This applies across source pages and service restarts. The health line shows the deferred count and up to three examples. An empty daily notice reports how many postings were deferred.
-- With a managed GGUF the agent starts llama.cpp only when eligible jobs need scoring. Each configured parallel slot gets 8,192 context tokens. It fills an available worker as soon as possible while reserving shortlist space for newer jobs still in progress. Local inventory and fallback pages share a model process until the shortlist fills, a failure ends the stage or the agent moves on to the other feeds. The service releases its own process before those feeds and starts it again only if more scoring is needed. If another server already occupies the configured endpoint, the agent uses that server and its owner controls its lifetime.
+- Failed boards and unfinished aggregator requests within their daily allowances retry at 15-minute intervals until local delivery or a new nightly cycle is due. HiringCafe remembers completed searches, downloaded jobs, its request budget, and any provider cooldown. A partial run can deliver qualifying picks from completed work. An empty list waits for the scheduled fetch and triage to finish within their budgets. If Discord is unavailable, the notice retries separately every 15 minutes for the rest of the local day.
+- One night allows 400 Nemotron jobs, including visible upgrades and interrupted attempts. SQLite reserves each attempt before inference. A partial tier cannot fill seats. Each request has a 300-second timeout. Invalid results are set aside. Overlong or truncated inputs are deferred until the text changes.
+- Local inventory and provider pages share a Nemotron worker. It stops before the slower source fetch and restarts only if needed. If startup fails, the scheduler still fetches the boards and retries scoring every 15 minutes until 06:30 Pacific. It then posts one health line and explains the failure on Today. The morning notice still reports follow-ups.
+- After the child exits, wait up to 30 seconds for GPU recovery. A memory change is logged in the private last-run file `data/logs/nemotron.log`. Saved scores stand.
+- The default `selection.notes` value of `"rules"` skips Qwen and all pending-notes reporting. The site builds the checks when a job opens. Model notes sometimes cited unrelated résumé passages.
+- Only with `selection.notes` set to `"model"` and at least 5,000 MiB free, Qwen can prepare notes for up to 20 jobs before 06:45. Health reports the count and reason for pending notes. Unfinished jobs can get notes the next night.
 
 ## Check health
 

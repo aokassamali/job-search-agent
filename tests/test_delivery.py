@@ -83,7 +83,7 @@ def add(database, postings):
         assert save_job_score(database, i, "fixture", {
             "track": "da", "fit": fit, "work_alignment": 8, "years_required": None, "work_mode": "remote",
             "reason": "Private reason", "evidence": [line], "flags": [],
-            "assessment": {"criteria_version": 6, "checks": [{"type": "duty", "gap": "scope", "requirement": line}]},
+            "assessment": {"distributions": {"fit": [0]*5 + [.6, .4, 0, 0, 0]}, "criteria_version": 6, "checks": [{"type": "duty", "support": "partial", "gap": "scope", "requirement": line}]},
         })
         with connect_db(database) as db:
             db.execute("UPDATE job_scores SET scored_at=? WHERE job_id=?", (NOW.isoformat(), i))
@@ -216,7 +216,7 @@ def test_discord_outage_retries_only_notice(database, add, morning, monkeypatch)
 
 def test_empty_day_short_reason_no_mention(morning, add):
     tick, channel = morning
-    add(fit=6)
+    add(fit=5)
     assert tick() and tick()
     post, = channel.posts
     assert post.content.startswith("No matches today.\nRecent unshown jobs · 1 cleared work but missed fit")
@@ -233,19 +233,19 @@ def test_follow_up_only_mentions_owner(database, morning, add):
     assert post.mentions.to_dict() == {"parse": [], "users": [101]}
 
 
-@pytest.mark.parametrize("count,label", [(1, "1 close match is"), (2, "2 close matches are")])
-def test_close_matches_are_delivered_once(database, morning, add, count, label):
+@pytest.mark.parametrize("count", [1, 2])
+def test_one_stretch_is_delivered_per_day(database, morning, add, count):
     tick, channel = morning
     for i in range(1, count + 1):
-        add(i, fit=7)
+        add(i, fit=6)
     assert tick() and tick()
     post, = channel.posts
-    assert post.content == f"<@101> {label} ready.\nhttp://127.0.0.1:8791/"
+    assert post.content == "<@101> 1 stretch is ready.\nhttp://127.0.0.1:8791/"
     with connect_db(database) as db:
         assert db.execute("SELECT delivered_at,discord_message_id FROM stretch_picks").fetchall() == [
-            (NOW.isoformat(), None)] * count
+            (NOW.isoformat(), None)]
     assert tick(NOW + timedelta(days=1))
-    assert channel.posts[-1].content.startswith("No matches today.")
+    assert channel.posts[-1].content.startswith("No matches today." if count == 1 else "<@101> 1 stretch")
 
 
 def test_slow_contact_lookup_cannot_delay_send(database, add, morning, monkeypatch):
@@ -366,3 +366,11 @@ def test_failure_after_stretch_rebuild_rolls_back_everything(database, postings,
     with connect_db(database) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (24,)
         assert list(db.iterdump()) == before
+
+
+def test_notice_counts_three_picks_and_one_stretch_separately(morning, add):
+    tick, channel = morning
+    for i in range(1, 5):
+        add(i, fit=6 if i == 4 else 7)
+    assert tick()
+    assert channel.posts[0].content.startswith("<@101> 3 jobs and 1 stretch are ready.")

@@ -15,10 +15,11 @@ from jobagent.discord_bot import run_discord
 from jobagent.pipeline.coverage import show_coverage
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_database, load_filter_policy
+from jobagent.pipeline.normalize import display_label
 from jobagent.pipeline.selection import DailySelection, select_daily
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.local import LocalModelError
-from jobagent.providers.server import model_server
+from jobagent.providers import nemotron
 from jobagent.providers.shortlist import ReviewSettings, sign_in_status
 from jobagent.scheduler import Pipeline, Schedule, deferred_scores, discovery_summary, read_stages
 from jobagent.service import run_service
@@ -55,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
     site.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     site.add_argument("--port", type=int, help="Change the saved port (default 8791) or the demo port (default 8793)")
     site.add_argument("--config", type=Path, default=Path("config.yaml"))
+    release = site.add_subparsers(dest="site_action").add_parser(
+        "release-undecided", help="Preview or release undecided Qwen deliveries for a second look")
+    release.add_argument("--yes", action="store_true", help="Apply the move instead of previewing it")
+    release.add_argument("--undo", action="store_true", help="Restore still-undecided original receipts")
+    release.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     applied = commands.add_parser("applied", help="Log completed applications by public posting URL or paste one per line")
     applied.add_argument("urls", nargs="*", metavar="URL")
     history = commands.add_parser("applications", help="List application history from pasted links and Discord")
@@ -91,6 +97,13 @@ def main(argv: list[str] | None = None) -> int:
     opening = commands.add_parser("record-opening", help="Record an earlier Open since date from a Himalayas listing")
     opening.add_argument("url", help="Exact public Himalayas listing URL")
     opening.add_argument("opened", type=date.fromisoformat, metavar="YYYY-MM-DD")
+    scorer = commands.add_parser("scorer", help="Install or check the private Nemotron scorer")
+    tasks = scorer.add_subparsers(dest="action", required=True)
+    install = tasks.add_parser("install", help="Record the model and server and copy the private rating layer")
+    for name in ("model", "server", "head", "labels"):
+        install.add_argument("--" + name, required=True, type=Path)
+    check = tasks.add_parser("check", help="Score a fictional job or compare private reference distributions")
+    check.add_argument("--reference", type=Path)
     commands.add_parser("model-status", help="List llama.cpp devices using the WSL launcher without loading the model")
     np = commands.add_parser("nextplay", help="Manage local Next Play read-only access")
     np.add_argument("action", choices=("login", "status", "logout"))
@@ -122,14 +135,14 @@ def main(argv: list[str] | None = None) -> int:
     filter_parser = commands.add_parser("filter", help="Check eligibility and label application effort")
     filter_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Filter configuration")
     filter_parser.add_argument("--json", action="store_true", help="Include each posting's filter decision as JSON")
-    triage_parser = commands.add_parser("triage", help="Score eligible postings against a resume profile")
+    triage_parser = commands.add_parser("triage", help="Score eligible postings with Nemotron")
     triage_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Triage configuration")
     triage_parser.add_argument("--profile", type=Path, help="Resume profile (default: master_resume.yaml in the data directory)")
     triage_parser.add_argument("--limit", type=_positive_int, help="Maximum number of eligible postings to process")
     triage_parser.add_argument("--rescore", action="store_true", help="Refresh eligible, unshown scores")
-    triage_parser.add_argument("--all", action="store_true", help="Score the entire eligible queue for evaluation")
+    triage_parser.add_argument("--all", action="store_true", help="Continue into older tiers for evaluation, up to the nightly cap")
     triage_parser.add_argument("--recheck-misses", action="store_true",
-                               help="Revisit affected unshown scores with the installed model, then preview verified jobs")
+                               help="Upgrade undecided deliveries to Nemotron, then preview verified jobs")
     audit = commands.add_parser("audit-picks", help="Inspect a saved digest and optionally replay it locally")
     audit.add_argument("--date", type=date.fromisoformat, required=True)
     audit.add_argument("--config", type=Path, default=Path("config.yaml"))
@@ -138,10 +151,10 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--details", action="store_true", help="Include stored descriptions and private trace outputs")
     output.add_argument("--summary", action="store_true", help="Show scores, timing, token counts and failures without evidence text")
     replay = audit.add_mutually_exclusive_group()
-    replay.add_argument("--replay", action="store_true", help="Run local triage and public availability checks without saving")
+    replay.add_argument("--replay", action="store_true", help="Research only. Replay the historical Qwen scorer and check links without saving")
     audit.add_argument("--job-id", type=_positive_int, help="Limit the audit to one internal job ID")
     replay.add_argument("--compare-reasoning", action="store_true",
-                        help="Compare local reasoning off/on sequentially without checking links or saving")
+                        help="Compare historical Qwen reasoning off/on sequentially without checking links or saving")
     misses = commands.add_parser("audit-misses", help="Inspect work-aligned jobs just below the fit cutoff offline")
     window = misses.add_mutually_exclusive_group(required=True)
     window.add_argument("--date", type=date.fromisoformat)
@@ -154,8 +167,8 @@ def main(argv: list[str] | None = None) -> int:
     view.add_argument("--summary", action="store_true", help="Show aggregate results without loading a profile or printing job text")
     verify = commands.add_parser("verify-matches", help="Check availability for qualifying saved scores and preview open slots")
     verify.add_argument("--config", type=Path, default=Path("config.yaml"))
-    verify.add_argument("--rechecked-on", type=date.fromisoformat, help="Local date for recheck statistics only (default today)")
-    verify.add_argument("--near-misses", action="store_true", help="If empty, check a separate list one point below fit")
+    verify.add_argument("--rechecked-on", type=date.fromisoformat, help="Local date for historical Qwen recheck statistics only")
+    verify.add_argument("--near-misses", action="store_true", help="Also check the highest-ranked eligible stretch")
     select_parser = commands.add_parser("select", help="Save and show the daily shortlist")
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
@@ -184,6 +197,25 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command in ("site", "outreach") and args.site_action == "release-undecided":
+            from jobagent.release import release_undecided
+            if args.demo or args.link or args.port is not None:
+                parser.error("release-undecided cannot be combined with --demo, --link or --port")
+            count = release_undecided(db_path, yes=args.yes, undo=args.undo)
+            verb = "restore" if args.undo else "release"
+            noun = "job" if count == 1 else "jobs"
+            print(f"{verb.capitalize()}d {count} {noun}." if args.yes else
+                  f"Would {verb} {count} {noun}. Use --yes to apply.")
+            return 0
+        if args.command == "scorer":
+            if args.action == "install":
+                nemotron.install(args.data_dir, args.model, args.server, args.head, args.labels)
+                print(f"Installed {nemotron.NAME}.")
+            elif args.reference:
+                return nemotron.check_reference(args.data_dir, args.reference)
+            else:
+                nemotron.check(args.data_dir)
+            return 0
         if args.command in ("site", "outreach") or (args.command == "reviews" and args.web):
             from jobagent import review_web
             if args.demo:
@@ -389,28 +421,16 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "triage":
             profile = args.profile or args.data_dir / "master_resume.yaml"
-            changed = []
-
-            def report_change(job_id, previous, score):
-                changed.append(job_id)
-                _show_change(job_id, previous, score)
-
             summary = triage_database(
                 db_path, args.config, profile, limit=args.limit, rescore=args.rescore, all_eligible=args.all,
-                rechecks_only=args.recheck_misses, report_recheck=report_change if args.recheck_misses else None,
-                server=(lambda settings: model_server(settings, project_dir=args.config.parent))
-                if args.recheck_misses else None,
+                rechecks_only=args.recheck_misses,
             )
             for job_id, error in summary.failed:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)
-            if args.recheck_misses and summary.screened_rechecks:
-                print(f"Earlier hybrid misses checked locally {summary.screened_rechecks} · "
-                      f"skipped by local screen {summary.skipped_rechecks}")
-                if summary.skip_reasons:
-                    print("Local skips · " + " · ".join(f"{k} {v}" for k, v in sorted(summary.skip_reasons.items())))
-            print(f"Triage queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}.")
+            print(f"Nemotron queued {summary.queued}, saved {summary.scored} scores, failed {len(summary.failed)}. "
+                  f"Deferred for length {summary.deferred}." + (" Nightly limit reached." if summary.capped else ""))
             if args.recheck_misses:
-                _preview_matches(db_path, args.config, changed=changed, near_misses=True)
+                _preview_matches(db_path, args.config, near_misses=True)
             return int(bool(summary.failed))
 
         if args.command == "select":
@@ -449,28 +469,15 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _show_change(job_id, previous, score):
-    from jobagent.pipeline.gaps import fit_limits
-
-    parts = score["assessment"].get("components", {})
-    skill = parts.get("classical")
-    semantic = parts.get("semantic")
-    limits = sorted(fit_limits(score["assessment"]))
-    print(f"#{job_id} · fit {previous} → {score['fit']} · work {score['work_alignment']} · "
-          f"skill coverage {skill if skill is not None else 'unavailable'} · "
-          f"verified evidence {semantic if semantic is not None else 'not calculated'}"
-          + (" · searched for equivalent work" if parts.get("fact_search") else "")
-          + (" · " + ", ".join(limits) if limits else ""), flush=True)
-
-
-def _preview_matches(db_path, config, day=None, *, changed=None, near_misses=False):
+def _preview_matches(db_path, config, day=None, *, near_misses=False):
     from jobagent.pipeline.gaps import gap_description
     from jobagent.pipeline.misses import link_summary, recheck_summary
     from jobagent.pipeline.selection import preview_verified, selection_rules, verified_near_misses, verify_finalists
 
     # Long model runs can outlast a status check made at the start of triage.
-    verify_finalists(db_path, load_filter_policy(config), selection_rules(config), datetime.now(UTC))
-    if report := recheck_summary(db_path, config, day, only_ids=changed):
+    policy = load_filter_policy(config)
+    verify_finalists(db_path, policy, selection_rules(config), datetime.now(UTC))
+    if report := recheck_summary(db_path, config, day):
         print(report)
     blocked = []
     rows = preview_verified(db_path, config, blocked_links=blocked)
@@ -478,20 +485,21 @@ def _preview_matches(db_path, config, day=None, *, changed=None, near_misses=Fal
         print(f"#{row['id']} · excluded · {link_summary(row['availability_status'], row['link_reason'])}")
     label = "job" if len(rows) == 1 else "jobs"
     print(f"{len(rows)} verified {label} available for open slots. Preview only. No reservations or Discord messages.")
-    stretches = near_misses and not rows
-    if stretches:
+    stretches = []
+    if near_misses:
         skipped = []
-        rows = verified_near_misses(db_path, config, blocked_links=skipped)
+        stretches = verified_near_misses(db_path, config, blocked_links=skipped)
         for job_id, status in skipped:
             print(f"#{job_id} · excluded · link {status}")
-        print(f"Separate review · {len(rows)} verified leads below the fit cutoff")
-    for row in rows:
-        text = (f"#{row['id']} · {row['company']} · {row['title']} · {row['location'] or 'Location unspecified'} · "
+        print(f"Separate review · {len(stretches)} verified stretch")
+    for row in rows + stretches:
+        text = (f"#{row['id']} · {display_label(row['company'])} · {display_label(row['title'])} · {row['location'] or 'Location unspecified'} · "
                 f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
-        if changed is not None:
-            text += " · rescored this command" if row["id"] in changed else " · previously scored"
-        if stretches:
-            text += " · " + gap_description(row)
+        if "match" in (assessment := json.loads(row["assessment"])):
+            text += f" · match {assessment['match']:.1%}"
+        if row in stretches:
+            gap = gap_description(row) if policy.notes == "model" else None
+            text += " · Stretch · " + (gap or "Fit is one point below the cutoff.")
         credit = "Source: Himalayas · " if row["source"] == "himalayas" else ""
         if credit:
             stamp = row["posted_at"] or "unknown"
@@ -506,7 +514,7 @@ def _show_jobs(db_path, job_ids):
     missing = False
     with connect_db(db_path, read_only=True) as db:
         for job_id in dict.fromkeys(job_ids):
-            row = db.execute("SELECT company, title, location, url, raw_text FROM jobs WHERE id=?", (job_id,)).fetchone()
+            row = db.execute("SELECT display_label(company), display_label(title), location, url, raw_text FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None:
                 print(f"No saved job #{job_id}.", file=sys.stderr)
                 missing = True
@@ -630,7 +638,7 @@ def _filter(db_path: Path, config_path: Path, *, json_output: bool) -> None:
         posting = decision.job.posting
         tracks = ", ".join(track.upper() for track in decision.tracks)
         location_status = decision.location_status.replace("_", " ")
-        print(f"  {decision.job.id}  {posting.company} — {posting.title} [{tracks}]")
+        print(f"  {decision.job.id}  {display_label(posting.company)} — {display_label(posting.title)} [{tracks}]")
         if decision.pay_label:
             print(f"      {decision.pay_label}")
         print(f"      {posting.location or 'Location missing'} ({location_status}), {decision.ats}, {decision.effort} effort")

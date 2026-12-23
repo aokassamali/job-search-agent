@@ -157,9 +157,10 @@ async function refresh({reopen, decided, idle = false} = {}) {
 function showList(fresh, count) {
   listing = fresh;
   const {picks, earlier, previous, day, due} = listing;
-  $("headline").textContent = !picks.length ? "No matches today." : count ?
-    count + (count === 1 ? " job" : " jobs") + " to decide on" : "You're done for today";
-  $("date").textContent = localDate(day, true);
+  $("headline").textContent = count ? count + (count === 1 ? " job" : " jobs") + " to decide on"
+    : !picks.length && listing.scoringFailure ? listing.scoringFailure
+    : earlier.length ? "No new jobs today." : "New jobs arrive at 7:00 AM.";
+  $("date").textContent = localDate(day, true) + (picks.length && listing.scoringFailure ? " · " + listing.scoringFailure : "");
   $("left").textContent = count || "";
   $("due").hidden = $("notice").hidden = !due;
   $("due").textContent = due || "";
@@ -177,11 +178,15 @@ function scores(job) {
   if (!job.work || !job.fit) return null;
   return el("span", "scores", "Work ", el("b", "", job.work), " Fit ", el("b", "", job.fit));
 }
+function secondLook(job) {
+  return job.secondLook && el("span", "close small", "Second look · First shown " + localDate(job.secondLook));
+}
 function pickCard(job) {
   const status = labels[job.decision] || (job.closed ? "Closed" : "");
   const card = button(el("span", "muted small", job.company), () => selectPick(job.id), "pick");
   card.append(el("strong", "", job.title));
-  if (job.close) card.append(el("span", "close small", "Close match"));
+  if (job.secondLook) card.append(secondLook(job));
+  if (job.close) card.append(el("span", "close small", job.stretch ? "Stretch" : "Close match"));
   if (job.location) card.append(el("span", "muted small", job.location));
   card.append(el("span", "pay small" + (job.pay === "Pay not listed" ? " muted" : ""), job.pay),
     el("span", "row muted small", el("span", "", job.age.replace(/^Posted /, "")),
@@ -190,10 +195,11 @@ function pickCard(job) {
 }
 function earlierRow(job) {
   const yesterday = Date.parse(listing.day) - Date.parse(job.day) === 86400000;
-  const note = (job.close ? "Close match " : "Picked ") + (yesterday ? "yesterday" : localDate(job.day))
+  const note = (job.stretch ? "Stretch " : job.close ? "Close match " : "Picked ") + (yesterday ? "yesterday" : localDate(job.day))
     + (job.decision === "later" ? ". You chose Later." : ". Posting still open.");
   const row = button(el("span", "", el("strong", "", job.title), el("span", "company small muted", job.company)),
     () => selectPick(job.id), "line earlier-job");
+  if (job.secondLook) row.children[0].append(secondLook(job));
   row.append(el("span", "small muted", note), el("span", "open-label small", "Open"));
   return focusScope(row, "pick", job.id);
 }
@@ -205,12 +211,23 @@ function selectPick(id) {
     }
   });
 }
-function reasons(title, lines, gap) {
+function requirement(item, match = false) {
+  return el("span", "", item.line,
+    item.note && el("span", "excerpt muted small", item.note),
+    item.excerpt && el("span", "excerpt muted small",
+      match ? "Your resume: " : "Closest on your resume: ", item.excerpt));
+}
+function reasons(title, lines, gap, quotes = false) {
   if (!lines.length) return null;
   return el("div", gap ? "gap" : "", el("h3", "", title),
-    el("ul", "", lines.map(item => el("li", "", icon(gap ? "alert" : "check"),
-      el("span", "", gap ? item : item.line,
-        item.excerpt && el("span", "excerpt muted small", "Your resume: " + item.excerpt))))));
+    el("ul", "", lines.map(item => el("li", "", quotes ? el("span", "muted", "•") : icon(gap ? "alert" : "check"),
+      requirement(item, !gap)))));
+}
+function unfinishedChecks(lines) {
+  const label = lines.length === 1 ? "1 requirement wasn't fully checked" :
+    lines.length + " requirements weren't fully checked";
+  return el("details", "unfinished", el("summary", "", label),
+    el("ul", "", lines.map(item => el("li", "", requirement(item)))));
 }
 function jobHistory(job) {
   if (!job.history?.length) return null;
@@ -313,12 +330,15 @@ function descriptionSection({heading, lines}) {
 function article(job) {
   const text = el("article", "panel read", el("p", "muted", job.company), el("h2", "", job.title),
     el("div", "facts", ...[job.location, job.pay, job.age].filter(Boolean).map(v => el("span", "", v)),
-      scores(job), job.close && el("span", "close", "Close match")));
+      scores(job), secondLook(job), job.scorer && el("span", "muted small", "Scored by " + job.scorer), job.close && el("span", "close", job.stretch ? "Stretch" : "Close match")));
+  if (job.credential) text.append(el("p", "small", job.credential));
+  if (job.notesPending) text.append(el("p", "muted small", "Notes aren't ready yet."));
   if (job.history?.length) text.append(jobHistory(job));
   if (job.why.length || job.gaps.length) {
-    text.append(el("section", "why", reasons("Why it was picked", job.why),
-      reasons("Check before applying", job.gaps, true)));
+    text.append(el("section", "why", reasons(job.rules ? "Main requirements" : "What matches", job.why, false, job.rules),
+      reasons(job.rules ? "Check first" : "Worth checking", job.gaps, true)));
   }
+  if (job.unfinished?.length) text.append(unfinishedChecks(job.unfinished));
   const description = el("div", "description");
   description.append(...displaySections(job.sections).map(descriptionSection));
   text.append(description);

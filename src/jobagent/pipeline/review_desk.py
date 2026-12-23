@@ -4,6 +4,7 @@ from dataclasses import asdict
 import sqlite3
 
 from jobagent.applications import public_link
+from jobagent.release import EXPOSED
 from jobagent.db import connect_db
 from jobagent.pipeline import annotations, reviews
 from jobagent.pipeline.review_sections import sections
@@ -13,11 +14,10 @@ def _stats(path):
     with connect_db(path, read_only=True) as db:
         rated, passed = db.execute("""SELECT count(*) FILTER (WHERE independent=1),
             count(*) FILTER (WHERE passed=1) FROM blind_reviews""").fetchone()
-        pending, completed = db.execute("""SELECT coalesce(sum(pending),0), count(*) FILTER (WHERE labels>=2)
+        pending, completed = db.execute(f"""SELECT coalesce(sum(pending),0), count(*) FILTER (WHERE labels>=2)
             FROM (SELECT job_id, sum(answer IS NULL) pending, count(nullif(answer,'skip')) labels
                   FROM review_checks JOIN blind_reviews USING(job_id) WHERE independent=1
-                  AND job_id NOT IN (SELECT job_id FROM picks UNION SELECT job_id FROM stretch_picks
-                                     UNION SELECT job_id FROM card_ratings) GROUP BY job_id)""").fetchone()
+                  AND job_id NOT IN ({EXPOSED}) GROUP BY job_id)""").fetchone()
     return dict(rated=rated, goal=reviews.GOAL, passed=passed, pending=pending,
                 checked=completed, target=annotations.TARGET)
 
@@ -32,8 +32,8 @@ def _posting(item):
 def _history(path):
     with connect_db(path, read_only=True) as db:
         db.row_factory = sqlite3.Row
-        return [dict(r) for r in db.execute("""SELECT job_id AS id, json_extract(snapshot,'$.company') company,
-            json_extract(snapshot,'$.title') title, work, fit, day FROM blind_reviews
+        return [dict(r) for r in db.execute("""SELECT job_id AS id, display_label(json_extract(snapshot,'$.company')) company,
+            display_label(json_extract(snapshot,'$.title')) title, work, fit, day FROM blind_reviews
             WHERE independent=1 AND passed=0 ORDER BY rated_at DESC,job_id DESC""")]
 
 

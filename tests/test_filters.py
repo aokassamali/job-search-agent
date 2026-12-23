@@ -386,3 +386,42 @@ def test_invalid_title_query_names_the_track(tmp_path, sample_data):
 
     with pytest.raises(ValueError, match="Track da title_query is invalid"):
         load_filter_policy(path)
+
+
+@pytest.mark.parametrize(("description","gig"), [
+    ("Join our platform as an independent contractor to assess AI-generated materials.", True),
+    ("You will be a freelancer. Evaluate model outputs for our gardening platform.", True),
+    ("This is a freelance project. Help train AI models by writing examples for our platform.", True),
+    ("Independent contractors review AI-generated answers submitted through the site.", True),
+    ("Freelancers are needed for rating LLM responses on our portal.", True),
+    ("We are looking for freelancers to review AI output for the platform.", True),
+    ("Employees evaluate model outputs. Our tools are used by freelancers.", False),
+    ("You will manage a team of independent contractors who train AI models.", False),
+    ("Work as an independent contractor evaluating the quality of AI outputs.", True),
+    ("Contract-to-hire position. Evaluate model outputs for the forecasting team.", False),
+    ("This is a contract position. Train AI models with labelled training data.", False),
+    ("As an employee, review AI-generated materials to ensure accessibility.", False),
+    ("As a consultant you will evaluate model outputs for our client.", False),
+    ("Independent contractor role. Build forecasting dashboards for manufacturing.", False),
+    ("A freelance position to design dashboards measuring AI model performance.", False),
+    ("This is not an independent contractor role. Evaluate model outputs.", False),
+    ("As a staff analyst, work with freelancers to review AI-generated materials.", False),
+    ("We hire independent contractors. You will train staff on our AI platform.", False),
+])
+def test_freelance_ai_work_requires_both_signals(stored_job, policy, description, gig):
+    job = replace(stored_job, posting=replace(stored_job.posting, title="Data Analyst", location="Chicago, IL",
+                                              posted_at="2026-12-08", raw_text=description))
+    assert not policy.include_freelance_gigs
+    result = evaluate_job(job, policy, cutoff=CUTOFF)
+    assert result.reason == ("freelance_gig" if gig else "eligible")
+    assert evaluate_job(job, replace(policy, include_freelance_gigs=True), cutoff=CUTOFF).eligible
+
+
+def test_coverage_counts_excluded_freelance_gigs(database, stored_job, sample_data, capsys):
+    from jobagent.pipeline.coverage import show_coverage
+    job = replace(stored_job.posting, title="Data Analyst", location="Chicago, IL",
+                  posted_at=datetime.now(UTC).isoformat(), raw_text="Freelance role. Train AI models on our platform.")
+    save_jobs(database, [job])
+    show_coverage(database, sample_data.parent / "config.yaml")
+    result = capsys.readouterr().out
+    assert "freelance_gig) · 1" in result and "0 eligible full postings awaiting a score" in result

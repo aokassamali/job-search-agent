@@ -308,7 +308,7 @@ def test_closed_picks_and_last_decision():
         picks[2].closed = true;
         await refresh();
         assert.equal(opened.at(-1), 2);
-        assert.equal(get("headline").textContent, "You're done for today");
+        assert.equal(get("headline").textContent, "New jobs arrive at 7:00 AM.");
         assert.equal(get("left").textContent, "");
         picks[1].closed = true;
         opened.length = 0;

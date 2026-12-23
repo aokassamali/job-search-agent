@@ -220,7 +220,7 @@ def inbox(db, now, zone, void_after_days=14, *, include_future=False):
     items = pending(plan(db, now, zone, void_after_days), include_future=include_future)
     result = []
     for ref, item in items.items():
-        job = db.execute("SELECT company,title FROM jobs WHERE id=?", (ref,)).fetchone()
+        job = db.execute("SELECT display_label(company),display_label(title) FROM jobs WHERE id=?", (ref,)).fetchone()
         if not job:
             url, = db.execute("SELECT url FROM application_links WHERE link_key=?", (ref,)).fetchone()
             job = (urlsplit(url).hostname, "Saved posting")

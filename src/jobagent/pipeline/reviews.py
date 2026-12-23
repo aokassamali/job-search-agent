@@ -9,11 +9,13 @@ import re
 import sqlite3
 
 from jobagent.applications import public_link
+from jobagent.release import EXPOSED
 from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.pipeline import availability
 from jobagent.pipeline.filters import filter_session, load_filter_policy
 from jobagent.pipeline.selection import _passes_filters, selection_rules
 from jobagent.pipeline.titles import words
+from jobagent.pipeline.normalize import display_label
 
 
 BATCH_SIZE = 5
@@ -43,7 +45,10 @@ class Example:
 
 
 def _example(row):
-    return Example(row["job_id"], row["day"], row["slot"], **json.loads(row["snapshot"]),
+    snapshot = json.loads(row["snapshot"])
+    for key in ("company", "title"):
+        snapshot[key] = display_label(snapshot[key])
+    return Example(row["job_id"], row["day"], row["slot"], **snapshot,
                    receipt=row["discord_message_id"], done=row["rated_at"] is not None, passed=bool(row["passed"]))
 
 
@@ -80,16 +85,16 @@ def _split(company):
 def _candidates(db, day, policy, rules, now, *, limit=None):
     # Fetch just the sampling fields first. Inspect the full text of candidates
     # lazily, especially when the local inventory contains many thousands of rows.
-    rows = db.execute("""
+    rows = db.execute(f"""
         SELECT j.id, s.track, s.fit, s.work_alignment, s.score_revision, s.years_required,
-               json_extract(s.assessment,'$.criteria_version') AS version
+               json_extract(s.assessment,'$.criteria_version') AS version,
+               json_type(s.assessment,'$.credential_block') IS NOT NULL AS blocked
         FROM jobs j LEFT JOIN job_scores s ON s.rowid=(
             SELECT rowid FROM job_scores WHERE job_id=j.id AND score_revision=:revision
             ORDER BY julianday(scored_at) DESC, rowid DESC LIMIT 1)
         WHERE (j.expires_at IS NULL OR j.expires_at>:now)
           AND NOT EXISTS(SELECT 1 FROM job_availability WHERE job_id=j.id AND url=j.url AND status='closed')
-          AND j.id NOT IN (SELECT job_id FROM picks UNION SELECT job_id FROM stretch_picks
-                           UNION SELECT job_id FROM feedback UNION SELECT job_id FROM card_ratings
+          AND j.id NOT IN ({EXPOSED} UNION SELECT job_id FROM feedback
                            UNION SELECT job_id FROM blind_reviews
                            UNION SELECT job_id FROM application_links WHERE job_id IS NOT NULL)
         ORDER BY j.id
@@ -100,6 +105,8 @@ def _candidates(db, day, policy, rules, now, *, limit=None):
     for r in rows:
         if r["work_alignment"] is None:
             groups["unscored"].append(r)
+        elif r["blocked"]:
+            groups["miss"].append(r)
         elif r["track"] != "other" and rules.fit - 2 <= r["fit"] < rules.fit:
             groups["near"].append(r)
         elif r["track"] == "other" or r["fit"] < rules.fit or r["work_alignment"] < rules.alignment:
@@ -107,10 +114,9 @@ def _candidates(db, day, policy, rules, now, *, limit=None):
 
     roles = {r[0] for r in db.execute("SELECT role_key FROM blind_reviews")}
     bodies = {r[0] for r in db.execute("SELECT content_hash FROM blind_reviews")}
-    for company, title in db.execute("""
+    for company, title in db.execute(f"""
         SELECT company,title FROM jobs WHERE id IN (
-            SELECT job_id FROM picks UNION SELECT job_id FROM stretch_picks UNION SELECT job_id FROM feedback
-            UNION SELECT job_id FROM card_ratings)
+            {EXPOSED} UNION SELECT job_id FROM feedback)
     """):
         roles.add(_employer(company) + "/" + words(title))
 
@@ -236,9 +242,8 @@ def _queue(path, config, now, daily_target, *, single=False):
             # Bypass jobs whose scores were exposed after the original draw.
             if total >= GOAL:
                 return None
-            row = db.execute("""SELECT * FROM blind_reviews WHERE rated_at IS NULL
-                AND job_id NOT IN (SELECT job_id FROM picks UNION SELECT job_id FROM stretch_picks
-                                   UNION SELECT job_id FROM card_ratings)
+            row = db.execute(f"""SELECT * FROM blind_reviews WHERE rated_at IS NULL
+                AND job_id NOT IN ({EXPOSED})
                 ORDER BY day,slot LIMIT 1""").fetchone()
             if row:
                 return _example(row)
@@ -323,9 +328,7 @@ def record(path, job_id, work=None, fit=None, note="", *, editing=None):
             return "This job is not in the review queue."
         day, independent, rated_at = row[:3]
         # A role can become a real pick between the draw and the owner's answer.
-        exposed = db.execute("""SELECT 1 FROM picks WHERE job_id=?1
-            UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1
-            UNION ALL SELECT 1 FROM card_ratings WHERE job_id=?1""", (job_id,)).fetchone()
+        exposed = db.execute(f"""SELECT 1 FROM ({EXPOSED}) WHERE job_id=?1""", (job_id,)).fetchone()
         if exposed and independent:
             return "Kept your original blind rating because the job has since appeared on the shortlist."
         # Rate and Can't judge are first-write only, even if two forms were
@@ -405,11 +408,11 @@ def summary(path):
                                       WHERE independent=1 AND split='train'""").fetchone()
             if n:
                 yield f"{label} · saved agent vs. owner · mean absolute error {error:.2f}/10 (n={n}, training)"
-        found, missed, extra = db.execute("""SELECT sum(fit>=8 AND agent_fit>=8), sum(fit>=8 AND agent_fit<8),
-                                               sum(fit<8 AND agent_fit>=8)
+        found, missed, extra = db.execute("""SELECT sum(fit>=7 AND agent_fit>=7), sum(fit>=7 AND agent_fit<7),
+                                               sum(fit<7 AND agent_fit>=7)
             FROM blind_reviews WHERE split='train' AND independent=1 AND agent_fit IS NOT NULL""").fetchone()
         if found is not None:
-            yield f"Fit at 8/10 · {found} agreed strong · {missed} missed by agent · {extra} extra from agent"
+            yield f"Fit at 7/10 · {found} agreed at or above cutoff · {missed} missed by agent · {extra} extra from agent"
 
 
 def practice(path, config):

@@ -3,8 +3,6 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 import json
-from threading import Event
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
@@ -16,9 +14,7 @@ from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.source_pilot import HEADCOUNT_CAP, SCHEMA, run_pilot, store_records
 from jobagent.pipeline import triage
-from jobagent.pipeline.triage import _score_job as _grade_with_model
-from jobagent.providers.local import LocalModel
-from jobagent.scheduler import Night, Pipeline, Result, read_stages, scoring_summary
+from jobagent.scheduler import Night, Pipeline, read_stages, scoring_summary
 from jobagent.sources.boards import Board
 from jobagent.sources.pilot_feeds import freehire_record, stamp
 
@@ -30,7 +26,7 @@ NOW = datetime.combine(DAY, time(2), ZONE).astimezone(UTC)
 
 def free_row(name, **changes):
     row = {"public_slug": name, "external_id": name, "source": "greenhouse",
-           "company": name, "title": "Data Analyst", "location": "Chicago, IL",
+           "company": name, "title": f"Data Analyst {name}", "location": "Chicago, IL",
            "apply_url": f"https://freehire.me/api/v1/go/{name}",
            "description": "Analyze product metrics and report forecasts. Two years of experience.",
            "posted_at": stamp(NOW), "created_at": stamp(NOW)}
@@ -40,7 +36,7 @@ def free_row(name, **changes):
 def head_row(name):
     def known(value):
         return {"state": "known", "value": value}
-    return {"job_id": name, "title": known("Data Analyst"), "employer_name": known(name),
+    return {"job_id": name, "title": known(f"Data Analyst {name}"), "employer_name": known(name),
             "description": known("Forecast product adoption with our analytics team."),
             "locations": [known({"city": "Boston", "region": "US-MA", "country": "US"})],
             "job_first_seen_at": stamp(NOW), "postings": [{"source": "greenhouse", "posting_status": "listed",
@@ -50,7 +46,7 @@ def head_row(name):
 
 def score_for(company):
     return {"track": "da", "work_mode": "hybrid", "years_required": None,
-            "fit": 7 if company == "weak-fit" else 8, "work_alignment": 5 if company == "weak-work" else 8,
+            "fit": 6 if company == "weak-fit" else 8, "work_alignment": 5 if company == "weak-work" else 8,
             "reason": "Analyst experience", "evidence": ["Forecast product adoption"], "flags": []}
 
 
@@ -80,13 +76,12 @@ def agent(database, sample_data, monkeypatch):
     config.write_text(json.dumps(cfg))
     pipe = Pipeline(database, config, [Board("Example", "lever", "example")], sample_data / "master_resume.yaml")
     events = []
-    monkeypatch.setattr("jobagent.scheduler.model_server", lambda _: nullcontext())
-    monkeypatch.setattr("jobagent.pipeline.triage.LocalModel.connect", lambda *a: SimpleNamespace(model="fixture"))
+    monkeypatch.setattr("jobagent.scheduler.nemotron.worker", lambda _: nullcontext(object()))
     def assess(model, item, profile, rubrics, progress=None):
         assert profile.facts
         company = item.job.posting.company
         events.append("score " + company)
-        return score_for(company), [{"invalid_response": False}]
+        return score_for(company)
     monkeypatch.setattr("jobagent.pipeline.triage._score_job", assess)
     def primary(db, boards):
         events.append("primary")
@@ -132,36 +127,27 @@ def test_one_server_for_local_and_multiple_pages_released_before_board_fetch(age
     def server(_):
         events.append("start")
         try:
-            yield
+            yield object()
         finally:
             events.append("stop")
-    monkeypatch.setattr("jobagent.scheduler.model_server", server)
+    monkeypatch.setattr("jobagent.scheduler.nemotron.worker", server)
     add_local(pipe, "weak-fit", scored=False)
     wire_sources(monkeypatch, events, [free_row("weak-work")], [head_row("match")])
     assert tick(pipe)
     assert events == ["start", "score weak-fit", "freehire facets", "freehire search", "score weak-work",
                       "headcount count", "headcount jobs", "score match", "stop", "primary"]
     stages = read_stages(pipe.db, DAY)
-    assert stages["fallback"].counts["calls"] == 2
+    assert stages["fallback"].counts["calls"] == 4
     assert stages["fallback"].counts["scoring_ms"] >= 0 and stages["local"].counts["scoring_ms"] >= 0
 
 
-def test_refill_one_open_worker_without_overscoring_newest_three(agent, monkeypatch):
+def test_finish_entire_fresh_tier_even_with_three_passes(agent, monkeypatch):
     pipe, events = agent
     for name in ("slow", "weak-fit", "third", "fourth", "excess"):
         add_local(pipe, name, scored=False)
-    third = Event()
-    assess = triage._score_job
-    def score(model, item, *args, **kwargs):
-        if item.job.posting.company == "slow":
-            assert third.wait(3), "idle worker blocked behind slow job"
-        if item.job.posting.company == "third":
-            third.set()
-        return assess(model, item, *args, **kwargs)
-    monkeypatch.setattr(triage, "_score_job", score)
     monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *a: pytest.fail("unnecessary request"))
     assert tick(pipe)
-    assert sorted(events) == ["score fourth", "score slow", "score third", "score weak-fit"]
+    assert sorted(events) == ["score excess", "score fourth", "score slow", "score third", "score weak-fit"]
     assert read_stages(pipe.db, DAY)["select"].counts["picks"] == 3
 
 
@@ -214,17 +200,17 @@ def test_three_local_including_pilot_cache_skip_all_discovery_and_post_once(agen
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone() == (3,)
 
 
-def test_rechecks_count_even_if_score_table_does_not_grow(agent):
+def test_revision_five_score_stays_on_file_but_needs_a_new_rating(agent):
     pipe, events = agent
     add_local(pipe, "weak-fit", scored=True)
     legacy = {"checks": [{"gap": "other", "requirement": "Originally posted on ExampleJobs"}]}
     with connect_db(pipe.db) as connection:
-        connection.execute("UPDATE job_scores SET assessment=?", (json.dumps(legacy),))
+        connection.execute("UPDATE job_scores SET score_revision=5,assessment=?", (json.dumps(legacy),))
     night = Night(pipe.db, DAY, lambda: NOW)
     result = asyncio.run(pipe.triage(night, {}, 0, 0, NOW, "local"))
     assert events == ["score weak-fit"]
-    assert result.counts["scored"] == 0
-    assert result.counts["outcomes"] == {"saved": 1, "rechecked": 1, "work": 1, "both": 0}
+    assert result.counts["scored"] == 1
+    assert result.counts["outcomes"] == {"saved": 1, "rechecked": 0, "work": 1, "both": 0}
 
 
 @pytest.mark.parametrize("free_pass", [True, False])
@@ -284,86 +270,20 @@ def test_budget_persists_across_restarts_and_monthly_cap_is_shared_with_manual_p
     assert len(events) == 3
 
 
-def test_model_outage_during_local_review_spends_no_requests(agent,monkeypatch):
+def test_model_outage_still_fetches_boards_without_discovery_pages(agent,monkeypatch):
     pipe,events=agent
     add_local(pipe,"pending",scored=False)
     def unavailable(*args):
         raise OSError("fixture model offline")
-    monkeypatch.setattr("jobagent.pipeline.triage.LocalModel.connect",unavailable)
+    monkeypatch.setattr("jobagent.scheduler.nemotron.worker",unavailable)
     monkeypatch.setattr("jobagent.scheduler.fetch_one_page",lambda *a: pytest.fail("searched during model outage"))
-    deliver = AsyncMock()
-    assert not tick(pipe,NOW+timedelta(hours=6),deliver)
-    assert events == [] and not deliver.await_count
-    assert "model offline" in read_stages(pipe.db,DAY)["health"].counts["summary"]
-
-
-def test_stalled_qualifications_do_not_block_discovery_or_repeat_in_later_pages(
-    agent, monkeypatch, sample_data,
-):
-    pipe, events = agent
-    for name in ("slow-a", "slow-b", "missing-evidence"):
-        add_local(pipe, name, scored=False)
-    work = {"track": "da", "work_mode": "hybrid", "work_alignment": 8, "reason": "Forecasting."}
-    calls = []
-
-    def respond(request):
-        payload = json.loads(request.content)
-        prompt = payload["messages"][-1]["content"]
-        if "Job criteria by number" in prompt:
-            calls.append((prompt, request.extensions["timeout"]["read"]))
-            if "missing-evidence" not in prompt:
-                raise httpx.ReadTimeout("slow qualification review", request=request)
-            criteria = payload["response_format"]["json_schema"]["schema"]["$defs"]["RequirementAssessment"]
-            output = {"checks": [
-                {"requirement": index, "resume_id": None, "material_gap": None}
-                for index in criteria["properties"]["requirement"]["enum"]
-            ]}
-        else:
-            output = work
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
-
-    grade = triage._score_job
-
-    def grade_fixture(model, item, profile, rubrics, progress=None):
-        name = item.job.posting.company
-        if name in {"slow-a", "slow-b", "missing-evidence"}:
-            events.append("score " + name)
-            posting = replace(item.job.posting, title=f"Data Analyst {name}", raw_text=(
-                "Responsibilities\nAnalyze pricing trends with SQL and build quantitative forecasts.\n"
-                "Qualifications\nExperience in pricing analysis with SQL."
-            ))
-            return _grade_with_model(model, replace(item, job=replace(item.job, posting=posting)), profile, rubrics)
-        return grade(model, item, profile, rubrics)
-
-    wire_sources(monkeypatch, events, [free_row("first"), free_row("second")], [head_row("third")])
-    # An existing installation has the old partial checkpoints when updated after 07:00.
-    morning = NOW + timedelta(hours=6)
-    previous = Night(pipe.db, DAY, lambda: morning - timedelta(minutes=16))
-    previous.save("local", Result("partial", {"pending": 3, "baseline": 0}, "3 postings still need a score"))
-    previous.save("select", Result("partial", {"picks": 0}, "Waiting for scheduled sources"))
-    deliver = AsyncMock(return_value=3)
-    with httpx.Client(transport=httpx.MockTransport(respond), timeout=120) as http:
-        model = LocalModel(http, "http://127.0.0.1:8080/v1", "fixture")
-        monkeypatch.setattr(LocalModel, "connect", lambda *args: model)
-        monkeypatch.setattr(triage, "_score_job", grade_fixture)
-        assert tick(pipe, morning, deliver)
-        restart = Pipeline(pipe.db, pipe.config, pipe.boards, sample_data / "master_resume.yaml")
-        assert tick(restart, morning + timedelta(minutes=1), deliver)
-
+    deliver = AsyncMock(return_value="fixture")
+    assert not tick(pipe, NOW, deliver)
+    assert events == ["primary"] and not deliver.await_count
+    assert tick(pipe, NOW+timedelta(hours=6), deliver)
+    assert events == ["primary"]
     deliver.assert_awaited_once()
-    assert all(events.count("score " + name) == 1 for name in ("slow-a", "slow-b", "missing-evidence"))
-    assert "freehire search" in events and "headcount jobs" in events
-    assert len(calls) == 4 and all(timeout == 300 for _, timeout in calls)
-    assert any("Choose a material gap category" in prompt for prompt, _ in calls)
-    stages = read_stages(pipe.db, DAY)
-    assert "3 scores deferred" in stages["health"].counts["summary"]
-    assert stages["local"].counts["pending"] == 0
-    assert stages["local"].counts["deferred_scores"] == {
-        "1": "qualifications timeout", "2": "qualifications timeout", "3": "qualifications validation",
-    }
-    with connect_db(pipe.db, read_only=True) as db:
-        assert db.execute("SELECT COUNT(*) FROM job_scores WHERE job_id<=3").fetchone() == (0,)
-        assert db.execute("SELECT COUNT(*) FROM picks WHERE job_id>3").fetchone() == (3,)
+    assert "Nemotron server could not start" in read_stages(pipe.db, DAY)["health"].counts["summary"]
 
 
 def test_deferred_score_survives_interrupted_discovery_and_is_eligible_next_night(agent, monkeypatch):
@@ -373,7 +293,7 @@ def test_deferred_score_survives_interrupted_discovery_and_is_eligible_next_nigh
 
     def timeout(*args):
         events.append("timeout")
-        return None, [dict(stage="qualifications", error="timed out", failure_kind="timeout", invalid_response=False)]
+        raise triage.LocalModelError("timeout")
 
     def interrupted(*args):
         raise OSError("offline")
@@ -397,18 +317,18 @@ def test_server_connection_loss_still_retries_before_spending_discovery_budget(a
     grade = triage._score_job
 
     def offline(*args):
-        return None, [dict(stage="work", error="connection refused", failure_kind="server", invalid_response=False)]
+        raise triage.nemotron.Unavailable("the local server stopped")
 
     monkeypatch.setattr(triage, "_score_job", offline)
     monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *args: pytest.fail("discovery while offline"))
     assert not tick(pipe)
     assert not tick(pipe, NOW + timedelta(minutes=14))
     stage = read_stages(pipe.db, DAY)["local"]
-    assert stage.status == "partial" and stage.counts["pending"] == 1
+    assert stage.status == "failed" and stage.counts["startup_error"]
     monkeypatch.setattr(triage, "_score_job", grade)
     monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *args: {"status": "ok", "batches": []})
     assert tick(pipe, NOW + timedelta(minutes=15))
-    assert events == ["score recover", "primary"]
+    assert events == ["primary", "score recover"]
 
 
 def test_existing_db_migration_maps_board_and_fallback_ids_in_both_orders(agent):
@@ -488,12 +408,12 @@ def test_cached_qualified_picks_survive_model_outage_on_a_newer_local_job(agent,
     add_local(pipe, "new-unscored", scored=False)
     def unavailable(*args):
         raise OSError("model offline")
-    monkeypatch.setattr("jobagent.pipeline.triage.LocalModel.connect", unavailable)
+    monkeypatch.setattr("jobagent.scheduler.nemotron.worker", unavailable)
     monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *a: pytest.fail("unnecessary API request"))
     deliver = AsyncMock(return_value=3)
     tick(pipe, NOW+timedelta(hours=5), deliver)
     deliver.assert_awaited_once()
-    assert events == [] and read_stages(pipe.db, DAY)["select"].counts["picks"] == 3
+    assert events == ["primary"] and read_stages(pipe.db, DAY)["select"].counts["picks"] == 3
 
 
 def test_older_inventory_does_not_cancel_fresh_search_and_fills_remaining_slots(agent, monkeypatch):

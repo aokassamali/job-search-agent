@@ -10,9 +10,9 @@ import sqlite3
 
 from jobagent.db import SCORE_REVISION, StoredJob, check_schema, connect_db
 from jobagent.pipeline.filters import evaluate_job, load_filter_policy
-from jobagent.pipeline.gaps import GAPS, fit_limits, gap_description, public_text
+from jobagent.pipeline.gaps import GAPS, finished_gaps, fit_limits, gap_description, public_text, unfinished_check
 from jobagent.pipeline.matching import Requirements, terms
-from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.normalize import Job, display_label
 from jobagent.pipeline.qualifications import CRITERIA_VERSION, HYBRID_VERSION, documented_years
 from jobagent.pipeline.selection import _SCORED_JOBS, _rank_key, _work_floor, selection_pool, selection_rules
 from jobagent.pipeline.triage import load_profile
@@ -109,10 +109,8 @@ def _limit_line(limits):
     return "Fit limits (jobs, can overlap) · " + " · ".join(f"{k} {v}" for k, v in sorted(limits.items()))
 
 
-def recheck_summary(db_path, config, day=None, *, only_ids=None):
-    """Keep an invocation separate from a calendar day, including across local midnight."""
-    if only_ids is not None and not only_ids:
-        return "This command · 0 saved rechecks"
+def recheck_summary(db_path, config, day=None):
+    """Read old Qwen recheck records only. Nemotron never overwrites those rows."""
     policy, rules = load_filter_policy(config), selection_rules(config)
     day = day or datetime.now(policy.timezone).date()
     start = datetime.combine(day, datetime.min.time(), tzinfo=policy.timezone)
@@ -121,14 +119,11 @@ def recheck_summary(db_path, config, day=None, *, only_ids=None):
         check_schema(db)
         db.row_factory = sqlite3.Row
         rows = db.execute(_SCORED_JOBS + """
-            WHERE ((:ids IS NULL AND julianday(score.scored_at) >= julianday(:start)
-                    AND julianday(score.scored_at) < julianday(:end))
-                   OR jobs.id IN (SELECT value FROM json_each(:ids)))
+            WHERE julianday(score.scored_at) >= julianday(:start) AND julianday(score.scored_at) < julianday(:end)
               AND json_extract(score.assessment, '$.criteria_version') BETWEEN :first AND :version
               AND json_type(score.assessment, '$.previous.fit') = 'integer'
             ORDER BY jobs.id
-        """, dict(revision=SCORE_REVISION, first=HYBRID_VERSION, version=CRITERIA_VERSION,
-                  ids=json.dumps(only_ids) if only_ids is not None else None,
+        """, dict(revision=5, first=HYBRID_VERSION, version=CRITERIA_VERSION,
                   start=start.isoformat(), end=end.isoformat())).fetchall()
     if not rows:
         return ""
@@ -160,8 +155,7 @@ def recheck_summary(db_path, config, day=None, *, only_ids=None):
         else:
             passes.append(f"#{row['id']} (work {row['work_alignment']}, fit {row['fit']})")
             cohort["passed"] += 1
-    heading = (f"{day} · {len(rows)} saved hybrid rechecks on this local date (may overlap the scheduled run)"
-               if only_ids is None else f"This command · {len(rows)} saved rechecks")
+    heading = f"{day} · historical Qwen · {len(rows)} saved hybrid rechecks on this local date"
     decisions.setdefault("blended", 0)
     return "\n".join([
         f"{heading} · criteria versions {dict(sorted(versions.items()))} · targeted fact searches {searches}",
@@ -184,12 +178,20 @@ def miss_summary(db_path, config, day):
     reviewed = moved_up = moved_down = 0
     work_decisions = Counter()
     searches = 0
+    native = blocked = pending = 0
     other = low_work = both = single = partial_duty = 0
     for row in _window(db_path, day):
         assessment = json.loads(row["assessment"])
         version = assessment.get("criteria_version", 1)
         version = version if type(version) is int else 0
-        versions[version] += 1
+        if assessment.get("scorer"):
+            native += 1
+            pending += "checks" not in assessment
+            if assessment.get("credential_block"):
+                blocked += 1
+                continue
+        else:
+            versions[version] += 1
         components = assessment.get("components", {})
         if components:
             reviewed += bool(components.get("second_look"))
@@ -213,13 +215,15 @@ def miss_summary(db_path, config, day):
             else:
                 # Multiple checks on one posting can cite the same gap.
                 limits.update(fit_limits(assessment))
-                flags = _gaps(assessment.get("checks", []))
+                flags = finished_gaps(assessment)
                 if len(flags) == 1:
                     single += 1
                     partial_duty += flags[0].get("type") == "duty" and flags[0].get("support") == "partial"
                 gaps.update({c["gap"] for c in flags if c["gap"] in GAPS})
     return "\n".join([
-        f"{day} · {versions.total()} saved scores in run window · criteria versions {dict(sorted(versions.items()))}",
+        f"{day} · {versions.total()+native} saved scores in run window"
+        + (f" · criteria versions {dict(sorted(versions.items()))}" if versions else ""),
+        *([f"Nemotron {native} · credential blocks {blocked}" + (f" · without notes {pending}" if policy.notes == "model" else "")] if native else []),
         f"Other track {other} · below work {low_work} · cleared work {fit.total()} · cleared both {both}",
         f"Fit among work passes (need {rules.fit}/10) · {dict(sorted(fit.items()))}",
         *([f"Fit decisions on {work_decisions.total()} work passes with hybrid scoring · "
@@ -240,7 +244,7 @@ def _sample(db_path, config, day, per_fit):
     policy, rules = load_filter_policy(config), selection_rules(config)
     bands = {score: [] for score in (rules.fit - 1, rules.fit - 2) if score > 0}
     for row in _window(db_path, day, (rules.fit - 1, rules.fit - 2)):
-        if row["work_alignment"] >= _work_floor(row, policy, rules):
+        if not json.loads(row["assessment"]).get("credential_block") and row["work_alignment"] >= _work_floor(row, policy, rules):
             bands[row["fit"]].append(row)
 
     def order(row):
@@ -251,20 +255,13 @@ def _sample(db_path, config, day, per_fit):
     return bands, sorted(sample, key=lambda row: sha256(b"review" + order(row)).digest())
 
 
-def _checks(row):
-    return json.loads(row["assessment"]).get("checks", [])
-
-
-def _gaps(checks):
-    return [c for c in checks if c.get("gap")]
-
-
 def _summary(fit, rows, limit):
     counts = Counter()
     for row in rows:
-        checks = _checks(row)
-        gaps = _gaps(checks)
-        if any(c["support"] == "unverified" for c in checks):
+        assessment = json.loads(row["assessment"])
+        checks = assessment.get("checks", [])
+        gaps = finished_gaps(assessment)
+        if any(unfinished_check(c) for c in checks):
             counts["unverified"] += 1
         if len(gaps) == 1:
             counts["single"] += 1
@@ -288,7 +285,7 @@ def recent_misses(db_path, config, *, now=None):
         selection_pool(db, policy, rules, current, near_misses=rows)
     lines = [f"Recent unshown · {len(rows)} at fit {rules.fit - 1}/10 · work threshold met · links not checked"]
     for row in sorted(rows, key=lambda r: _rank_key(r, set(), current, policy.timezone)):
-        lines.append(f"#{row['id']} · {public_text(row['company'], 80)} · {public_text(row['title'], 120)} · "
+        lines.append(f"#{row['id']} · {public_text(display_label(row['company']), 80)} · {public_text(display_label(row['title']), 120)} · "
                      f"work {row['work_alignment']}/10 · {public_text(row['location'] or 'Location unspecified', 90)}")
         lines.append("  " + (gap_description(row) or "No reliable gap recorded. Review needed."))
         lines.append("  " + public_text(row["url"], 2048))
@@ -296,6 +293,7 @@ def recent_misses(db_path, config, *, now=None):
 
 
 def audit_misses(db_path, config, day, profile_path, *, per_fit=8, blind=False):
+    mode = load_filter_policy(config).notes
     bands, sample = _sample(db_path, config, day, per_fit)
     result = [f"{day} · {len(sample)} jobs for review"]
     if not blind:
@@ -310,26 +308,30 @@ def audit_misses(db_path, config, day, profile_path, *, per_fit=8, blind=False):
             result.append("Term overlap counts mentions only. Flagged checks are the agent's assessments.")
     for row in sample:
         plan = Requirements.extract(row["raw_text"])
-        result.append(f"\n#{row['id']} · {public_text(row['company'], 80)} · {public_text(row['title'], 120)}")
+        result.append(f"\n#{row['id']} · {public_text(display_label(row['company']), 80)} · {public_text(display_label(row['title']), 120)}")
         if blind:
             result.append(public_text(row["url"], 2048))
             result.extend("  " + public_text(line, 300) for line in plan.choices.values())
             continue
-        checks = _checks(row)
-        pending = sum(c["support"] == "unverified" for c in checks)
-        result.append(f"  Work {row['work_alignment']} · fit {row['fit']} · {pending}/{len(checks)} checks unverified")
+        assessment = json.loads(row["assessment"])
+        checks = assessment.get("checks", [])
+        pending = sum(unfinished_check(c) for c in checks)
+        status = f"{pending}/{len(checks)} checks unverified"
+        if assessment.get("scorer") and "checks" not in assessment:
+            status = "No notes prepared" if mode == "model" else "Rules on Today"
+        result.append(f"  Work {row['work_alignment']} · fit {row['fit']} · {status}")
         for section, lines in (("Required", plan.required), ("Duties", plan.duties.splitlines())):
             names = set().union(*(_mentions(line) for line in lines))
             if names:
                 result.append(f"  {section} terms · {len(names & resume)}/{len(names)} in résumé · "
                               f"unmatched {', '.join(sorted(names - resume)) or 'none'}")
         posting = " ".join(row["raw_text"].split())
-        gaps = _gaps(checks)
+        gaps = finished_gaps(assessment)
         for check in gaps:
             line = " ".join(check["requirement"].split())
             quote = public_text(line) if line and line in posting else "[excerpt unavailable]"
             result.append(f"  {check['gap']} · {check['type']} · {check['support']} · {quote}")
-        if not gaps:
+        if not gaps and checks:
             result.append("  No individual gap recorded. Check for an uncovered requirement.")
             result.extend("  " + public_text(line) for line in plan.required[:2])
     return "\n".join(result)

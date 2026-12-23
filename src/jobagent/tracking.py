@@ -5,22 +5,25 @@ import sqlite3
 from urllib.parse import urlsplit
 
 from jobagent import applications, contact_cards, followups, outreach, today
+from jobagent.release import RELEASED
 from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.outreach_metrics import summary
 from jobagent.pipeline import contacts
 from jobagent.pipeline.freshness import row_age
 
 
-_JOBS = """
+_JOBS = f"""
     WITH submitted AS (
         SELECT job_id,min(created_at) stamp FROM feedback WHERE action='applied' GROUP BY job_id
     ), tracked AS (
         SELECT job_id FROM picks WHERE delivered_at IS NOT NULL
         UNION SELECT job_id FROM stretch_picks WHERE delivered_at IS NOT NULL
         UNION SELECT job_id FROM submitted
+        UNION SELECT job_id FROM latest_decisions WHERE action='skip'
+            AND job_id IN (SELECT job_id FROM {RELEASED})
         UNION SELECT job_id FROM contact_openings
     )
-    SELECT j.id,j.company,j.title,j.url,j.source,j.expires_at,j.posted_at,j.first_seen_at,
+    SELECT j.id,display_label(j.company) company,display_label(j.title) title,j.url,j.source,j.expires_at,j.posted_at,j.first_seen_at,
            p.score_revision,p.pick_date,sp.pick_date stretch,
            coalesce(p.track,s.track,'unknown') family,s.work_alignment work,s.fit,
            sub.stamp submitted,a.status,a.retry_after,
@@ -36,8 +39,8 @@ _JOBS = """
     LEFT JOIN job_scores s ON NOT EXISTS (
         SELECT 1 FROM blind_reviews b WHERE b.job_id=j.id AND b.rated_at IS NULL
     ) AND s.rowid=(SELECT x.rowid FROM job_scores x WHERE x.job_id=j.id
-           AND (p.score_revision IS NULL OR x.score_revision=p.score_revision)
-           ORDER BY julianday(x.scored_at) DESC,x.rowid DESC LIMIT 1)
+           AND (p.score_revision IS NULL OR x.score_revision IN (p.score_revision,{SCORE_REVISION}))
+           ORDER BY x.score_revision={SCORE_REVISION} DESC,julianday(x.scored_at) DESC,x.rowid DESC LIMIT 1)
 """
 _AGE = ("0–24h", "24–72h", "3–7 days", "over 7 days", "unknown")
 

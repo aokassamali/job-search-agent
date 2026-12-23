@@ -270,9 +270,11 @@ def application(path, ref, version, state, receipt, now):
         if stage and stage["state"] == "accepted" and state == "replied":
             return False
         if ref.isdecimal() and len(ref) < 19:
-            known = db.execute("""SELECT 1 FROM picks WHERE job_id=? AND delivered_at IS NOT NULL
+            from jobagent.release import RELEASED
+            known = db.execute(f"""SELECT 1 FROM picks WHERE job_id=? AND delivered_at IS NOT NULL
                 UNION SELECT 1 FROM stretch_picks WHERE job_id=? AND delivered_at IS NOT NULL
-                UNION SELECT 1 FROM feedback WHERE job_id=? AND action='applied'""", (ref, ref, ref)).fetchone()
+                UNION SELECT 1 FROM {RELEASED} WHERE job_id=?
+                UNION SELECT 1 FROM feedback WHERE job_id=? AND action='applied'""", (ref, ref, int(ref), ref)).fetchone()
             applied = db.execute("SELECT 1 FROM feedback WHERE job_id=? AND action='applied'", (ref,)).fetchone()
             if not known:
                 raise ValueError("Choose an existing recommendation or application.")

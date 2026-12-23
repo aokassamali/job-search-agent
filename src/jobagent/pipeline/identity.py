@@ -1,4 +1,5 @@
 """Application links and stable posting identities shared by discovery and the inventory."""
+import json
 import re
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
@@ -94,6 +95,11 @@ def url_aliases(url, company):
 
 def posting_aliases(job: Job, aliases=()) -> set[str]:
     keys = url_aliases(job.url, job.company)
+    # Preserve native ATS aliases stored before entity decoding was added.
+    if job.dedupe_key.startswith('["') and "&" in job.dedupe_key:
+        fields = json.loads(job.dedupe_key)
+        if len(fields) == 3 and "&" in fields[0]:
+            keys.update(url_aliases(job.url, fields[0]))
     for alias in aliases:
         if alias.startswith("url:"):
             keys.update(url_aliases(alias[4:], job.company))

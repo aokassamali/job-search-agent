@@ -48,7 +48,9 @@ def review_input(rows: list[sqlite3.Row], policy: FilterPolicy, targets: set[str
                 term for term in vocabulary if any(f" {term} " in q for q in qualifications)
             ],
         }
-        checks = json.loads(row["assessment"]).get("checks", [])
+        assessment = json.loads(row["assessment"])
+        # Optional post-selection notes must never influence a later ranking.
+        checks = [] if assessment.get("scorer") else assessment.get("checks", [])
         if checks:
             # No free text, résumé IDs, or user-supplied labels from the assessment leave the machine.
             candidate["evidence_counts"] = evidence_counts(checks)

@@ -129,10 +129,10 @@ def test_legacy_403_recovers_in_preview_without_rescoring_or_consuming_a_pick(da
 
 def test_api_denial_is_cached_and_changed_conditions_cannot_take_a_rank(database, sample_data, monkeypatch, capsys):
     now = int(datetime.now(UTC).timestamp())
-    records = [listed(i, pubDate=now - i) for i in range(1, 7)]
+    records = [listed(i, title=f"Data Analyst {i}", pubDate=now - i) for i in range(1, 7)]
     _store_page(database, str(DAY), "analytics", 1, page(1, records))
     for i in range(1, 7):
-        assert save_job_score(database, i, "fixture", dict(track="da", fit=7 if i==6 else 8, work_alignment=7,
+        assert save_job_score(database, i, "fixture", dict(track="da", fit=6 if i==6 else 8, work_alignment=7,
                               work_mode="remote", years_required=None, reason="fixture", evidence=[], flags=[]))
     records[1]["locationRestrictions"] = ["Canada"]
     records[2].update(minSalary=50000, maxSalary=60000, currency="USD")
@@ -311,7 +311,7 @@ def test_known_older_opening_overrules_recent_update_and_active_cache(database, 
     now = datetime.now(UTC)
     old = (now - timedelta(days=104)).date().isoformat()
     stamp = int(now.timestamp())
-    items = [listed(i, pubDate=stamp - i * 300, expiryDate=stamp + 3600) for i in (1, 2)]
+    items = [listed(i, title=f"Data Analyst {i}", pubDate=stamp - i * 300, expiryDate=stamp + 3600) for i in (1, 2)]
     _store_page(database, str(DAY), "analyst", 1, page(1, items))
     for i in (1, 2):
         assert save_job_score(database, i, "fixture", dict(track="da", fit=8, work_alignment=7, work_mode="remote",

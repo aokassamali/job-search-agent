@@ -63,7 +63,7 @@ def test_reviewer_only_reorders_first_three_and_does_not_repeat_calls(database, 
     config = sample_data.parent / "config.yaml"
     # The reviewer can reorder peers in the same publication window.
     ids = [add_score(f"Data Analyst Candidate {i}", posted=(NOW - timedelta(hours=i+1)).isoformat()) for i in range(4)]
-    add_score("Data Analyst Below Fit", posted="2026-12-09", fit=7)
+    add_score("Data Analyst Below Fit", posted="2026-12-09", fit=6)
     add_score("Data Analyst Below Alignment", posted="2026-12-09", alignment=5)
     with connect_db(database) as conn:
         conn.execute("UPDATE jobs SET raw_text='Duties: Analyze product metrics using SQL. PRIVATE_SENTINEL' WHERE id=?", (ids[0],))
@@ -289,28 +289,28 @@ def test_select_prioritizes_recency_then_breaks_ties_by_effort_and_target_withou
 def test_select_requires_both_score_floors_and_orders_by_average(database, sample_data, add_score):
     first = add_score("Pricing Scientist", track="ds", fit=9, alignment=7, ats="workday")
     second = add_score("Product Analyst", track="da", fit=8, alignment=8)
-    third = add_score("Strategic Finance Associate", track="biz", fit=8, alignment=6)
+    third = add_score("Strategic Finance Associate", track="biz", fit=8, alignment=7)
     add_score("Poor Work Alignment", fit=9, alignment=5)
-    add_score("Insufficient Resume Fit", fit=7, alignment=8)
+    add_score("Insufficient Resume Fit", fit=6, alignment=8)
     add_score("Outside Search Scope", track="other", fit=9, alignment=8)
 
     result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
 
     assert [pick.job_id for pick in result.picks] == [first, second, third]
-    assert (result.picks[2].work_alignment, result.picks[2].fit) == (6, 8)
+    assert (result.picks[2].work_alignment, result.picks[2].fit) == (7, 8)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
 def test_underfilled_shortlist_counts_each_eligible_miss_once(database, sample_data, add_score, legacy):
     config = json.loads((sample_data.parent / "config.yaml").read_text())
     if legacy:
-        del config["selection"]["score_scale"]
+        config["selection"]["score_scale"] = 5
         config["selection"].update(minimum_work_alignment=3, minimum_resume_fit=4)
     local_config = database.parent / "config.yaml"
     local_config.write_text(json.dumps(config))
-    chosen = add_score("Strategy Associate", fit=8, alignment=6)
+    chosen = add_score("Strategy Associate", fit=8, alignment=7)
     add_score("Senior Lead", fit=5, alignment=7)
-    add_score("Near match", fit=7, alignment=9)
+    add_score("Near match", fit=7 if legacy else 6, alignment=9)
     add_score("Mostly reporting", fit=9, alignment=5)
     add_score("Weak on both", fit=6, alignment=4)
     add_score("Different track", track="other", fit=2, alignment=3)
@@ -324,7 +324,7 @@ def test_underfilled_shortlist_counts_each_eligible_miss_once(database, sample_d
         result = select_daily(database, local_config, set(), now=NOW)
         assert [pick.job_id for pick in result.picks] == [chosen]
         counts = result.shortfall
-        assert (counts.minimum_work_alignment, counts.minimum_resume_fit) == (6, 8)
+        assert (counts.minimum_work_alignment, counts.minimum_resume_fit) == (7, 8 if legacy else 7)
         assert (counts.below_fit_only, counts.below_alignment_only, counts.below_both) == (2, 1, 1)
         assert counts.one_below_fit == 1
 
@@ -335,9 +335,10 @@ def test_delivery_explains_failed_links_separately_from_cutoffs(database, sample
 
     add_score("Data Analyst Closed")
     add_score("Data Analyst Restricted")
-    add_score("Data Analyst Near", fit=7)
-    add_score("Data Analyst Below Work", fit=7, location="Dallas, TX", alignment=7)
-    add_score("Data Analyst Wrong Track", track="other", fit=7)
+    add_score("Data Analyst Near", fit=6, alignment=8)
+    _record_review_gap(database)
+    add_score("Data Analyst Below Work", fit=6, location="Dallas, TX", alignment=6)
+    add_score("Data Analyst Wrong Track", track="other", fit=6)
     probed = []
 
     def probe(url, title, now):
@@ -349,9 +350,9 @@ def test_delivery_explains_failed_links_separately_from_cutoffs(database, sample
         selection, linked = delivery_picks(database, sample_data.parent / "config.yaml", now=NOW, live_at=NOW)
         assert not selection.picks and not linked
         explanation = selection.shortfall.explain()
-        assert "1 cleared work but missed fit (1 at 7/10, need 8/10)" in explanation
+        assert "1 cleared work but missed fit (1 at 6/10, need 7/10)" not in explanation
         assert "1 missed both" in explanation and "1 closed · 1 unverified" in explanation
-    assert sorted(probed) == ["Data Analyst Closed", "Data Analyst Restricted"]
+    assert sorted(probed) == ["Data Analyst Closed", "Data Analyst Near", "Data Analyst Restricted"]
 
 
 def test_select_is_repeatable_and_remembers_prior_picks(database, sample_data, add_score):
@@ -542,21 +543,21 @@ def test_advisory_fit_challenge_shares_only_counts_and_preserves_daily_budget(
 
 def _record_review_gap(database):
     with connect_db(database) as db:
-        db.execute("UPDATE job_scores SET assessment=? WHERE fit=7", (json.dumps({
-            "checks": [{"gap": "scope", "type": "duty", "requirement": "Analyze activation funnels and product metrics."}],
+        db.execute("UPDATE job_scores SET assessment=? WHERE fit=6", (json.dumps({
+            "distributions": {"fit": [0]*5 + [.6, .4, 0, 0, 0]}, "checks": [{"support": "partial", "gap": "scope", "type": "duty", "requirement": "Analyze activation funnels and product metrics."}],
         }),))
 
 
-def test_reviewing_near_misses_only_probes_work_passes_until_three_verified(database, sample_data, add_score, monkeypatch):
+def test_reviewing_near_misses_only_probes_work_passes_until_one_verified(database, sample_data, add_score, monkeypatch):
     from jobagent.pipeline import availability
     from jobagent.pipeline.selection import verified_near_misses
     cfg = sample_data.parent / "config.yaml"
-    keys = [add_score(f"Data Analyst {i}", fit=7, alignment=7, posted=f"2026-12-0{9-i}") for i in range(6)]
-    add_score("Data Analyst low", fit=6, alignment=10)
-    add_score("Data Analyst secondary", fit=7, alignment=7, location="Dallas, TX")
-    add_score("Data Analyst elsewhere", fit=7, alignment=9, location="London, UK")
-    add_score("Data Analyst stale", fit=7, posted="2026-07-01")
-    acted = add_score("Data Analyst done", fit=7, alignment=9, posted="2026-12-09")
+    keys = [add_score(f"Data Analyst {i}", fit=6, alignment=8, posted=f"2026-12-0{9-i}") for i in range(6)]
+    add_score("Data Analyst low", fit=5, alignment=10)
+    add_score("Data Analyst secondary", fit=6, alignment=7, location="Dallas, TX")
+    add_score("Data Analyst elsewhere", fit=6, alignment=9, location="London, UK")
+    add_score("Data Analyst stale", fit=6, posted="2026-07-01")
+    acted = add_score("Data Analyst done", fit=6, alignment=9, posted="2026-12-09")
     _record_review_gap(database)
     with connect_db(database) as db:
         db.execute("INSERT INTO feedback(job_id,action) VALUES(?, 'skip')", (acted,))
@@ -575,8 +576,8 @@ def test_reviewing_near_misses_only_probes_work_passes_until_three_verified(data
     blocked = []
     for _ in range(2):
         rows = verified_near_misses(database, cfg, now=NOW, blocked_links=blocked)
-        assert [row["id"] for row in rows] == keys[2:5]
-    assert calls == [f"Data Analyst {i}" for i in range(5)]
+        assert [row["id"] for row in rows] == keys[2:3]
+    assert calls == [f"Data Analyst {i}" for i in range(3)]
     assert blocked == [(keys[0], "unverified"), (keys[1], "closed")]
     with connect_db(database) as db:
         assert db.execute("SELECT * FROM job_scores").fetchall() == scores
@@ -585,11 +586,11 @@ def test_reviewing_near_misses_only_probes_work_passes_until_three_verified(data
         assert db.execute("SELECT job_id FROM feedback").fetchall() == [(acted,)]
 
 
-def test_existing_qualified_job_or_saved_pick_prevents_stretch_verification(database, sample_data, add_score, monkeypatch):
+def test_existing_qualified_job_or_saved_pick_allows_stretch_verification(database, sample_data, add_score, monkeypatch):
     from jobagent.pipeline import availability
     from jobagent.pipeline.selection import verified_near_misses
     cfg = sample_data.parent / "config.yaml"
-    add_score("New Data Analyst", fit=7, posted="2026-12-09")
+    stretch = add_score("New Data Analyst", fit=6, alignment=8, posted="2026-12-09")
     chosen = add_score("Data Analyst", fit=8)
     calls = []
     _record_review_gap(database)
@@ -598,17 +599,17 @@ def test_existing_qualified_job_or_saved_pick_prevents_stretch_verification(data
         calls.append(title)
         return availability.Availability("active", "fixture", url)
     monkeypatch.setattr(availability, "probe", probe)
-    assert verified_near_misses(database, cfg, now=NOW) == []
+    assert [r["id"] for r in verified_near_misses(database, cfg, now=NOW)] == [stretch]
     assert [p.job_id for p in select_daily(database, cfg, set(), now=NOW).picks] == [chosen]
-    assert verified_near_misses(database, cfg, now=NOW) == []
-    assert calls == ["Data Analyst"]
+    assert [r["id"] for r in verified_near_misses(database, cfg, now=NOW)] == [stretch]
+    assert calls == ["New Data Analyst", "Data Analyst"]
 
 
 def test_stretch_review_rechecks_feedback_after_network(database, sample_data, add_score, monkeypatch):
     from jobagent.pipeline import availability
     from jobagent.pipeline.selection import verified_near_misses
     cfg = sample_data.parent / "config.yaml"
-    job = add_score("Data Analyst", fit=7)
+    job = add_score("Data Analyst", fit=6, alignment=8)
     _record_review_gap(database)
 
     def probe(url, title, now):
@@ -623,11 +624,11 @@ def test_stretches_apply_salary_experience_and_current_market_before_probing(dat
     from jobagent.pipeline import availability
     from jobagent.pipeline.selection import delivery_picks
     cfg = sample_data.parent / "config.yaml"
-    below = add_score("Low pay Data Analyst", fit=7)
-    senior = add_score("Experienced Data Analyst", fit=7)
-    expired = add_score("Expired Data Analyst", fit=7)
-    dallas = add_score("Dallas Data Analyst", fit=7, alignment=8, location="Dallas, TX")
-    remote = add_score("Remote Data Analyst", fit=7, alignment=6, location="Remote - USA")
+    below = add_score("Low pay Data Analyst", fit=6, alignment=8)
+    senior = add_score("Experienced Data Analyst", fit=6, alignment=8)
+    expired = add_score("Expired Data Analyst", fit=6, alignment=8)
+    dallas = add_score("Dallas Data Analyst", fit=6, alignment=8, location="Dallas, TX")
+    remote = add_score("Remote Data Analyst", fit=6, alignment=7, location="Remote - USA")
     _record_review_gap(database)
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET raw_text=raw_text || ? WHERE id=?", ("\nAnnual base pay range: $60,000–$70,000 USD", below))
@@ -639,20 +640,20 @@ def test_stretches_apply_salary_experience_and_current_market_before_probing(dat
         return availability.Availability("active", "fixture", url)
     monkeypatch.setattr(availability, "probe", probe)
     selection, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
-    assert [p.job_id for p in selection.stretches] == [dallas, remote]
-    assert checked == ["Dallas Data Analyst", "Remote Data Analyst"]
+    assert [p.job_id for p in selection.stretches] == [dallas]
+    assert checked == ["Dallas Data Analyst"]
 
 
 def test_stretches_can_be_disabled_and_never_post_for_historical_backfill(database, sample_data, add_score, monkeypatch):
     from jobagent.pipeline.selection import delivery_picks
     cfg = sample_data.parent / "config.yaml"
-    add_score("Remote Data Analyst", fit=7)
+    add_score("Remote Data Analyst", fit=6, alignment=8)
     _record_review_gap(database)
     monkeypatch.setattr("jobagent.pipeline.availability.probe", lambda *a: pytest.fail("unwanted check"))
     assert not delivery_picks(database, cfg, now=NOW, live_at=NOW + timedelta(days=1))[0].stretches
     custom = database.parent / "config.yaml"
     conf = json.loads(cfg.read_text())
-    conf["selection"]["show_stretches_when_empty"] = False
+    conf["selection"]["stretch"]["max_daily"] = 0
     custom.write_text(json.dumps(conf))
     assert not delivery_picks(database, custom, now=NOW, live_at=NOW)[0].stretches
 
@@ -669,3 +670,82 @@ def test_review_cannot_promote_fallback_or_undated_above_fresh(database, sample_
     tomorrow = select_daily(database, cfg, set(), now=NOW + timedelta(days=1))
     assert [p.job_id for p in tomorrow.picks] == [ids[3]]
     assert "unconfirmed" in tomorrow.picks[0].age_label and not tomorrow.picks[0].outreach
+
+
+@pytest.mark.parametrize("history", ["pick", "stretch", "skip", "applied", "linked"])
+def test_same_opening_is_not_repeated_under_another_name(database, sample_data, add_score, history):
+    cfg = sample_data.parent / "config.yaml"
+    first = add_score("Data Analyst", company="River Orchard")
+    add_score("DATA-analyst", company="Hills Staffing")
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=raw_text || ' Forecast pear yields and optimize irrigation intervals.'")
+        if history == "pick":
+            db.execute("INSERT INTO picks(job_id,pick_date,rank,track,score_revision,delivered_at) VALUES(1,'2026-11-01',1,'da',5,'2026-11-01')")
+        elif history == "stretch":
+            db.execute("INSERT INTO stretch_picks VALUES(1,'2026-11-01',1,NULL,'2026-11-01')")
+        elif history == "linked":
+            db.execute("INSERT INTO application_links(link_key,url,job_id) SELECT 'fixture',url,id FROM jobs WHERE id=?", (first,))
+        else:
+            db.execute("INSERT INTO feedback(job_id,action) VALUES(?,?)", (first, history))
+    assert not select_daily(database, cfg, set(), now=NOW).picks
+
+
+def test_duplicate_prefers_direct_then_earlier_and_keeps_other_openings(database, sample_data, add_score):
+    cfg = sample_data.parent / "config.yaml"
+    board = add_score("Data Analyst", company="Staffing Outlet", posted="2026-12-04")
+    later = add_score("Data--Analyst", posted="2026-12-08")
+    earlier = add_score("DATA Analyst", posted="2026-12-06")
+    different_city = add_score("DATA ANALYST", location="Dallas, TX")
+    different_duties = add_score("Data analyst")
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET url='https://indeed.com/viewjob/1' WHERE id=?", (board,))
+        db.execute("UPDATE jobs SET raw_text=raw_text||' Forecast pear yields and optimize irrigation intervals. "
+                   "Analyze daily crop results with SQL. Improve the predictions for the next harvest.'")
+        db.execute("UPDATE jobs SET raw_text=raw_text||' Apply today.' WHERE id=?", (later,))
+        db.execute("UPDATE jobs SET raw_text='Responsibilities\nCalculate turbine efficiency and monitor wind speed.' WHERE id=?",
+                   (different_duties,))
+    result = select_daily(database, cfg, set(), now=NOW)
+    assert {p.job_id for p in result.picks} == {earlier, different_city, different_duties}
+
+
+@pytest.mark.parametrize("setting,value", [
+    ("max_daily", 2), ("minimum_work_alignment", True), ("resume_fit", 7),
+    ("minimum_fit_probability", 30), ("minimum_fit_probability", False), ("unknown", 1),
+])
+def test_stretch_configuration_validation(sample_data, tmp_path, setting, value):
+    from jobagent.pipeline.selection import selection_rules
+    cfg = json.loads((sample_data.parent / "config.yaml").read_text())
+    cfg["selection"]["stretch"][setting] = value
+    path = tmp_path / "bad-stretch.json"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError):
+        selection_rules(path)
+
+
+@pytest.mark.parametrize("seats", [0, 1, 2, 3])
+def test_one_independent_stretch_with_probability_threshold(database, sample_data, add_score, seats):
+    from jobagent.pipeline.selection import delivery_picks, save_delivery
+    cfg = sample_data.parent / "config.yaml"
+    for i in range(seats):
+        add_score(f"Data Analyst {i}", fit=7, alignment=7, location="Dallas, TX")
+    candidates = [
+        (8, 6, .30, .25, "2026-12-09"),
+        (9, 6, .29, .29, "2026-12-09"),
+        (7, 6, .40, .40, "2026-12-09"),
+        (8, 6, .40, .39, "2026-12-04"),
+        (8, 6, .35, .24, "2026-12-09"),
+        (8, 5, .40, .40, "2026-12-09"),
+        (8, 6, .40, .40, "2026-12-09"),
+    ]
+    for i, (work, fit, prob, match, date) in enumerate(candidates):
+        key = add_score(f"Data Analyst Stretch {i}", fit=fit, alignment=work, posted=date)
+        assessment = {"match": match, "distributions": {"fit": [0]*5+[1-prob, prob, 0, 0, 0]}}
+        if i == 6:
+            assessment["credential_block"] = {"reason": "Required license"}
+        with connect_db(database) as db:
+            db.execute("UPDATE job_scores SET assessment=? WHERE job_id=?", (json.dumps(assessment), key))
+    selection, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert len(selection.picks) == seats
+    assert [p.job_id for p in selection.stretches] == [seats+1]
+    assert save_delivery(database, selection, NOW) == {"picks": seats, "stretches": 1}
+    assert not delivery_picks(database, cfg, now=NOW, live_at=NOW)[0].stretches

@@ -1,4 +1,4 @@
-"""Manage an on-demand llama.cpp process for triage and digest replay."""
+"""Manage an on-demand llama.cpp process for evidence notes and historical Qwen research."""
 
 from contextlib import contextmanager
 import os
@@ -130,7 +130,7 @@ def model_status(project_dir: Path) -> bool:
 
 @contextmanager
 def model_server(settings: TriageSettings, *, project_dir: Path | None = None, benchmark: bool | None = None,
-                 embedding_batch: int | None = None, context: int = 8192):
+                 embedding_batch: int | None = None, context: int = 8192, remaining=None):
     if embedding_batch is not None and benchmark is not False:
         raise ValueError("Embedding extraction requires a dedicated offline scoring process.")
     model, binary = _model_paths(project_dir)
@@ -189,7 +189,7 @@ def model_server(settings: TriageSettings, *, project_dir: Path | None = None, b
                         break
                 except httpx.RequestError:
                     pass
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline or (remaining and remaining() <= 0):
                     raise LocalModelError("llama-server did not become ready within 180 seconds.")
                 time.sleep(1)
             if child.poll() is not None:

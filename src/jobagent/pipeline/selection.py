@@ -5,25 +5,27 @@ from pathlib import Path
 import sqlite3
 
 from jobagent.db import (
-    PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, serialized_stage,
+    PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, no_decision, serialized_stage,
 )
 from jobagent.pipeline import availability
 from jobagent.pipeline.discovery import import_cached
+from jobagent.pipeline.duplicates import Openings
 from jobagent.pipeline.filters import (
-    Effort, FilterPolicy, application_effort, evaluate_job, load_filter_policy,
+    Effort, FilterPolicy, StretchRule, stretch_rule, application_effort, evaluate_job, integer_setting, load_filter_policy, score_cutoffs,
 )
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.gaps import gap_description
 from jobagent.pipeline.locations import classify_location
-from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.normalize import Job, display_label
 from jobagent.pipeline.pay import assess_salary
 from jobagent.pipeline.ranking import ranking_note, reserve_review, review_input, run_review, trace_review
 from jobagent.pipeline.titles import words
+from jobagent.release import RELEASED, SECOND_LOOK, untracked_application
 from jobagent.providers.shortlist import ReviewSettings
 
 
 _EFFORT_ORDER = {"low": 0, "unknown": 1, "high": 2}
-_SCORED_JOBS = """
+_SCORED_JOBS = f"""
     WITH latest_scores AS (
         SELECT job_scores.*,
                ROW_NUMBER() OVER (
@@ -32,13 +34,14 @@ _SCORED_JOBS = """
         FROM job_scores
         WHERE work_alignment IS NOT NULL AND score_revision = :revision
     )
-    SELECT jobs.*, score.track, score.fit, score.work_alignment,
-           score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at, score.assessment,
+    SELECT jobs.*, released.first_shown, score.track, score.fit, score.work_alignment,
+           score.work_mode, score.reason, score.evidence, score.assessment, score.years_required, score.scored_at,
            av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
            EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
     FROM jobs
     LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
+    LEFT JOIN {RELEASED} released ON released.job_id=jobs.id
 """
 _SAVED_PICKS = """
     SELECT jobs.*, picks.track, score.track AS latest_track, picks.rank, picks.delivered_at,
@@ -48,7 +51,7 @@ _SAVED_PICKS = """
                  AND r.outcome='ranked' AND picks.job_id IN (SELECT value FROM json_each(r.ranked_ids))
                ORDER BY r.id DESC LIMIT 1
            ))) AS review_flag,
-           score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.years_required, score.scored_at,
+           score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.assessment, score.years_required, score.scored_at,
            av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
            EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
     FROM picks
@@ -136,31 +139,22 @@ class SelectionRules:
     alignment: int
     keep_days: int
     max_picks: int
-    show_stretches_when_empty: bool = True
+    stretch: StretchRule
 
 
 def selection_rules(config_path: Path) -> SelectionRules:
     settings = json.loads(config_path.read_text(encoding="utf-8"))["selection"]
-    scale = settings.get("score_scale", 5)  # Configs written before schema 5 use five-point cutoffs.
-    if type(scale) is not int or scale not in (5, 10):
-        raise ValueError("selection.score_scale must be 5 or 10.")
-    multiplier = 10 // scale
-    min_fit = multiplier * _integer_setting(
-        settings, "minimum_resume_fit", settings.get("minimum_fit", 8 // multiplier), 1, scale,
-    )
-    min_alignment = multiplier * _integer_setting(settings, "minimum_work_alignment", 6 // multiplier, 1, scale)
-    keep_days = _integer_setting(settings, "unshown_retention_days", 14, 1, 3650)
-    max_picks = _integer_setting(settings, "max_daily_picks", 3, 1, 3)
-    stretches = settings.get("show_stretches_when_empty", True)
-    if type(stretches) is not bool:
-        raise ValueError("selection.show_stretches_when_empty must be true or false.")
-    return SelectionRules(min_fit, min_alignment, keep_days, max_picks, stretches)
+    min_fit, min_alignment = score_cutoffs(settings)
+    keep_days = integer_setting(settings, "unshown_retention_days", 14, 1, 3650)
+    max_picks = integer_setting(settings, "max_daily_picks", 3, 1, 3)
+    return SelectionRules(min_fit, min_alignment, keep_days, max_picks, stretch_rule(settings))
 
 
 def selection_pool(
     connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime, *, pick_date: str | None = None,
     blocked_links: list[sqlite3.Row] | None = None,
     near_misses: list[sqlite3.Row] | None = None,
+    stretches: list[sqlite3.Row] | None = None,
 ) -> tuple[list[int], list[sqlite3.Row], ScoreShortfall | None, set[int]]:
     """Find open ranks, eligible scores, shortfalls and undelivered reservations to release."""
     connection.row_factory = sqlite3.Row
@@ -171,10 +165,21 @@ def selection_pool(
     if pick_date != policy.pick_date(now):
         historical_end = (datetime.fromisoformat(pick_date).replace(tzinfo=policy.timezone) + timedelta(days=1)).isoformat()
     tracks = {track.name for track in policy.tracks}
-    valid_pending = {
-        row["id"] for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True))
-        if row["delivered_at"] is None and _reserved_eligible(row, policy, rules, now)
-    }
+    openings = Openings(connection)
+    released = {row["job_id"] for row in connection.execute(f"SELECT job_id FROM {RELEASED}")}
+    used = any(job in released for job, in connection.execute(
+        "SELECT job_id FROM picks WHERE pick_date=? AND delivered_at IS NOT NULL", (pick_date,)))
+    valid_pending = set()
+    for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)):
+        if row["delivered_at"] is not None or not _reserved_eligible(row, policy, rules, now):
+            continue
+        if row["id"] in released:
+            if used or not connection.execute(f"SELECT 1 WHERE {untracked_application('?1')}", (row["id"],)).fetchone():
+                continue
+        if openings.add(row):
+            if row["id"] in released:
+                used = True
+            valid_pending.add(row["id"])
     occupied, release = set(), set()
     for rank, job_id, delivered in connection.execute("""
         SELECT rank,job_id,delivered_at FROM picks WHERE pick_date=?
@@ -187,14 +192,19 @@ def selection_pool(
     available = [rank for rank in range(1, rules.max_picks + 1) if rank not in occupied][:remaining]
     shortfall = None
     qualified = []
-    if available:
+    if available or stretches is not None:
+        barrier = connection.execute("""
+            SELECT json_extract(counts,'$.incomplete_tiers') FROM runs WHERE kind='inference' AND run_date=?
+        """, (pick_date,)).fetchone()
+        unfinished = set(json.loads(barrier[0])) if barrier and barrier[0] else set()
         candidates = connection.execute(
             _SCORED_JOBS + f"""
             WHERE julianday(score.scored_at) >= julianday(:cutoff)
               AND (:historical_end IS NULL OR julianday(COALESCE(jobs.posted_at,jobs.first_seen_at)) < julianday(:historical_end))
               AND (jobs.expires_at IS NULL OR jobs.expires_at > :now)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
-              AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
+              AND {no_decision("jobs.id")}
+              AND (released.job_id IS NULL OR ({untracked_application("jobs.id")}))
               AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = jobs.id AND delivered_at IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=jobs.id AND delivered_at IS NOT NULL)
             """,
@@ -202,8 +212,15 @@ def selection_pool(
         )
         below_alignment = below_fit = below_both = 0
         one_below_fit = closed = unverified = 0
+        returning = []
         for row in candidates:
+            if row["first_shown"] and used:
+                continue
+            if unfinished and seat_tier(row, now, policy.timezone) in unfinished:
+                continue
             if row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
+                continue
+            if json.loads(row["assessment"]).get("credential_block"):
                 continue
             low_work, low_fit = row["work_alignment"] < _work_floor(row, policy, rules), row["fit"] < rules.fit
             if _blocked(row, now):
@@ -222,8 +239,22 @@ def selection_pool(
                 one_below_fit += row["fit"] == rules.fit - 1
                 if near_misses is not None and row["fit"] == rules.fit - 1:
                     near_misses.append(row)
+                if stretches is not None and not row["first_shown"] and rules.stretch.accepts(row):
+                    stretches.append(row)
+            elif row["first_shown"]:
+                returning.append(row)
             else:
                 qualified.append(row)
+        # A board copy must never bypass the one-seat rule, even when the
+        # original is blocked, waiting for its score or already reserved.
+        if released:
+            returning = openings.unique(returning, now, policy.timezone)
+            openings.include_released(connection)
+        qualified = openings.unique(qualified, now, policy.timezone)
+        if returning:
+            qualified.append(min(returning, key=lambda r: _rank_key(r, set(), now, policy.timezone)))
+        if stretches is not None:
+            stretches[:] = openings.unique(stretches, now, policy.timezone)
         if len(qualified) < len(available):
             shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both,
                                        policy.secondary_alignment, one_below_fit, closed, unverified)
@@ -250,7 +281,8 @@ def _reserved_eligible(row, policy, rules, now):
     scored_at = datetime.fromisoformat(row["scored_at"])
     if scored_at.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC.
         scored_at = scored_at.replace(tzinfo=UTC)
-    return (not row["acted"] and not _blocked(row, now) and row["work_alignment"] is not None and row["fit"] >= rules.fit
+    return (not row["acted"] and not json.loads(row["assessment"]).get("credential_block")
+            and not _blocked(row, now) and row["work_alignment"] is not None and row["fit"] >= rules.fit
             and row["work_alignment"] >= _work_floor(row, policy, rules)
             and row["latest_track"] in {t.name for t in policy.tracks}
             and scored_at >= now - timedelta(days=rules.keep_days)
@@ -265,16 +297,19 @@ def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, p
         for row in conn.execute(_SAVED_PICKS, (day, SCORE_REVISION, False)).fetchall():
             if row["delivered_at"] is None and _reserved_eligible(row, policy, rules, now):
                 availability.cached_check(conn, row, now)
-        ranks, candidates, _, _ = selection_pool(conn, policy, rules, now, pick_date=day)
-        remaining = len(ranks)
-        for row in sorted(candidates, key=lambda item: _rank_key(item, target_names, now, policy.timezone)):
-            if not remaining or (fresh_only and row_age(row, now, policy.timezone).tier != 0):
+        checked = set()
+        while True:
+            ranks, candidates, _, _ = selection_pool(conn, policy, rules, now, pick_date=day)
+            finalists = sorted(candidates, key=lambda item: _rank_key(item, target_names, now, policy.timezone))
+            pending = [row for row in finalists[:len(ranks)] if row["id"] not in checked
+                       and (not fresh_only or seat_tier(row, now, policy.timezone) <= 0)]
+            if not pending:
                 break
-            # A freshly verified destination may match an application logged by URL.
-            if availability.cached_check(conn, row, now) == "active" and not conn.execute(
-                "SELECT 1 FROM feedback WHERE job_id=?", (row["id"],)
-            ).fetchone():
-                remaining -= 1
+            for row in pending:
+                checked.add(row["id"])
+                availability.cached_check(conn, row, now)
+            # A failed preferred link can expose another copy of the same role.
+            # A redirected URL can also match an application logged by link.
 
 
 def _passes_filters(row: sqlite3.Row, policy: FilterPolicy, cutoff: datetime) -> bool:
@@ -304,18 +339,7 @@ def select_daily(
         verify_finalists(db_path, policy, rules, current, target_names, pick_date=pick_date)
     verify()
     with connect_db(db_path) as connection:
-        # A regraded, already delivered pick keeps its rank and delivery time across upgrades.
         connection.row_factory = sqlite3.Row
-        legacy = connection.execute(_SCORED_JOBS + """
-            JOIN picks ON picks.job_id=jobs.id WHERE pick_date=:day AND picks.score_revision<:revision
-            AND delivered_at IS NOT NULL""", {"day": pick_date, "revision": SCORE_REVISION}).fetchall()
-        for row in legacy:
-            if (not row["acted"] and row["fit"] >= rules.fit and row["work_alignment"] >= _work_floor(row, policy, rules)
-                    and _passes_filters(row, policy, current - timedelta(days=policy.max_age_days))
-                    and availability.cached_check(connection, row, current) == "active"):
-                with connection:
-                    connection.execute("UPDATE picks SET score_revision=?, track=? WHERE job_id=?",
-                                       (SCORE_REVISION, row["track"], row["id"]))
         def finalists():
             available, qualified, shortfall, release = selection_pool(connection, policy, rules, current, pick_date=pick_date)
             qualified = [row for row in qualified if row["availability_status"] == "active"
@@ -346,9 +370,8 @@ def select_daily(
                 """, (outcome, json.dumps(order) if outcome == "ranked" else None, latency, json.dumps(flagged), review_id))
                 trace_review(db_path, backend, request, outcome, order, latency, flagged)
             if outcome == "ranked":
-                # The reviewer can choose among equally fresh roles, never
-                # promote an old fallback above a first-day match.
-                rows.sort(key=lambda row: (row_age(row, current, policy.timezone).tier, order.index(row["id"])))
+                # Only break ties in tier and match probability.
+                rows.sort(key=lambda row: (_rank_key(row, target_names, current, policy.timezone)[:2], order.index(row["id"])))
                 break
             if outcome in ("daily call limit reached", "finalists changed during review"):
                 break
@@ -389,9 +412,7 @@ def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
 
 @serialized_stage
 def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
-    """Only consider explainable 7s after regular selection, never during discovery or triage."""
-    if rules.fit != 8:
-        return [], 0, None
+    """Verify one additional stretch independently of the number of open seats."""
     day = policy.pick_date(current)
     checked = set()
     with connect_db(db_path) as conn:
@@ -400,17 +421,15 @@ def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
             # Re-read after each probe. The URL, a score, feedback or a main
             # pick can change while waiting for the application destination.
             near, active = [], []
-            ranks, qualified, shortfall, _ = selection_pool(conn, policy, rules, current, near_misses=near)
+            _, _, shortfall, _ = selection_pool(conn, policy, rules, current, stretches=near)
             shown, = conn.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=? AND delivered_at IS NOT NULL", (day,)).fetchone()
-            if qualified or len(ranks) != rules.max_picks or shown >= rules.max_picks:
+            if shown >= rules.stretch.limit:
                 return [], shown, shortfall
             for row in sorted(near, key=lambda row: _rank_key(row, set(), current, policy.timezone)):
-                if not gap_description(row):
-                    continue
                 key = row["id"], row["url"]
                 if row["availability_status"] == "active" and row["retry_after"] > current.timestamp():
                     active.append(row)
-                    if len(active) + shown == rules.max_picks:
+                    if len(active) + shown == rules.stretch.limit:
                         return active, shown, shortfall
                 elif key not in checked:
                     checked.add(key)
@@ -448,23 +467,25 @@ def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_compa
     selected = select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
     saved, receipts = read_daily_picks(db_path, config_path, now=now or live_at, live_at=live_at)
     saved = replace(saved, shortfall=selected.shortfall)
-    if saved.picks or receipts:
-        return saved, receipts
     policy, rules = load_filter_policy(config_path), selection_rules(config_path)
-    if not rules.show_stretches_when_empty or saved.date != policy.pick_date(live_at):
+    if not rules.stretch.limit or saved.date != policy.pick_date(live_at):
         return saved, receipts
     rows, shown, shortfall = _verified_stretches(db_path, policy, rules, live_at)
     if not rows:
         return replace(saved, shortfall=shortfall or saved.shortfall), receipts
+    def reason(row):
+        gap = gap_description(row) if policy.notes == "model" else None
+        return gap or "Fit is one point below the cutoff."
+
     stretches = tuple(
-        _as_pick({**row, "rank": rank, "review_flag": False, "reason": gap_description(row), "evidence": "[]"},
+        _as_pick({**row, "rank": rank, "review_flag": False, "reason": reason(row), "evidence": "[]"},
                  policy, rules, live_at, stretch=True)
         for rank, row in enumerate(rows, shown + 1)
     )
     # Report only the jobs still unshown after delivery.
     if shortfall:
         shortfall = replace(shortfall, below_fit_only=shortfall.below_fit_only - len(stretches),
-                            one_below_fit=shortfall.one_below_fit - len(stretches))
+                            one_below_fit=shortfall.one_below_fit - sum(p.fit == rules.fit - 1 for p in stretches))
     return replace(saved, stretches=stretches, shortfall=shortfall), receipts
 
 
@@ -474,17 +495,24 @@ def save_delivery(db_path: Path, selection: DailySelection, now: datetime) -> di
     day = selection.date
     with connect_db(db_path) as db:
         db.execute("BEGIN IMMEDIATE")
+        db.row_factory = sqlite3.Row
+        openings = Openings(db)
+
+        def unique(pick):
+            row = db.execute("SELECT title,raw_text,location FROM jobs WHERE id=?", (pick.job_id,)).fetchone()
+            return row is not None and openings.add(row)
+
         db.executemany("""UPDATE picks SET delivered_at=?
             WHERE job_id=? AND pick_date=? AND score_revision=? AND delivered_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM latest_decisions f WHERE f.job_id=picks.job_id AND (action IN ('skip','applied') OR reopened))""",
-            ((stamp, pick.job_id, day, SCORE_REVISION) for pick in selection.picks))
+            ((stamp, pick.job_id, day, SCORE_REVISION) for pick in selection.picks if unique(pick)))
         picks, = db.execute("SELECT count(*) FROM picks WHERE pick_date=? AND delivered_at IS NOT NULL",
                             (day,)).fetchone()
-        if not picks:
-            db.executemany("""INSERT INTO stretch_picks(job_id,pick_date,rank,delivered_at)
-                SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=?1)
-                ON CONFLICT(job_id) DO NOTHING""",
-                ((pick.job_id, day, pick.rank, stamp) for pick in selection.stretches))
+        db.executemany("""INSERT INTO stretch_picks(job_id,pick_date,rank,delivered_at)
+            SELECT ?1,?2,1,?3 WHERE NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=?1)
+              AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE pick_date=?2 AND delivered_at IS NOT NULL)
+            ON CONFLICT DO NOTHING""",
+            ((pick.job_id, day, stamp) for pick in selection.stretches[:1] if unique(pick)))
         stretches, = db.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=? AND delivered_at IS NOT NULL",
                                 (day,)).fetchone()
     counts = {"picks": picks, "stretches": stretches}
@@ -493,19 +521,17 @@ def save_delivery(db_path: Path, selection: DailySelection, now: datetime) -> di
     return counts
 
 
-def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:
-    value = settings.get(name, default)
-    if type(value) is not int or not lower <= value <= upper:
-        requirement = f"equal {lower}" if lower == upper else f"be an integer from {lower} to {upper}"
-        raise ValueError(f"selection.{name} must {requirement}.")
-    return value
+def seat_tier(row, now, zone):
+    """The returning seat counts before fresh inventory for paging and stopping."""
+    return SECOND_LOOK if row["first_shown"] else row_age(row, now, zone).tier
 
 
 def _rank_key(row, target_names, now, zone):
     age = row_age(row, now, zone)
     _, effort = application_effort(row["url"], row["ats"] or row["source"])
     return (
-        age.tier, -age.stamp, -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
+        SECOND_LOOK if row["first_shown"] else age.tier, -json.loads(row["assessment"]).get("match", 0), -age.stamp,
+        -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
         words(row["company"]) not in target_names, row["id"],
     )
 
@@ -536,7 +562,7 @@ def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
             "Only one criterion was checked. Verify the full requirements in the posting."
         )
     return Pick(
-        row["id"], row["rank"], row["company"], row["title"], row["url"], row["location"], mode,
+        row["id"], row["rank"], display_label(row["company"]), display_label(row["title"]), row["url"], row["location"], mode,
         row["track"], row["fit"], row["work_alignment"], ats, effort, reason, tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
         bool(row["review_flag"]), age.label, age.outreach and not stretch,
     )

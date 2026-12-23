@@ -11,7 +11,7 @@ from jobagent.cli import main
 from jobagent.db import connect_db, save_jobs
 from jobagent.pipeline import experiment as xp, pilot, reviews
 from jobagent.pipeline.normalize import Job
-from test_triage import _mock_local_model
+from test_qwen_research import _mock_local_model
 
 
 def employer(split, start):
@@ -73,7 +73,7 @@ def test_freeze_is_private_fixed_independent_and_separates_employers(run_data, c
     raw = "".join(f.read_text() for f in folder.iterdir())
     assert all(s not in raw for s in ("never input", "Unrelated live revision", "test.invalid", "agent_fit"))
     dev = xp.load(folder, "dev")
-    assert [r["work_floor"] for r in dev] == [6, 8, 6]
+    assert [r["work_floor"] for r in dev] == [7, 7, 7]
     assert [r["job_id"] for r in dev] == [3, 4, 5]
     context = xp.load(folder, "context")
     work, fit = (xp.prompts(context, dev[0], task)[1]["content"] for task in xp.TASKS)
@@ -154,7 +154,7 @@ def test_common_cases_and_whole_pool_misses_with_thresholds(run_data, capsys):
     assert hybrid["fit"]["scored"] == 2 and hybrid["fit"]["mae"] == 1
     assert hybrid["fit_8"]["missed"] == hybrid["fit_8"]["extra"] == 1
     assert report["methods"]["adapter"]["fit_8"]["recall"] == 1
-    assert report["methods"]["adapter"]["both"]["found"] == 2
+    assert report["methods"]["adapter"]["both"]["found"] == 3
     assert report["methods"]["adapter"]["fit_7"]["found"] == 3
     assert not (folder/"holdout-report.json").exists()
 
