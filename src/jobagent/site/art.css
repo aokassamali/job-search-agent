@@ -1,0 +1,27 @@
+.scene {
+  position: absolute; top: 0; right: 0; width: min(600px, 100%); aspect-ratio: 8/5;
+  z-index: 0; pointer-events: none; user-select: none;
+}
+.lion { position: absolute; top: 0; right: 0; width: 48.6111%; height: 66.6667%; }
+.art {
+  position: absolute; inset: 0; background: var(--paint);
+  -webkit-mask: var(--mask) 0 0 / 100% 100% no-repeat;
+  mask: var(--mask) 0 0 / 100% 100% no-repeat;
+  opacity: var(--filled);
+}
+.a-smoke { --mask: url("/art/smoke.webp"); --paint: var(--smoke); opacity: calc(var(--smoke-strength) * .8); }
+.a-fire  { --mask: url("/art/fire.webp");  --paint: var(--fire); opacity: .6; }
+.a-occ   { --mask: url("/art/occ.webp");   --paint: var(--ink); opacity: calc(.5 + .5 * var(--filled)); }
+.a-skin  { --mask: url("/art/skin.webp");  --paint: var(--skin); }
+.a-hair  { --mask: url("/art/hair.webp");  --paint: var(--hair); }
+.a-light { --mask: url("/art/light.webp"); --paint: var(--eyes); }
+.a-flame { --mask: url("/art/flame.webp"); --paint: var(--fire); }
+.a-bloom { --mask: url("/art/bloom.webp"); --paint: #f1ddd8; opacity: calc(.88 * var(--filled)); }
+.a-blush { --mask: url("/art/blush.webp"); --paint: #dd7f86; opacity: calc(.88 * var(--filled)); }
+.a-line  { --mask: url("/art/line.webp");  --paint: var(--skin); opacity: var(--drawn); }
+@media (max-width: 900px) {
+  .scene { width: min(520px, 100%); }
+}
+@media (max-width: 650px) {
+  .scene { width: 52vw; }
+}

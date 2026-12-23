@@ -26,7 +26,9 @@ Discord sends one daily notice with counts and a plain loopback link. Only the o
 
 The service hosts one site on `127.0.0.1` at the saved port, initially 8791. Today at `/`, Board at `/board` and Practice at `/practice` share a sign-in and have separate authenticated POST endpoints. The browser remembers an accepted key for that origin. The key, port and practice interface live in the private `agent.review-web.json` beside the database. Switching Discord practice on or off leaves the site available. A background listener retries a busy port every minute while scheduled work continues. One-shot runs omit the listener.
 
-Today groups deliveries by local pick date and lists open, undecided picks and close matches from the previous 14 days. It loads the saved sections on demand and checks scoring evidence against the posting. The salary summary uses the existing base pay screen. The browser opens the saved employer destination or posting only on a click. The site shares the Discord decision transaction. Schema 28 keeps retry receipts after undo and checks for a later application status, outreach or decision before deleting just the selected feedback event.
+Every page, including the locked screen, uses bundled Alegreya, a shared logo and a picker for six color sets. The browser remembers the choice across pages and updates other open tabs on the same origin. **Black Cloud, Red Fire** is the default and replaces old light and dark preferences. The site serves its own fonts and can display optional local artwork. The pages work without it.
+
+Today groups deliveries by local pick date and lists open, undecided picks and close matches from the previous 14 days. Only open, undecided picks count toward today's badge and headline or come up next automatically. A closed pick remains available to open, mark applied or skip. Today loads the saved sections on demand and checks scoring evidence against the posting. The salary summary uses the existing base pay screen. The browser opens the saved employer destination or posting only on a click. The site shares the Discord decision transaction. Schema 28 keeps retry receipts after undo and checks for a later application status, outreach or decision before deleting just the selected feedback event.
 
 Practice excludes reserved and delivered picks and close matches. If an opening drawn for Practice later appears on Today or Board, the site withholds model scores from the opening and its statistics until the owner rates or passes it. Practice shows only the owner's ratings. The offline `jobagent site --demo` uses temporary fictional records, a fresh key and port 8793 by default.
 
@@ -69,6 +71,7 @@ APScheduler checks the latest due local night once per minute and on startup. SQ
 | Site 1 | Delivery without cards | Schema 27 preserves history. Local picks survive a Discord outage and the daily notice survives restarts without duplicates. |
 | Site 2 | One local site | Shared server, remembered sign-in, isolated Practice and fictional demo |
 | Site 3 | Today and contact cards | Schema 28, full postings, apply links, decisions with undo and retained contact cards |
+| Site 3b | Shared site theme | Six remembered color sets, bundled Alegreya, a logo and optional local artwork |
 | Site 4 | Applied, People, Archive and Outcomes | Follow-ups, no response, snooze, reopening and counts |
 | Site rollout | Back up, merge and restart after Site 4 | Check one real morning notice and the linked pages |
 | Site 5 | Gmail sign-in and matching | Confirm read-only access, bounded matching and metadata storage |
@@ -78,7 +81,7 @@ APScheduler checks the latest due local night once per minute and on startup. SQ
 | 10 | Graded memory and weekly consolidation | Repeated feedback yields a proposed rule requiring confirmation |
 | 11 | Evaluation | A shared report compares keyword, local, and strong-model ranking |
 
-The [site-first plan](docs/specs/site-first.md) schedules rollout after the first four site milestones. Site 3 makes Today the landing page and keeps the existing Board at `/board`. Site 4 adds the remaining pages and follow-up rules.
+The [site-first plan](docs/specs/site-first.md) schedules rollout after Site 4. Site 3 makes Today the landing page and keeps the existing Board at `/board`. Site 3b applies the shared theme. Site 4 adds the remaining pages and follow-up rules.
 
 The owner authorized 10A–10D together, ahead of the pending router and memory work. Outreach cannot submit an application, send a message or generate job-suitability labels. The existing recommendation pipeline remains authoritative. See [deployment and recovery](docs/outreach.md#deployment-and-recovery).
 

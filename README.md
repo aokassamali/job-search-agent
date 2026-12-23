@@ -410,3 +410,5 @@ uv run --locked jobagent --data-dir "$demo_dir" select
 A repeat fetch inserts zero rows when the live boards return the same listings. If a new role appears between the requests, the agent can insert it as a new posting.
 
 See [DESIGN.md](DESIGN.md) for the scope and milestone sequence and [docs/progress.md](docs/progress.md) for checkpoint results.
+
+The site bundles Alegreya by The Alegreya Project Authors under the [SIL Open Font License 1.1](src/jobagent/site/fonts/OFL.txt).

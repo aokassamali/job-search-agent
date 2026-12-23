@@ -70,10 +70,13 @@ async function run(task) {
     busy = false;
   }
 }
-async function refresh(preferred) {
+function openChoices(picks) {
+  return picks.filter(j => !j.decision).filter(j => !j.closed);
+}
+async function refresh({reopen, decided} = {}) {
   listing = await site.request({action: "list"});
   const {picks, earlier, previous, day, due, empty} = listing;
-  const remaining = picks.filter(j => !j.decision);
+  const remaining = openChoices(picks);
   const count = remaining.length;
   $("headline").textContent = !picks.length ? "No matches today." : count ?
     count + (count === 1 ? " job" : " jobs") + " to decide on" : "You're done for today";
@@ -86,9 +89,12 @@ async function refresh(preferred) {
   $("rows").replaceChildren(...earlier.map(earlierRow));
   $("previous").hidden = !previous;
   if (previous) $("previous").replaceChildren(button(
-    "Last decision · " + labels[previous.decision] + " · " + previous.title + " at " + previous.company,
+    "Last decision: " + labels[previous.decision] + ", " + previous.title + " at " + previous.company,
     () => openEarlier(previous.id)));
-  const selected = [...picks, ...earlier].find(j => j.id === preferred) || remaining[0] || picks[0];
+  // A posting may have closed while the previous card was open.
+  const nextEarlier = decided && decided.day !== day && openChoices(earlier)[0];
+  const selected = [...picks, ...earlier].find(j => j.id === reopen) || nextEarlier || remaining[0]
+    || picks.find(j => j.id === decided?.id) || picks.find(j => !j.closed);
   showCards(selected?.id);
   $("detail").replaceChildren();
   if (selected) await openJob(selected.id);
@@ -184,7 +190,7 @@ function undoButton(id, receipt) {
   if (!receipt) return null;
   return button("Undo", () => run(async () => {
     const data = await site.request({action: "undo", id, receipt});
-    await refresh(id);
+    await refresh({reopen: id});
     toast(data.notice);
   }));
 }
@@ -193,10 +199,7 @@ function decide(job, action, extra = {}) {
   const save = async () => {
     const result = await site.request({action, id: job.id, receipt, ...extra});
     $("dialog").close();
-    const earlier = job.day !== listing.day;
-    const next = earlier ? listing.earlier.find(j => !j.decision && j.id !== job.id) :
-      listing.picks.find(j => !j.decision && j.id !== job.id);
-    await refresh(next?.id || (earlier ? null : job.id));
+    await refresh({decided: job});
     toast(result.notice, undoButton(job.id, result.undo));
     window.scrollTo(0, 0);
   };
@@ -276,7 +279,7 @@ function contactField(job, person, key) {
   const main = el("span", "value");
   if (value) {
     if (address) {
-      const span = el("span", "addr", value);
+      const span = site.emailAddress(value);
       main.append(span);
       end.append(button("Copy", () => copyAddress(value, span), "copy"));
     } else main.append(profile("https://x.com/" + person.x, "@" + person.x));

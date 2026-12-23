@@ -108,11 +108,86 @@ def configure(db, interface, port=None):
         print(grant.address())
 
 
-def _assets(demo):
-    # Load only packaged files, once. No request path ever goes to the filesystem.
+_ART_LAYERS = ("smoke", "fire", "occ", "skin", "hair", "light", "flame", "bloom", "blush", "line")
+_MAX_ART_BYTES = 4 * 1024 * 1024
+
+
+def _webp(data):
+    """Check the RIFF container and a still WebP image frame before serving a mask."""
+    if (data[:4] != b"RIFF" or data[8:12] != b"WEBP"
+            or int.from_bytes(data[4:8], "little") != len(data) - 8):
+        return False
+    offset = 12
+    frame = canvas = None
+    while offset + 8 <= len(data):
+        kind = data[offset:offset+4]
+        size = int.from_bytes(data[offset+4:offset+8], "little")
+        start = offset + 8
+        end = start + size
+        if end > len(data) or (offset == 12 and kind not in (b"VP8 ", b"VP8L", b"VP8X")):
+            return False
+        if kind == b"VP8X":
+            if (offset != 12 or size != 10 or data[start] & 0xc3
+                    or any(data[start+1:start+4])):
+                return False
+            canvas = (1 + int.from_bytes(data[start+4:start+7], "little"),
+                      1 + int.from_bytes(data[start+7:end], "little"))
+        elif kind == b"VP8L":
+            if frame or size < 8 or data[start] != 0x2f or data[start+4] & 0xe0:
+                return False
+            bits = int.from_bytes(data[start+1:start+5], "little")
+            frame = (1 + (bits & 0x3fff), 1 + ((bits >> 14) & 0x3fff))
+        elif kind == b"VP8 ":
+            # A visible key frame with a header partition inside the chunk.
+            tag = int.from_bytes(data[start:start+3], "little")
+            if (frame or tag & 0x19 != 0x10 or not 0 < tag >> 5 < size - 10
+                    or data[start+3:start+6] != b"\x9d\x01\x2a"):
+                return False
+            frame = (int.from_bytes(data[start+6:start+8], "little") & 0x3fff,
+                     int.from_bytes(data[start+8:start+10], "little") & 0x3fff)
+        elif not canvas or kind not in (b"ALPH", b"ICCP", b"EXIF", b"XMP "):
+            return False
+        offset = end + size % 2
+    return (offset == len(data) and frame is not None and min(frame) > 0
+            and (canvas is None or frame == canvas))
+
+
+def _artwork(folder):
+    """Load one complete set at startup. Never resolve a browser-supplied filename."""
+    images = {}
+    try:
+        for name in _ART_LAYERS:
+            path = folder / (name + ".webp")
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_ART_BYTES:
+                return {}
+            with path.open("rb") as source:
+                data = source.read(_MAX_ART_BYTES + 1)
+            if len(data) > _MAX_ART_BYTES or not _webp(data):
+                return {}
+            images["/art/" + path.name] = data, "image/webp"
+    except OSError:
+        return {}
+    return images
+
+
+def _assets(demo, art_dir=None):
+    # Load only fixed files, once. No request path ever goes to the filesystem.
     root = files("jobagent").joinpath("site")
     shell = root.joinpath("site.html").read_text(encoding="utf-8")
-    assets = {}
+    assets = _artwork(art_dir) if art_dir is not None else {}
+    if assets:
+        layers = [f'<div class="art a-{name}"></div>' for name in _ART_LAYERS]
+        scene = ('<div class="scene" aria-hidden="true">' + "".join(layers[:2])
+                 + '<div class="lion">' + "".join(layers[2:]) + '</div></div>')
+        assets["/art.css"] = root.joinpath("art.css").read_bytes(), "text/css"
+        shell = shell.replace("{{art_style}}", '<link rel="stylesheet" href="/art.css">')
+    else:
+        scene = ""
+        shell = shell.replace("{{art_style}}", "")
+    shell = shell.replace("{{scene}}", scene)
+    for subset in ("latin", "latin-ext"):
+        name = f"alegreya-{subset}-wght-normal.woff2"
+        assets["/fonts/" + name] = root.joinpath("fonts", name).read_bytes(), "font/woff2"
     for route, page, title in (("/", "today", "Today"), ("/board", "tracker", "Application board"),
                                ("/practice", "practice", "Practice")):
         body = root.joinpath(page + ".html").read_text(encoding="utf-8")
@@ -149,7 +224,7 @@ class _Handler(BaseHTTPRequestHandler):
         if kind == "application/json":
             body = json.dumps(body).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Type", kind if kind in ("image/webp", "font/woff2") else kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -157,7 +232,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; "
-                         "script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:")
+                         "script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:")
         if proof:
             self.send_header("JobAgent-Proof", proof)
         self.end_headers()
@@ -215,7 +290,7 @@ class SiteServer(ThreadingHTTPServer):
     # Finish active saves before a terminal session removes its temporary database.
     daemon_threads = False
 
-    def __init__(self, db, config, grant, *, demo=False):
+    def __init__(self, db, config, grant, *, demo=False, art_dir=None):
         self.db, self.token = db, grant.token
         if demo:
             from jobagent.demo import today, tracker, practice
@@ -227,7 +302,7 @@ class SiteServer(ThreadingHTTPServer):
             today = partial(today, resume_path=config.parent / "master_resume.yaml")
             self.actions = {"/api/today": (today, policy), "/api/tracker": (tracker, policy.timezone),
                             "/api/practice": (practice, config)}
-            self.assets = _assets(demo)
+            self.assets = _assets(demo, Path(art_dir) if art_dir is not None else Path(db).parent / "site-art")
         except BaseException:
             self.server_close()
             raise

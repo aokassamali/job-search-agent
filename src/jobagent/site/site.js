@@ -16,17 +16,62 @@ const site = (() => {
     try { localStorage.setItem(name, value); } catch { /* Private browsing may block storage. */ }
   }
 
-  const theme = byId("theme");
-  function applyTheme(dark) {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-    theme.textContent = dark ? "Use light theme" : "Use dark theme";
+  const picker = byId("colors"), trigger = byId("theme"), menu = byId("color-menu");
+  const options = Array.from(menu.querySelectorAll("button"));
+  const tile = document.querySelector(".brand .logo-tile");
+  trigger.prepend(tile.cloneNode(true));
+  let fade;
+  function applyTheme(choice, animate = true) {
+    const current = options.find(option => option.value === choice) || options[0];
+    const root = document.documentElement;
+    if (animate && root.dataset.ch !== current.value) {
+      clearTimeout(fade);
+      root.classList.add("changing-colors");
+      fade = setTimeout(() => root.classList.remove("changing-colors"), 650);
+    }
+    root.dataset.ch = current.value;
+    byId("color-name").textContent = current.textContent;
+    for (const option of options) option.setAttribute("aria-pressed", String(option === current));
+    return current;
+  }
+  function closeColors(restoreFocus = false) {
+    trigger.setAttribute("aria-expanded", "false");
+    menu.hidden = true;
+    if (restoreFocus) trigger.focus({preventScroll: true});
+  }
+  for (const option of options) {
+    const sample = tile.cloneNode(true);
+    sample.dataset.ch = option.value;
+    option.prepend(sample);
+    option.onclick = () => {
+      applyTheme(option.value);
+      remember("site-theme", option.value);
+      closeColors(true);
+    };
   }
   const choice = read("site-theme");
-  applyTheme(choice ? choice === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
-  theme.onclick = () => {
-    applyTheme(document.documentElement.dataset.theme !== "dark");
-    remember("site-theme", document.documentElement.dataset.theme);
+  const initial = applyTheme(choice, false);
+  if (choice && choice !== initial.value) remember("site-theme", initial.value);
+  window.addEventListener("storage", event => {
+    if (event.key === "site-theme" || event.key === null) applyTheme(event.newValue);
+  });
+  trigger.onclick = () => {
+    if (!menu.hidden) return closeColors();
+    trigger.setAttribute("aria-expanded", "true");
+    menu.hidden = false;
+    menu.querySelector('[aria-pressed="true"]').focus({preventScroll: true});
   };
+  picker.addEventListener("keydown", event => {
+    if (menu.hidden) return;
+    event.stopPropagation();
+    if (event.key === "Escape") closeColors(true);
+  });
+  document.addEventListener("click", event => {
+    if (!menu.hidden && !picker.contains(event.target)) closeColors();
+  });
+  picker.addEventListener("focusout", event => {
+    if (!menu.hidden && !picker.contains(event.relatedTarget)) closeColors();
+  });
   for (const link of document.querySelectorAll(".side a")) {
     if (link.pathname === location.pathname) link.setAttribute("aria-current", "page");
   }
@@ -74,5 +119,12 @@ const site = (() => {
       byId("opening").textContent = "Couldn’t open the local site. Check the service and refresh.";
     }
   }
-  return {request, failed, read, remember, get unlocked() { return Boolean(key); }};
+  function emailAddress(address) {
+    const span = document.createElement("span");
+    span.className = "addr";
+    const at = address.indexOf("@");
+    span.append(address.slice(0, at), document.createElement("wbr"), address.slice(at));
+    return span;
+  }
+  return {request, failed, read, remember, emailAddress, get unlocked() { return Boolean(key); }};
 })();
