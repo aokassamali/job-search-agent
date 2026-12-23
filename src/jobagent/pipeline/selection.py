@@ -41,7 +41,7 @@ _SCORED_JOBS = """
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
 """
 _SAVED_PICKS = """
-    SELECT jobs.*, picks.track, score.track AS latest_track, picks.rank, picks.discord_message_id,
+    SELECT jobs.*, picks.track, score.track AS latest_track, picks.rank, picks.delivered_at,
            picks.job_id IN (SELECT value FROM json_each((
                SELECT verify_ids FROM shortlist_reviews r
                WHERE r.pick_date=picks.pick_date AND r.score_revision=picks.score_revision
@@ -173,13 +173,13 @@ def selection_pool(
     tracks = {track.name for track in policy.tracks}
     valid_pending = {
         row["id"] for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True))
-        if row["discord_message_id"] is None and _reserved_eligible(row, policy, rules, now)
+        if row["delivered_at"] is None and _reserved_eligible(row, policy, rules, now)
     }
     occupied, release = set(), set()
-    for rank, job_id, message in connection.execute("""
-        SELECT rank,job_id,discord_message_id FROM picks WHERE pick_date=?
-        AND (score_revision=? OR discord_message_id IS NOT NULL)""", (pick_date, SCORE_REVISION)):
-        if message is not None or job_id in valid_pending:
+    for rank, job_id, delivered in connection.execute("""
+        SELECT rank,job_id,delivered_at FROM picks WHERE pick_date=?
+        AND (score_revision=? OR delivered_at IS NOT NULL)""", (pick_date, SCORE_REVISION)):
+        if delivered is not None or job_id in valid_pending:
             occupied.add(rank)
         else:
             release.add(job_id)
@@ -195,8 +195,8 @@ def selection_pool(
               AND (jobs.expires_at IS NULL OR jobs.expires_at > :now)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
               AND NOT EXISTS (SELECT 1 FROM feedback WHERE feedback.job_id = jobs.id)
-              AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = jobs.id)
-              AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=jobs.id AND discord_message_id IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = jobs.id AND delivered_at IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=jobs.id AND delivered_at IS NOT NULL)
             """,
             {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp(), "historical_end": historical_end},
         )
@@ -263,7 +263,7 @@ def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, p
     with connect_db(db_path) as conn:
         conn.row_factory = sqlite3.Row
         for row in conn.execute(_SAVED_PICKS, (day, SCORE_REVISION, False)).fetchall():
-            if row["discord_message_id"] is None and _reserved_eligible(row, policy, rules, now):
+            if row["delivered_at"] is None and _reserved_eligible(row, policy, rules, now):
                 availability.cached_check(conn, row, now)
         ranks, candidates, _, _ = selection_pool(conn, policy, rules, now, pick_date=day)
         remaining = len(ranks)
@@ -304,11 +304,11 @@ def select_daily(
         verify_finalists(db_path, policy, rules, current, target_names, pick_date=pick_date)
     verify()
     with connect_db(db_path) as connection:
-        # A regraded, already delivered card keeps its rank and receipt across upgrades.
+        # A regraded, already delivered pick keeps its rank and delivery time across upgrades.
         connection.row_factory = sqlite3.Row
         legacy = connection.execute(_SCORED_JOBS + """
             JOIN picks ON picks.job_id=jobs.id WHERE pick_date=:day AND picks.score_revision<:revision
-            AND discord_message_id IS NOT NULL""", {"day": pick_date, "revision": SCORE_REVISION}).fetchall()
+            AND delivered_at IS NOT NULL""", {"day": pick_date, "revision": SCORE_REVISION}).fetchall()
         for row in legacy:
             if (not row["acted"] and row["fit"] >= rules.fit and row["work_alignment"] >= _work_floor(row, policy, rules)
                     and _passes_filters(row, policy, current - timedelta(days=policy.max_age_days))
@@ -353,7 +353,7 @@ def select_daily(
             if outcome in ("daily call limit reached", "finalists changed during review"):
                 break
 
-        connection.executemany("DELETE FROM picks WHERE job_id = ? AND discord_message_id IS NULL", ((i,) for i in release))
+        connection.executemany("DELETE FROM picks WHERE job_id = ? AND delivered_at IS NULL", ((i,) for i in release))
         for rank, row in zip(available, rows):
             connection.execute(
                 """
@@ -401,7 +401,7 @@ def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
             # pick can change while waiting for the application destination.
             near, active = [], []
             ranks, qualified, shortfall, _ = selection_pool(conn, policy, rules, current, near_misses=near)
-            shown, = conn.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=?", (day,)).fetchone()
+            shown, = conn.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=? AND delivered_at IS NOT NULL", (day,)).fetchone()
             if qualified or len(ranks) != rules.max_picks or shown >= rules.max_picks:
                 return [], shown, shortfall
             for row in sorted(near, key=lambda row: _rank_key(row, set(), current, policy.timezone)):
@@ -439,8 +439,8 @@ def read_daily_picks(
         connection.row_factory = sqlite3.Row
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
         picks = tuple(_as_pick(row, policy, rules, current) for row in rows if _can_show(row, policy, rules, current))
-        messages = {row["id"]: row["discord_message_id"] for row in rows if row["discord_message_id"] is not None}
-        return DailySelection(pick_date, picks, ranking=ranking_note(connection, pick_date)), messages
+        delivered = {row["id"]: row["delivered_at"] for row in rows if row["delivered_at"] is not None}
+        return DailySelection(pick_date, picks, ranking=ranking_note(connection, pick_date)), delivered
 
 
 def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_companies=frozenset()):
@@ -461,11 +461,36 @@ def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_compa
                  policy, rules, live_at, stretch=True)
         for rank, row in enumerate(rows, shown + 1)
     )
-    # Report only the jobs still unshown once the cards reach Discord.
+    # Report only the jobs still unshown after delivery.
     if shortfall:
         shortfall = replace(shortfall, below_fit_only=shortfall.below_fit_only - len(stretches),
                             one_below_fit=shortfall.one_below_fit - len(stretches))
     return replace(saved, stretches=stretches, shortfall=shortfall), receipts
+
+
+def save_delivery(db_path: Path, selection: DailySelection, now: datetime) -> dict:
+    """Publish verified picks together. Replays preserve the original delivery times."""
+    stamp = now.astimezone(UTC).isoformat()
+    day = selection.date
+    with connect_db(db_path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany("""UPDATE picks SET delivered_at=?
+            WHERE job_id=? AND pick_date=? AND score_revision=? AND delivered_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.job_id=picks.job_id AND action IN ('skip','applied'))""",
+            ((stamp, pick.job_id, day, SCORE_REVISION) for pick in selection.picks))
+        picks, = db.execute("SELECT count(*) FROM picks WHERE pick_date=? AND delivered_at IS NOT NULL",
+                            (day,)).fetchone()
+        if not picks:
+            db.executemany("""INSERT INTO stretch_picks(job_id,pick_date,rank,delivered_at)
+                SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=?1)
+                ON CONFLICT(job_id) DO NOTHING""",
+                ((pick.job_id, day, pick.rank, stamp) for pick in selection.stretches))
+        stretches, = db.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=? AND delivered_at IS NOT NULL",
+                                (day,)).fetchone()
+    counts = {"picks": picks, "stretches": stretches}
+    if not picks and not stretches and selection.shortfall:
+        counts["shortfall"] = selection.shortfall.explain()
+    return counts
 
 
 def _integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:

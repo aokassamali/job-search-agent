@@ -443,7 +443,7 @@ def test_v5_recheck_only_for_unseen_misattributed_scope(database, postings, samp
         })
     with connect_db(database) as conn:
         conn.execute("INSERT INTO feedback(job_id, action) VALUES(5, 'skip')")
-        conn.execute("INSERT INTO stretch_picks VALUES(6, '2026-01-03', 1, '123')")
+        conn.execute("INSERT INTO stretch_picks VALUES(6, '2026-01-03', 1, NULL, '2026-01-03T16:00:00Z')")
     assert [(j.id, j.review_gaps) for j in read_stored_jobs(database) if j.recheck] == [(1, ()), (2, ())]
     _mock_local_model(monkeypatch)
     args = database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml"

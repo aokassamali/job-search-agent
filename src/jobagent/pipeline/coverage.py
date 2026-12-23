@@ -14,7 +14,9 @@ def show_coverage(db_path: Path, config: Path, phrase: str | None = None) -> Non
         conn.execute("BEGIN")
         jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
         scored = {i for (i,) in conn.execute("SELECT DISTINCT job_id FROM job_scores WHERE score_revision=?", (SCORE_REVISION,))}
-        delivered = {i for (i,) in conn.execute("SELECT job_id FROM picks WHERE discord_message_id IS NOT NULL")}
+        delivered = {i for (i,) in conn.execute("""
+            SELECT job_id FROM picks WHERE delivered_at IS NOT NULL
+            UNION ALL SELECT job_id FROM stretch_picks WHERE delivered_at IS NOT NULL""")}
         print(f"Local database · {jobs} full postings · {len(scored)} jobs scored on the current rubric · {len(delivered)} delivered")
         hc_known = conn.execute("SELECT COUNT(*) FROM hiringcafe_seen").fetchone()[0]
         hc_waiting = conn.execute("SELECT COUNT(*) FROM hiringcafe_queue").fetchone()[0]

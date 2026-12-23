@@ -203,12 +203,12 @@ def test_late_fill_keeps_existing_rank_and_never_reviews_a_singleton(database, s
     first = add_score("Data Analyst First To Arrive")
     assert select_daily(database, config, set(), now=NOW).picks[0].job_id == first
     with connect_db(database) as conn:
-        conn.execute("UPDATE picks SET discord_message_id='123' WHERE job_id=?", (first,))
+        conn.execute("UPDATE picks SET delivered_at=? WHERE job_id=?", (NOW.isoformat(), first))
     second = add_score("Data Analyst Next")
     third = add_score("Data Analyst Last")
     result = select_daily(database, config, set(), now=NOW)
     assert calls == [[second, third]] and [p.job_id for p in result.picks] == [first, third, second]
-    assert read_daily_picks(database, config, now=NOW)[1] == {first: "123"}
+    assert read_daily_picks(database, config, now=NOW)[1] == {first: NOW.isoformat()}
 
 
 @pytest.mark.parametrize("limited", [True, False])
@@ -262,7 +262,9 @@ def test_schema_eleven_upgrade_preserves_saved_rank_score_feedback_and_receipt(d
         conn.execute("PRAGMA user_version=11")
     initialize_db(database)
     saved, receipts = read_daily_picks(database, config, now=NOW)
-    assert [p.job_id for p in saved.picks] == [one] and receipts == {one: "321"}
+    assert [p.job_id for p in saved.picks] == [one] and receipts == {one: saved.date}
+    with connect_db(database) as conn:
+        assert conn.execute("SELECT discord_message_id FROM picks WHERE job_id=?", (one,)).fetchone() == ("321",)
     assert saved.picks[0].fit == 8 and saved.ranking is None
     with connect_db(database) as conn:
         assert conn.execute("SELECT action FROM feedback WHERE job_id=?", (one,)).fetchone() == ("later",)
@@ -412,12 +414,12 @@ def test_experience_limit_rechecks_cached_scores_and_unsent_picks(database, samp
     unknown = add_score("Data Analyst No Minimum")
     five = add_score("Data Analyst Five Years")
     with connect_db(database) as db:
-        db.execute("UPDATE picks SET discord_message_id='12345' WHERE job_id=?", (sent,))
+        db.execute("UPDATE picks SET delivered_at=? WHERE job_id=?", (NOW.isoformat(), sent))
         db.execute("UPDATE jobs SET raw_text='Qualifications\n7+ years of experience.' WHERE id IN (?,?)", (sent, pending))
         db.execute("UPDATE job_scores SET years_required=8 WHERE job_id=?", (cached,))
         db.execute("UPDATE jobs SET raw_text='Requirements\n5+ years of experience.' WHERE id=?", (five,))
     waiting, receipts = read_daily_picks(database, config, now=NOW)
-    assert not waiting.picks and receipts == {sent: "12345"}
+    assert not waiting.picks and receipts == {sent: NOW.isoformat()}
     selected = select_daily(database, config, set(), now=NOW)
     assert [p.job_id for p in selected.picks] == [unknown, five]
     assert read_daily_picks(database, config, now=NOW) == (selected, receipts)
@@ -500,8 +502,6 @@ def test_select_cli_saves_an_ordered_list_with_both_scores(database, sample_data
 def test_advisory_fit_challenge_shares_only_counts_and_preserves_daily_budget(
     database, sample_data, add_score, monkeypatch,
 ):
-    from jobagent.discord_bot import _pick_embed
-
     config = sample_data.parent / "config.yaml"
     first, second = add_score("Data Analyst Alpha"), add_score("Data Analyst Beta")
     private = "private_marker"
@@ -530,8 +530,7 @@ def test_advisory_fit_challenge_shares_only_counts_and_preserves_daily_budget(
     result = select_daily(database, config, set(), now=NOW)
     assert [(p.job_id, p.fit, p.review_flag) for p in result.picks] == [(second, 8, False), (first, 8, True)]
     assert f"job {first}" in result.ranking
-    embed = _pick_embed(result.picks[1], "example")
-    assert "Fit: Local proof." in embed.description and "Double-check" in embed.description
+    assert "Fit: Local proof." in result.picks[1].reason and result.picks[1].review_flag
     reread = read_daily_picks(database, config, now=NOW)[0]
     repeated = select_daily(database, config, set(), now=NOW)
     assert reread.picks == repeated.picks == result.picks

@@ -7,11 +7,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from jobagent.db import connect_db, save_discord_feedback, save_job_score, save_jobs
+from jobagent.db import card_job, connect_db, save_discord_feedback, save_job_score, save_jobs
 from jobagent.discord_bot import DiscordSettings, JobAgentBot, PickActions, deliver_daily, deliver_health, load_discord_settings
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.selection import ScoreShortfall, read_daily_picks, select_daily
-from jobagent.scheduler import Night, Result
+from jobagent.pipeline.selection import ScoreShortfall, read_daily_picks, save_delivery, select_daily
+from jobagent.scheduler import Night, Result, discovery_summary, scoring_summary
+from test_delivery import DailyChannel
 
 
 NOW = datetime(2026, 12, 10, 3, tzinfo=UTC)
@@ -126,9 +127,23 @@ class FakeInteraction:
         self.reply = content
 
 
+def _legacy_card(database, job_id, *, stretch=False):
+    table = "stretch_picks" if stretch else "picks"
+    message_id = 1000 + job_id
+    with connect_db(database) as db:
+        assert db.execute(f"UPDATE {table} SET discord_message_id=?, delivered_at=pick_date WHERE job_id=?",
+                          (str(message_id), job_id)).rowcount == 1
+    return FakeMessage(message_id, None, view=PickActions(database, SETTINGS))
+
+
+def _night(database):
+    return Night(database, NOW.astimezone(SETTINGS.zone).date(), lambda: NOW)
+
+
 async def _deliver(database, sample_data, channel):
-    selection, delivered = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
-    return await deliver_daily(channel, database, SETTINGS, selection, delivered, BOT_ID)
+    async def notify(now):
+        return await deliver_daily(channel, database, SETTINGS, now, BOT_ID)
+    return await _night(database).morning(sample_data.parent / "config.yaml", SETTINGS.zone, notify)
 
 
 async def _click(view, label, interaction):
@@ -151,122 +166,92 @@ def _feedback(database):
         ).fetchall()
 
 
-def test_delivery_links_ranked_picks_and_updates_an_empty_notice(database, sample_data, add_pick):
-    channel = FakeChannel()
-
-    async def run():
-        assert await _deliver(database, sample_data, channel) == 0
-        summary, = channel.posts
-        picked = add_pick("biz")
-        assert await _deliver(database, sample_data, channel) == 1
-        post = channel.posts[1]
-        embed = post.embeds[0]
-        assert embed.url == "https://example.com/biz"
-        assert "@everyone" not in embed.title
-        for text in (
-            "#1 · Business and Finance", "Work alignment 7/10 · Resume fit 8/10",
-            "San Francisco, CA · Hybrid", "Low effort", "Design controlled experiments",
-        ):
-            assert text in embed.description
-        assert "Work with product" not in embed.description
-        assert [button.label for button in post.view.children if button.row == 0] == ["Applied", "Skip", "Later"]
-        assert [button.label for button in post.view.children if button.row == 1] == ["Log links", "History", "Rate"]
-        assert post.view.is_persistent()
-        assert summary.embeds[0].description == "Ranked picks today · 1"
-        _, ids = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
-        assert ids == {picked: str(post.id)}
-        assert await _deliver(database, sample_data, channel) == 0
-        assert len(channel.posts) == 2
-
-        add_pick("biz", key="second")
-        assert await _deliver(database, sample_data, channel) == 1
-        assert len(channel.posts) == 3
-        assert "#2 · Business and Finance" in channel.posts[2].embeds[0].description
-        assert summary.embeds[0].description == "Ranked picks today · 2"
-
-    asyncio.run(run())
+def test_delivery_preserves_rank_and_evidence_locally_without_cards(database, sample_data, add_pick):
+    channel = DailyChannel()
+    first = add_pick("biz")
+    second = add_pick("biz", key="second")
+    for _ in range(2):
+        assert asyncio.run(_deliver(database, sample_data, channel)).status == "succeeded"
+    post, = channel.posts
+    assert post.content == "<@101> 2 jobs are ready.\nhttp://127.0.0.1:8791/"
+    saved, delivered = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+    assert delivered == {first: NOW.isoformat(), second: NOW.isoformat()}
+    assert [(p.job_id, p.rank) for p in saved.picks] == [(first, 1), (second, 2)]
+    pick = saved.picks[0]
+    assert (pick.url, pick.track, pick.work_alignment, pick.fit) == ("https://example.com/biz", "biz", 7, 8)
+    assert (pick.location, pick.work_mode, pick.effort) == ("San Francisco, CA", "hybrid", "low")
+    assert pick.evidence == ("Design controlled experiments", "Evaluate activation", "Work with product")
 
 
 def test_empty_day_posts_one_summary_on_reruns(database, sample_data):
-    channel = FakeChannel()
-
-    async def run():
-        assert await _deliver(database, sample_data, channel) == 0
-        assert await _deliver(database, sample_data, channel) == 0
-        notice, = channel.posts
-        assert [item.label for item in notice.view.children] == ["Log links", "History"]
-        assert notice.embeds[0].description == "No qualifying picks today."
-
-    asyncio.run(run())
+    channel = DailyChannel()
+    for _ in range(2):
+        assert asyncio.run(_deliver(database, sample_data, channel)).status == "succeeded"
+    notice, = channel.posts
+    assert notice.content == "No matches today." and notice.mentions.to_dict() == {"parse": []}
 
 
 def test_empty_digest_distinguishes_deferred_scores_and_keeps_one_message(database, sample_data):
-    channel = FakeChannel()
-    selection, _ = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
-    night = Night(database, date.fromisoformat(selection.date), lambda: NOW)
+    channel = DailyChannel()
+    night = _night(database)
     night.save("local", Result(counts={"deferred_scores": {"1": "qualifications timeout"}}))
     night.save("fallback", Result(counts={"deferred_scores": {"2": "qualifications validation"}}))
     for _ in range(2):
-        assert asyncio.run(_deliver(database, sample_data, channel)) == 0
+        assert asyncio.run(_deliver(database, sample_data, channel)).status == "succeeded"
     notice, = channel.posts
-    description = notice.embeds[0].description
-    assert "among scored jobs" in description and "2 postings" in description
-    assert "next nightly run" in description
+    assert "No matches today." in notice.content and "2 postings" in notice.content
+    assert "next nightly run" in notice.content
 
 
 def test_empty_digest_separates_run_totals_from_unshown_pool_without_raw_errors(database, sample_data):
-    channel = FakeChannel()
-    selection, receipts = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
-    night = Night(database, date.fromisoformat(selection.date), lambda: NOW)
+    channel = DailyChannel()
+    night = _night(database)
     night.save("fallback", Result(counts={
         "providers": {"freehire": {"requests": 8, "imported": 3}, "headcount": {"error": "PRIVATE"}},
         "outcomes": {"saved": 3, "rechecked": 1, "work": 2, "both": 1},
         "deferred_scores": {"1": "PRIVATE"},
     }))
     night.save("fetch", Result(counts={"ok": 1, "sources": {"fixture": {"inserted": 5}}}))
-    selection = replace(selection, shortfall=ScoreShortfall(6, 8, 0, 12, 3, 8, 4, 0, 1))
+    shortfall = ScoreShortfall(6, 8, 0, 12, 3, 8, 4, 0, 1)
+    night.save("post", Result(counts={"picks": 0, "stretches": 0, "shortfall": shortfall.explain()}))
     for _ in range(2):
-        assert asyncio.run(deliver_daily(channel, database, SETTINGS, selection, receipts, BOT_ID)) == 0
+        assert asyncio.run(_deliver(database, sample_data, channel)).status == "succeeded"
     notice, = channel.posts
-    message = notice.embeds[0].description
-    assert "1/1 scheduled feeds, 5 added · FreeHire 8 requests, 3 added · Headcount unavailable" in message
-    assert "This run · 3 scores saved (1 rechecked) · 2 cleared work · 1 cleared both" in message
+    message = notice.content
+    assert "1/1 scheduled feeds, 5 added · FreeHire 8 requests, 3 added · Headcount unavailable" in discovery_summary(night.stages)
+    assert "3 scores saved (1 rechecked) · 2 cleared work · 1 cleared both" in scoring_summary(night.stages)
     assert "Recent unshown jobs · 12 cleared work but missed fit (4 at 7/10, need 8/10)" in message
     assert "1 unverified" in message and "1 posting was deferred" in message and "PRIVATE" not in message
 
 
-def test_upgrade_edits_existing_cards_and_keeps_feedback_links(database, sample_data, add_pick):
-    channel = FakeChannel()
+def test_upgrade_keeps_existing_cards_and_feedback_links(database, sample_data, add_pick):
     config = sample_data.parent / "config.yaml"
-    retained = add_pick("da")
-    removed = add_pick("mle")
+    retained, removed = add_pick("da"), add_pick("mle")
 
     async def run():
-        assert await _deliver(database, sample_data, channel) == 2
-        original, superseded = channel.posts
+        original, superseded = _legacy_card(database, retained), _legacy_card(database, removed)
         with connect_db(database) as connection:
             connection.execute("UPDATE picks SET score_revision = 0")
             connection.execute("UPDATE job_scores SET score_revision = 0, fit = 4, work_alignment = 3")
-            connection.execute("UPDATE picks SET discord_message_id = NULL WHERE job_id = ?", (removed,))
-        # The linked card falls outside recent history. The unlinked card can still be recovered there.
-        channel.posts.extend(FakeMessage(4000 + n, original.embeds[0], author=999) for n in range(99))
         assert save_job_score(database, retained, "fixture-model", {
             "track": "ds", "fit": 9, "work_alignment": 8, "years_required": None, "work_mode": "hybrid",
             "reason": "Designed product experiments.", "evidence": ["Design controlled experiments"], "flags": [],
         }, pick_date="2026-12-09")
-        assert [pick.job_id for pick in select_daily(database, config, set(), now=NOW).picks] == [retained]
+        selected = select_daily(database, config, set(), now=NOW)
+        assert [(p.job_id, p.rank, p.track, p.work_alignment, p.fit) for p in selected.picks] == [
+            (retained, 1, "ds", 8, 9)]
         replacement = add_pick("biz")
-
-        assert await _deliver(database, sample_data, channel) == 1
-        assert "#1 · Data Scientist" in original.embeds[0].description
-        assert "Work alignment 8/10 · Resume fit 9/10" in original.embeds[0].description
-        assert "Removed from today's shortlist" in superseded.embeds[0].description
-        new = channel.posts[-1]
-        assert "#2 · Business and Finance" in new.embeds[0].description
-        assert await _deliver(database, sample_data, channel) == 0
-        assert (original.edits, superseded.edits, new.edits) == (1, 1, 0)
-        assert len(channel.posts) == 102
-        assert read_daily_picks(database, config, now=NOW)[1] == {retained: str(original.id), replacement: str(new.id)}
+        channel = DailyChannel()
+        for item in (original, superseded):
+            item.created_at, item.content = NOW, ""
+            channel.posts.append(item)
+        for _ in range(2):
+            assert (await _deliver(database, sample_data, channel)).status == "succeeded"
+        assert len(channel.posts) == 3 and original.edits == superseded.edits == 0
+        saved, receipts = read_daily_picks(database, config, now=NOW)
+        assert [(p.job_id, p.rank) for p in saved.picks] == [(retained, 1), (replacement, 3)]
+        assert receipts == {retained: saved.date, replacement: NOW.isoformat()}
+        assert card_job(database, original.id) == retained
 
         click = FakeInteraction(210, superseded)
         await _click(superseded.view, "Later", click)
@@ -277,35 +262,11 @@ def test_upgrade_edits_existing_cards_and_keeps_feedback_links(database, sample_
     asyncio.run(run())
 
 
-def test_restart_recovers_message_sent_before_database_write(database, sample_data, add_pick, monkeypatch):
-    job_id = add_pick("da")
-    channel = FakeChannel()
-
-    def interrupted(*_):
-        raise OSError("Fixture interrupted after Discord accepted a message")
-
-    async def run():
-        with monkeypatch.context() as patch:
-            patch.setattr("jobagent.discord_bot.link_pick_message", interrupted)
-            with pytest.raises(OSError, match="interrupted"):
-                await _deliver(database, sample_data, channel)
-        posted, = channel.posts
-        channel.posts.append(FakeMessage(9999, posted.embeds[0], author=999))
-        assert await _deliver(database, sample_data, channel) == 0
-        _, ids = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
-        assert ids == {job_id: str(posted.id)}
-        assert len(channel.posts) == 2
-
-    asyncio.run(run())
-
-
 def test_skip_button_menu_replay_records_one_feedback_row(database, sample_data, add_pick):
-    add_pick("da")
-    channel = FakeChannel()
+    job_id = add_pick("da")
 
     async def run():
-        assert await _deliver(database, sample_data, channel) == 1
-        post = channel.posts[0]
+        post = _legacy_card(database, job_id)
         reconnected = PickActions(database, SETTINGS)
         opened = FakeInteraction(201, post)
         await _click(reconnected, "Skip", opened)
@@ -321,19 +282,16 @@ def test_skip_button_menu_replay_records_one_feedback_row(database, sample_data,
             assert repeated.reply == "Already recorded as Skipped."
         assert _feedback(database) == [("skip", "wrong_work", None, "202")]
         assert select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW).picks == ()
-        assert await _deliver(database, sample_data, channel) == 0
-        assert len(channel.posts) == 1
+        assert post.edits == 0 and card_job(database, post.id) == job_id
 
     asyncio.run(run())
 
 
 def test_skip_other_checks_owner_and_saves_trimmed_note(database, sample_data, add_pick):
-    add_pick("da")
-    channel = FakeChannel()
+    job_id = add_pick("da")
 
     async def run():
-        await _deliver(database, sample_data, channel)
-        post = channel.posts[0]
+        post = _legacy_card(database, job_id)
         opened = FakeInteraction(201, post)
         await _click(post.view, "Skip", opened)
         selected = FakeInteraction(202, None)
@@ -354,12 +312,10 @@ def test_skip_other_checks_owner_and_saves_trimmed_note(database, sample_data, a
 
 
 def test_later_then_applied_and_reject_wrong_channel_or_message(database, sample_data, add_pick):
-    add_pick("da")
-    channel = FakeChannel()
+    job_id = add_pick("da")
 
     async def run():
-        await _deliver(database, sample_data, channel)
-        post = channel.posts[0]
+        post = _legacy_card(database, job_id)
         for denied in (
             FakeInteraction(201, post, user_id=888),
             FakeInteraction(202, post, channel_id=888),
@@ -386,13 +342,12 @@ def test_later_then_applied_and_reject_wrong_channel_or_message(database, sample
 
 
 def test_concurrent_feedback_only_writes_one_terminal_action(database, sample_data, add_pick):
-    add_pick("da")
-    channel = FakeChannel()
-    asyncio.run(_deliver(database, sample_data, channel))
+    job_id = add_pick("da")
+    asyncio.run(_deliver(database, sample_data, DailyChannel()))
 
     def skip(interaction_id):
         return save_discord_feedback(
-            database, message_id=str(channel.posts[0].id), interaction_id=str(interaction_id),
+            database, job_id=job_id, interaction_id=str(interaction_id),
             action="skip", reason="company",
         )
 
@@ -433,12 +388,11 @@ def test_health_edits_the_same_report_after_an_outage_or_lost_message_link():
 def test_discord_login_serializes_buttons_and_deduplication_nonce(database, sample_data, add_pick, monkeypatch):
     job_id = add_pick("da")
     config = sample_data.parent / "config.yaml"
-    selection, delivered = read_daily_picks(database, config, now=NOW)
     author = {"id": str(BOT_ID), "username": "Fixture Bot", "discriminator": "0", "avatar": None, "bot": True}
     payloads = []
 
     async def run():
-        bot = JobAgentBot(database, SETTINGS, selection, delivered)
+        bot = JobAgentBot(database, SETTINGS)
         monkeypatch.setattr(bot.http, "static_login", AsyncMock(return_value=author))
         monkeypatch.setattr(bot, "application_info", AsyncMock(return_value=SimpleNamespace(
             id=BOT_ID, flags=0, interactions_endpoint_url=None,
@@ -454,24 +408,28 @@ def test_discord_login_serializes_buttons_and_deduplication_nonce(database, samp
             payload = params.payload
             payloads.append(payload)
             return {
-                "id": str(1000 + len(payloads)), "type": 0, "content": "", "author": author,
-                "embeds": payload["embeds"], "components": payload.get("components", []),
+                "id": str(1000 + len(payloads)), "type": 0, "content": payload["content"], "author": author,
+                "embeds": payload.get("embeds", []), "components": payload.get("components", []),
             }
 
         monkeypatch.setattr(bot.http, "send_message", send)
         async with bot:
             await bot.login(SETTINGS.token)
             assert bot.persistent_views and not bot.intents.message_content
-            assert all(payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse": []} for payload in payloads)
-            pick, = payloads
-            assert [button["custom_id"] for button in pick["components"][0]["components"]] == [
-                "jobagent:applied", "jobagent:skip", "jobagent:later",
-            ]
-            assert [b["custom_id"] for b in pick["components"][1]["components"]] == [
-                "jobagent:log-links", "jobagent:history", "jobagent:rate",
-            ]
-            _, ids = read_daily_picks(database, config, now=NOW)
-            assert ids == {job_id: "1001"}
+            assert not payloads
+            for _ in range(2):
+                assert (await _night(database).morning(config, SETTINGS.zone, bot.send_daily)).status == "succeeded"
+            notice, = payloads
+            assert notice["enforce_nonce"] and notice["allowed_mentions"] == {"parse": [], "users": [101]}
+            assert not notice.get("embeds") and not notice.get("components")
+            assert notice["content"] == "<@101> 1 job is ready.\nhttp://127.0.0.1:8791/"
+            view, = bot.persistent_views
+            assert [b.custom_id for b in view.children if b.row == 0] == [
+                "jobagent:applied", "jobagent:skip", "jobagent:later"]
+            assert {b.custom_id for b in view.children if b.row == 1} == {
+                "jobagent:log-links", "jobagent:history", "jobagent:rate", "jobagent:contact"}
+            assert _night(database).stages["notify"].counts["message"] == "1001"
+            assert read_daily_picks(database, config, now=NOW)[1] == {job_id: NOW.isoformat()}
 
     asyncio.run(run())
 
@@ -499,12 +457,12 @@ def add_stretch(database, postings):
 
 def test_stretches_separate_verified_limited_and_actionable(database, sample_data, add_stretch, monkeypatch):
     from datetime import timedelta
-    from jobagent.db import read_stored_jobs, stretch_receipts
+    from jobagent.db import read_stored_jobs
     from jobagent.pipeline import availability
     from jobagent.pipeline.selection import delivery_picks
 
     cfg = sample_data.parent / "config.yaml"
-    channel = FakeChannel()
+    channel = DailyChannel()
     ids = [add_stretch(i) for i in range(6)]
     checked = []
     def probe(url, title, now):
@@ -518,25 +476,25 @@ def test_stretches_separate_verified_limited_and_actionable(database, sample_dat
     assert checked == [f"Data Analyst {i}" for i in range(5)]
 
     async def run():
-        assert await deliver_daily(channel, database, SETTINGS, first, linked, BOT_ID) == 3
-        assert len(channel.posts) == 4
-        for rank, post in enumerate(channel.posts[:3], 1):
-            card, = post.embeds
-            assert f"Stretch #{rank}" in card.description and "Resume fit 7/10" in card.description
-            assert "**Gap**" in card.description and "scope" in card.description and "Use SQL" in card.description
-            assert "private" not in card.description.lower() and "Stretch" in card.footer.text
-        assert "3 verified stretches" in channel.posts[-1].embeds[0].description
-        assert list(sorted(stretch_receipts(database, first.date))) == ids[2:5]
+        assert (await _deliver(database, sample_data, channel)).status == "succeeded"
+        notice, = channel.posts
+        assert "3 close matches" in notice.content and "private" not in notice.content.lower()
+        for rank, pick in enumerate(first.stretches, 1):
+            assert pick.rank == rank and pick.fit == 7 and not pick.outreach
+            assert "scope" in pick.reason and "Use SQL" in pick.reason and "private" not in pick.reason.lower()
+        with connect_db(database) as db:
+            assert db.execute("SELECT job_id FROM stretch_picks WHERE delivered_at IS NOT NULL ORDER BY rank").fetchall() == [
+                (i,) for i in ids[2:5]]
         assert _feedback(database) == []
-        msg = channel.posts[0]
+        msg = _legacy_card(database, ids[2], stretch=True)
         await _click(msg.view, "Applied", FakeInteraction(900, msg, user_id=777))
         assert _feedback(database) == []
         await _click(msg.view, "Applied", FakeInteraction(901, msg))
         assert _feedback(database)[0][0] == "applied"
         retry, saved = delivery_picks(database, cfg, now=NOW, live_at=NOW)
         assert not retry.stretches and not retry.picks and not saved
-        assert await deliver_daily(channel, database, SETTINGS, retry, saved, BOT_ID) == 0
-        assert len(channel.posts) == 4
+        assert (await _deliver(database, sample_data, channel)).status == "succeeded"
+        assert len(channel.posts) == 1
         assert len(checked) == 5
         assert [j.id for j in read_stored_jobs(database, include_scored=True) if j.already_seen] == ids[2:5]
         with connect_db(database) as db:
@@ -563,82 +521,57 @@ def test_stretches_ignore_missing_or_stale_gap_and_never_fill_main_vacancies(dat
     assert [p.job_id for p in second.picks] == [main] and not second.stretches
 
 
-def test_stretch_receipts_survive_interruption_and_preserve_daily_limit(database, sample_data, add_stretch, monkeypatch):
+def test_stretch_receipts_survive_interruption_and_preserve_daily_limit(database, sample_data, add_stretch):
     from jobagent.pipeline.selection import delivery_picks
-    from jobagent.db import link_stretch_message, stretch_receipts
-    cfg, channel = sample_data.parent / "config.yaml", FakeChannel()
+    cfg = sample_data.parent / "config.yaml"
     ids = [add_stretch(i) for i in range(4)]
-    def interrupted(path, day, rank, job_id, message_id):
-        if rank == 2:
-            raise OSError("interrupted")
-        link_stretch_message(path, day, rank, job_id, message_id)
-    async def run():
-        first, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
-        with monkeypatch.context() as patch:
-            patch.setattr("jobagent.discord_bot.link_stretch_message", interrupted)
-            with pytest.raises(OSError, match="interrupted"):
-                await deliver_daily(channel, database, SETTINGS, first, linked, BOT_ID)
-        assert len(channel.posts) == 2 and len(stretch_receipts(database, first.date)) == 1
-        channel.nonces.clear()
-        retry, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
-        assert [p.rank for p in retry.stretches] == [2, 3]
-        assert await deliver_daily(channel, database, SETTINGS, retry, linked, BOT_ID) == 1
-        assert len(channel.posts) == 4
-        assert sorted(stretch_receipts(database, first.date)) == ids[:3]
-    asyncio.run(run())
+    first, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    # Resume an earlier partial delivery with a legacy receipt for just rank one.
+    save_delivery(database, replace(first, stretches=first.stretches[:1]), NOW)
+    retry, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert [p.rank for p in retry.stretches] == [2, 3]
+    for _ in range(2):
+        assert save_delivery(database, retry, NOW + timedelta(minutes=1))["stretches"] == 3
+    with connect_db(database) as db:
+        assert [r[0] for r in db.execute("SELECT job_id FROM stretch_picks ORDER BY rank")] == ids[:3]
+        assert db.execute("SELECT delivered_at FROM stretch_picks WHERE rank=1").fetchone() == (NOW.isoformat(),)
 
 
-def test_post_once_updates_empty_digest_and_exits_without_a_gateway(database, sample_data, add_stretch, monkeypatch):
+def test_post_once_refreshes_local_jobs_without_a_second_notice_or_gateway(database, sample_data, add_stretch, monkeypatch):
     from jobagent import discord_bot
     from jobagent.cli import main
-    from jobagent.pipeline.selection import delivery_picks
 
-    cfg, channel = sample_data.parent / "config.yaml", FakeChannel()
-    def at_fixture_time(db, config):
-        return delivery_picks(db, config, now=NOW, live_at=NOW)
-    async def send(self, selection, linked):
-        return await deliver_daily(channel, self.db_path, self.settings, selection, linked, BOT_ID)
+    cfg, channel = sample_data.parent / "config.yaml", DailyChannel()
 
-    monkeypatch.setattr(discord_bot, "delivery_picks", at_fixture_time)
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    async def send(self, now):
+        return await deliver_daily(channel, self.db_path, self.settings, now, BOT_ID)
+
+    monkeypatch.setattr(discord_bot, "datetime", FixedTime)
     monkeypatch.setattr(discord_bot, "load_discord_settings", lambda _: SETTINGS)
-    monkeypatch.setattr(JobAgentBot, "login", AsyncMock())
-    monkeypatch.setattr(JobAgentBot, "send_selection", send)
-    monkeypatch.setattr(JobAgentBot, "run", lambda *_: pytest.fail("second listener"))
+    login = AsyncMock()
+    monkeypatch.setattr(JobAgentBot, "login", login)
+    monkeypatch.setattr(JobAgentBot, "send_daily", send)
+    monkeypatch.setattr(JobAgentBot, "connect", lambda *_: pytest.fail("second listener"))
     args = ["--data-dir", str(database.parent), "post", "--config", str(cfg), "--once"]
     assert main(args) == 0
-    original, = channel.posts
     add_stretch(0)
     assert main(args) == main(args) == 0
-    assert len(channel.posts) == 2 and original.edits == 1
-    assert "1 verified stretch shown separately" in original.embeds[0].description
-    assert "Recent unshown jobs" not in original.embeds[0].description
-
-
-def test_upgrade_attaches_tracker_to_existing_pick_without_reposting(database, sample_data, add_pick):
-    add_pick("ds")
-    channel = FakeChannel()
-
-    async def run():
-        assert await _deliver(database, sample_data, channel) == 1
-        original, = channel.posts
-        original.view = None
-        assert await _deliver(database, sample_data, channel) == 0
-        assert original.view.is_persistent()
-        assert "Log links" in [button.label for button in original.view.children]
-        assert await _deliver(database, sample_data, channel) == 0
-        assert len(channel.posts) == 1 and original.edits == 1
-
-    asyncio.run(run())
+    original, = channel.posts
+    assert original.content == "No matches today."
+    login.assert_awaited_once()
+    assert _night(database).stages["post"].counts["stretches"] == 1
 
 
 def test_tracker_forms_owner_history_and_separate_rating(database, sample_data, add_pick):
     from jobagent.applications import history
 
-    channel = FakeChannel()
-
     async def run():
-        await _deliver(database, sample_data, channel)
-        summary, = channel.posts
+        summary = FakeMessage(999, None, view=PickActions(database, SETTINGS))
         assert summary.view.is_persistent()
         stranger = FakeInteraction(151, summary, user_id=32)
         await _click(summary.view, "Log links", stranger)
@@ -658,9 +591,7 @@ def test_tracker_forms_owner_history_and_separate_rating(database, sample_data, 
         assert not await submit.view.interaction_check(stranger)
         submit.view.start = 5
         assert "6–7 of 7" in submit.view.page()
-        add_pick("biz")
-        await _deliver(database, sample_data, channel)
-        card = channel.posts[-1]
+        card = _legacy_card(database, add_pick("biz"))
         score = FakeInteraction(155, card)
         await _click(card.view, "Rate", score)
         assert not await score.modal.interaction_check(stranger)
@@ -689,18 +620,12 @@ def test_contact_only_on_fresh_main_picks_and_both_interactions_are_private(data
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET posted_at=? WHERE id=?", (NOW.isoformat(), fresh))
         db.execute("UPDATE jobs SET posted_at='2026-12-01' WHERE id=?", (old,))
-    channel = FakeChannel()
-
     async def run():
-        assert await _deliver(database, sample_data, channel) == 2
-        first, second = channel.posts
-        assert all(b.label != "Contact" for b in first.view.children)
-        monkeypatch.setenv("EXA_API_KEY", "fixture")
-        assert await _deliver(database, sample_data, channel) == 0
-        assert await _deliver(database, sample_data, channel) == 0
-        assert first.edits == 1 and second.edits == 0
-        assert "≤24h" in first.embeds[0].description and "application only" in second.embeds[0].description
-        assert all(b.label != "Contact" for b in second.view.children)
+        first = _legacy_card(database, fresh)
+        selection, _ = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
+        new_pick, old_pick = selection.picks
+        assert "≤24h" in new_pick.age_label and new_pick.outreach
+        assert "application only" in old_pick.age_label and not old_pick.outreach
         accesses = []
         def request(path, ids, zone):
             accesses.append(ids)
@@ -715,36 +640,33 @@ def test_contact_only_on_fresh_main_picks_and_both_interactions_are_private(data
         private = FakeInteraction(11, first)
         await _click(reconnection, "Contact", private)
         assert private.deferred and "work@example.com" in private.reply
-        assert "work@example.com" not in str(first.embeds[0].to_dict())
+        assert not first.edits and "work@example.com" not in str(first.embeds)
         await _click(private.view, "Mark contacted", FakeInteraction(12, first, user_id=105))
-        assert accesses == [[first.id]]
+        assert accesses == [[fresh]]
         record = FakeInteraction(13, first)
         await _click(private.view, "Mark contacted", record)
-        assert "No message was sent" in record.reply and accesses[-1] == first.id
+        assert "No message was sent" in record.reply and accesses[-1] == fresh
         assert not _feedback(database)
     asyncio.run(run())
 
 
-def test_failed_contact_lookup_never_retries_card_delivery(database, sample_data, add_pick, monkeypatch):
+def test_failed_contact_lookup_never_retries_delivery(database, sample_data, add_pick, monkeypatch):
     from jobagent.pipeline import contacts
 
     add_pick("ds")
-    selection, linked = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
-    channel = FakeChannel()
+    channel = DailyChannel()
     attempts = []
+
     def fail(*args):
-        assert channel.posts
+        assert not channel.posts and _night(database).stages["post"].status == "succeeded"
         attempts.append(1)
         raise RuntimeError("provider failure")
-    monkeypatch.setattr(contacts, "warm", fail)
 
-    async def run():
-        bot = JobAgentBot(database, SETTINGS)
-        bot._connection.user = SimpleNamespace(id=BOT_ID)
-        monkeypatch.setattr(bot, "text_channel", AsyncMock(return_value=channel))
-        assert await bot.send_selection(selection, linked) == 1
-        assert len(channel.posts) == len(attempts) == 1
-    asyncio.run(run())
+    monkeypatch.setattr(contacts, "warm", fail)
+    for _ in range(2):
+        assert asyncio.run(_deliver(database, sample_data, channel)).status == "succeeded"
+    assert len(channel.posts) == len(attempts) == 1
+    assert _night(database).stages["contacts"].status == "partial"
 
 
 @pytest.mark.parametrize("value,expected", [("", None), ("#reviews", None), ("102", None), ("104", None), ("105", 105)])
@@ -853,7 +775,8 @@ def test_blind_delivery_recovers_after_lost_receipt_and_persistent_owner_only_re
         assert passed.message.view.requirements.disabled and not passed.message.view.pending_checks.disabled
         assert "Can't judge" not in {b.label for b in passed.message.view.children}
         assert not _feedback(database)
-        assert not save_discord_feedback(database, message_id=str(message.id), interaction_id="208", action="skip")
+        assert card_job(database, message.id) is None
+        assert not save_discord_feedback(database, job_id=modal.job_id, interaction_id="208", action="skip")
         exported = [*reviews.export(database, "train"), *reviews.export(database, "holdout")]
         assert len(exported) == 1 and exported[0]["note"] == "Independent project only."
         assert (exported[0]["work_alignment"], exported[0]["resume_fit"]) == (9, 6)

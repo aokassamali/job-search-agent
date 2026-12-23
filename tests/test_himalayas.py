@@ -9,7 +9,6 @@ import pytest
 
 from jobagent.cli import main
 from jobagent.db import connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
-from jobagent.discord_bot import _pick_embed
 from jobagent.pipeline import availability
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.filters import filter_database, load_filter_policy
@@ -123,7 +122,8 @@ def test_legacy_403_recovers_in_preview_without_rescoring_or_consuming_a_pick(da
             "active", item["applicationLink"], stamp + 600)
     picks = select_daily(database, config, set(), now=now).picks
     assert len(picks) == 1 and picks[0].url == item["applicationLink"]
-    assert "last update" in _pick_embed(picks[0], "fixture").description
+    assert picks[0].source == "himalayas" and "date unconfirmed" in picks[0].age_label
+    assert "feed update at discovery" in report
     assert calls == ["https://himalayas.app/jobs/api/companies/example/jobs/role-1"]
 
 
@@ -266,7 +266,7 @@ def test_ids_survive_overlapping_terms_and_title_collisions_expiry_and_attributi
     assert save_job_score(database,2,"fixture",{"track":"da","fit":9,"work_alignment":7,"work_mode":"remote",
                          "years_required":None,"reason":"Analytics.","evidence":[],"flags":[]})
     picked = select_daily(database,cfg,set(),now=now).picks
-    assert len(picked) == 1 and "Himalayas" in _pick_embed(picked[0],"test").description
+    assert len(picked) == 1 and picked[0].source == "himalayas"
     later = now+timedelta(hours=2)
     assert not read_daily_picks(database,cfg,now=later)[0].picks
     assert not select_daily(database,cfg,set(),now=later).picks

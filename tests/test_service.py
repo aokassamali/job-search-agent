@@ -366,14 +366,18 @@ def test_cli_catchup_sends_one_empty_day_through_discord_client_and_skips_repeat
     contents = []
 
     async def send(http, channel_id, *, params):
-        contents.append(params.payload["embeds"][0]["description"])
-        return {"id": "1000", "type": 0, "content": "", "author": author, "embeds": params.payload["embeds"]}
+        assert "embeds" not in params.payload and params.payload["allowed_mentions"] == {"parse": []}
+        contents.append(params.payload["content"])
+        return {"id": "1000", "type": 0, "content": contents[-1], "author": author, "embeds": []}
 
     monkeypatch.setattr("discord.http.HTTPClient.send_message", send)
     command = ["--data-dir", str(database.parent), "run", "--config", str(sample_data.parent / "config.yaml")]
     assert main(command) == main(command) == 0
-    assert len(contents) == 1 and contents[0].startswith("No qualifying picks today.")
-    assert "scheduled feeds" in contents[0] and "This run · 0 scores saved" in contents[0]
+    assert contents == ["No matches today."]
+    from jobagent.scheduler import discovery_summary, read_stages, scoring_summary
+    stages = read_stages(database, now.date())
+    assert "scheduled feeds" in discovery_summary(stages) and "0 scores saved" in scoring_summary(stages)
+    assert stages["notify"].counts["message"] == "1000"
     login.assert_awaited_once()
 
 

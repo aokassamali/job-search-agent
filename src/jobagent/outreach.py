@@ -165,16 +165,16 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
     return True
 
 
-def record(path, message, profile, action, receipt=None, channel="unspecified", zone=ZONE):
+def record(path, job_id, profile, action, receipt=None, channel="unspecified", zone=ZONE):
     from jobagent.db import connect_db, stage_lock
 
     with stage_lock(path, "contacts"), connect_db(path) as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT job_id FROM picks WHERE discord_message_id=?", (str(message),)).fetchone()
-        link = row and link_for(db, row[0], profile)
-        if not link or profile in excluded(db, row[0]) or link["state"] not in ("suggested", "reviewed"):
+        link = link_for(db, job_id, profile)
+        if not link or profile in excluded(db, job_id) or link["state"] not in ("suggested", "reviewed"):
             return False
-        current = db.execute("SELECT result FROM contact_cache WHERE job_id=?", (row[0],)).fetchone()
+        current = db.execute("""SELECT result FROM contact_cache JOIN picks USING(job_id)
+                                WHERE job_id=? AND delivered_at IS NOT NULL""", (job_id,)).fetchone()
         if not current:
             return False
         data = json.loads(current[0])
@@ -261,8 +261,8 @@ def application(path, ref, version, state, receipt, now):
         if (current[0] if current else 0) != version or current and current[1] == state:
             return False
         if ref.isdecimal() and len(ref) < 19:
-            known = db.execute("""SELECT 1 FROM picks WHERE job_id=? AND discord_message_id IS NOT NULL
-                UNION SELECT 1 FROM stretch_picks WHERE job_id=?
+            known = db.execute("""SELECT 1 FROM picks WHERE job_id=? AND delivered_at IS NOT NULL
+                UNION SELECT 1 FROM stretch_picks WHERE job_id=? AND delivered_at IS NOT NULL
                 UNION SELECT 1 FROM feedback WHERE job_id=? AND action='applied'""", (ref, ref, ref)).fetchone()
             applied = db.execute("SELECT 1 FROM feedback WHERE job_id=? AND action='applied'", (ref,)).fetchone()
             if not known:

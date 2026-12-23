@@ -461,12 +461,15 @@ def test_v5_upgrade_preserves_jobs_scores_picks_feedback_and_run_history(databas
         conn.execute("DROP TABLE hiringcafe_unavailable")
         conn.execute("DROP TABLE hiringcafe_runs")
         conn.execute("DROP INDEX jobs_company_title")
+        conn.execute("ALTER TABLE picks DROP COLUMN delivered_at")
         conn.execute("PRAGMA user_version=5")
         before = [conn.execute(f"SELECT * FROM {t}").fetchall() for t in ("jobs", "job_scores", "picks", "feedback", "runs")]
     initialize_db(database)
     with connect_db(database, read_only=True) as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        # Every original field survives, with only the known delivery day appended.
+        before[2] = [(*pick, "2026-12-09") for pick in before[2]]
         assert before == [conn.execute(f"SELECT * FROM {t}").fetchall() for t in ("jobs", "job_scores", "picks", "feedback", "runs")]
     assert request_count(database) == 0
 

@@ -15,17 +15,13 @@ from zoneinfo import ZoneInfo
 import discord
 
 from jobagent import applications, outreach
-from jobagent.db import (
-    link_pick_message, link_stretch_message, save_discord_feedback, stretch_receipts, superseded_pick_deliveries,
-)
+from jobagent.db import card_job, save_discord_feedback
 from jobagent.pipeline import annotations, contacts, drafts, reviews
 from jobagent.pipeline.filters import load_filter_policy
-from jobagent.pipeline.selection import DailySelection, Pick, delivery_picks
 from jobagent.review_reader import escape, posting_pages, posting_preview
-from jobagent.scheduler import deferred_scores, discovery_summary, read_stages, scoring_summary
+from jobagent.scheduler import Night, deferred_scores, read_stages
 
 
-_TRACK_NAMES = {"da": "Data Analyst", "ds": "Data Scientist", "mle": "ML Engineer", "biz": "Business and Finance"}
 _SKIP_REASONS = {
     "too_senior": "Too senior",
     "too_junior": "Too junior",
@@ -37,7 +33,6 @@ _SKIP_REASONS = {
 }
 _ACTION_LABELS = {"applied": "Applied", "skip": "Skipped", "later": "Later"}
 _NO_MENTIONS = discord.AllowedMentions.none()
-_SUPERSEDED_NOTICE = "Removed from today's shortlist after the scoring rules changed."
 _CHECK_CLAIM = "jobagent:check:claimed"
 
 
@@ -81,25 +76,32 @@ def _discord_id(environ: Mapping[str, str], key: str) -> int:
 
 def run_discord(db_path: Path, config_path: Path, *, once: bool = False) -> None:
     settings = replace(load_discord_settings(os.environ), zone=load_filter_policy(config_path).timezone)
-    selection, delivered = delivery_picks(db_path, config_path)
 
-    async def send_once():
-        # The running service already handles persistent button interactions.
+    async def run():
+        night = Night(db_path, datetime.now(settings.zone).date(), lambda: datetime.now(UTC))
         async with JobAgentBot(db_path, settings) as bot:
-            await bot.login(settings.token)
-            return await bot.send_selection(selection, delivered)
+            async def notify(now):
+                await bot.login(settings.token)
+                return await bot.send_daily(now)
+
+            result = await night.morning(config_path, settings.zone, notify, manual=True)
+            if result.status != "succeeded":
+                raise ValueError(result.error or "Morning delivery incomplete.")
+            print(f"Local delivery complete for {night.day}. Discord notice recorded.", flush=True)
+            if not once:
+                if bot.user is None:
+                    await bot.login(settings.token)
+                await bot.connect(reconnect=True)
 
     try:
-        if once:
-            sent = asyncio.run(send_once())
-            print(f"Discord sent {sent} new job cards for {selection.date}.")
-        else:
-            JobAgentBot(db_path, settings, selection, delivered).run(settings.token)
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        return
     except discord.LoginFailure as error:
         raise ValueError("Discord rejected the bot token. Check DISCORD_BOT_TOKEN in .env.") from error
     except discord.Forbidden as error:
         raise ValueError(
-            "Give the bot View Channel, Send Messages, Embed Links, and Read Message History in the daily channel.",
+            "Give the bot View Channel, Send Messages, and Read Message History in the daily channel.",
         ) from error
     except discord.NotFound as error:
         raise ValueError("Discord could not find the daily channel. Check DISCORD_DAILY_CHANNEL_ID.") from error
@@ -108,13 +110,7 @@ def run_discord(db_path: Path, config_path: Path, *, once: bool = False) -> None
 
 
 class JobAgentBot(discord.Client):
-    def __init__(
-        self,
-        db_path: Path,
-        settings: DiscordSettings,
-        selection: DailySelection | None = None,
-        delivered: dict[int, str] | None = None,
-    ) -> None:
+    def __init__(self, db_path: Path, settings: DiscordSettings) -> None:
         super().__init__(intents=discord.Intents(guilds=True), allowed_mentions=_NO_MENTIONS)
         self.db_path = db_path
         self.settings = settings
@@ -122,8 +118,6 @@ class JobAgentBot(discord.Client):
         self._review_synced = {}
         self._review_links = {}
         self._syncing_reviews = asyncio.Lock()
-        self.selection = selection
-        self.delivered = delivered or {}
 
     async def setup_hook(self) -> None:
         if self.application and self.application.interactions_endpoint_url:
@@ -131,9 +125,6 @@ class JobAgentBot(discord.Client):
         self.add_view(PickActions(self.db_path, self.settings))
         if self.settings.review_channel_id:
             self.add_view(ReviewActions(self.db_path, self.settings))
-        if self.selection is not None:
-            sent = await self.send_selection(self.selection, self.delivered)
-            print(f"Discord sent {sent} new job cards for {self.selection.date}. Keep this command running for feedback.", flush=True)
 
     async def text_channel(self, channel_id: int) -> discord.TextChannel:
         channel = await self.fetch_channel(channel_id)
@@ -141,17 +132,11 @@ class JobAgentBot(discord.Client):
             raise ValueError("Use a regular Discord server text channel for agent delivery.")
         return channel
 
-    async def send_selection(self, selection: DailySelection, delivered: dict[int, str]) -> int:
+    async def send_daily(self, now: datetime) -> str:
         channel = await self.text_channel(self.settings.channel_id)
         if self.user is None:
             raise ValueError("Discord did not report the bot identity.")
-        sent = await deliver_daily(channel, self.db_path, self.settings, selection, delivered, self.user.id)
-        # The cards and receipts are durable before any optional provider work.
-        try:
-            await asyncio.to_thread(contacts.warm, self.db_path, selection.picks, self.settings.zone)
-        except Exception:
-            logging.getLogger(__name__).warning("Contact research unavailable. Retry privately from the job card.")
-        return sent
+        return await deliver_daily(channel, self.db_path, self.settings, now, self.user.id)
 
     async def send_reviews(self, items):
         if not self.settings.review_channel_id or self.user is None:
@@ -250,179 +235,61 @@ def _history_since_day(channel, day: str):
     return channel.history(limit=None, after=start, oldest_first=False)
 
 
-def _empty_summary(stages, shortfall):
-    """One daily notice. Keep run totals separate from the multi-day candidate pool."""
-    deferred = len(deferred_scores(stages))
-    lines = ["No qualifying picks among scored jobs." if deferred else "No qualifying picks today."]
-    if sources := discovery_summary(stages):
-        lines.append(sources)
-    if summary := scoring_summary(stages):
-        lines.append(f"This run · {summary}")
-    if shortfall and (reason := shortfall.explain()):
-        lines.append(reason)
-    if deferred:
-        label = "posting" if deferred == 1 else "postings"
-        lines.append(f"Scoring for {deferred} {label} was deferred until the next nightly run.")
-    return "\n".join(lines)
+def _daily_notice(db_path, settings, now):
+    from jobagent import review_web
 
-
-async def deliver_daily(
-    channel: discord.TextChannel,
-    db_path: Path,
-    settings: DiscordSettings,
-    selection: DailySelection,
-    delivered: dict[int, str],
-    bot_id: int,
-) -> int:
-    if channel.id != settings.channel_id:
-        raise ValueError("Discord delivery requires the configured daily channel.")
-    current = {
-        f"Job Agent · {selection.date} · Job {pick.job_id}": pick
-        for pick in selection.picks
-    }
-    shown = await asyncio.to_thread(stretch_receipts, db_path, selection.date)
-    stretches = {
-        f"Job Agent · {selection.date} · Stretch {p.job_id}": p
-        for p in selection.stretches
-        if not current and not delivered and p.fit == 7 and p.job_id not in shown and len(shown) < p.rank <= 3
-    }
-    current.update(stretches)
-    superseded = {
-        f"Job Agent · {selection.date} · Job {job_id}": (job_id, url, message_id)
-        for job_id, url, message_id in await asyncio.to_thread(superseded_pick_deliveries, db_path, selection.date)
-    }
-    summary_key = f"Job Agent · {selection.date} · Daily slots"
-    keys = {*current, *superseded, summary_key}
-    recent = {}
-    async for message in _history_since_day(channel, selection.date):
-        if message.author.id == bot_id and message.embeds:
-            marker = message.embeds[0].footer.text
-            if marker in keys:
-                recent.setdefault(marker, message)
+    stages = read_stages(db_path, now.astimezone(settings.zone).date())
+    counts = stages["post"].counts
+    parts = []
+    if jobs := counts.get("picks"):
+        parts.append("1 job is ready." if jobs == 1 else f"{jobs} jobs are ready.")
+    if matches := counts.get("stretches"):
+        parts.append("1 close match is ready." if matches == 1 else f"{matches} close matches are ready.")
+    if due := len(outreach.inbox(db_path, now)):
+        parts.append("1 follow-up due." if due == 1 else f"{due} follow-ups due.")
+    if not parts:
+        lines = ["No matches today."]
+        if reason := counts.get("shortfall"):
+            lines.append(reason)
+        if deferred := len(deferred_scores(stages)):
+            label = "posting was" if deferred == 1 else "postings were"
+            lines.append(f"{deferred} {label} deferred until the next nightly run.")
+        return "\n".join(lines), _NO_MENTIONS
 
     try:
-        due = bool(await asyncio.to_thread(outreach.inbox, db_path))
-    except (sqlite3.Error, OSError):
-        due = False
-    sent = 0
-    for marker, pick in current.items():
-        linked = delivered.get(pick.job_id)
-        message = await _pick_message(channel, recent.get(marker), linked, marker, pick.url, bot_id)
-        embed = _pick_embed(pick, marker, stretch=marker in stretches)
-        show_contact = bool(pick.outreach and marker not in stretches and contacts.configured())
-        view = PickActions(db_path, settings)
-        if due:
-            view.history.style = discord.ButtonStyle.primary
-        if not show_contact:
-            view.remove_item(view.contact)
-        if message is None:
-            if linked is not None:
-                continue
-            message = await channel.send(
-                embed=embed,
-                view=view,
-                nonce=_nonce(channel.id, f"{marker} {pick.url}"),
-                allowed_mentions=_NO_MENTIONS,
-            )
-            sent += 1
-        elif (message.embeds[0].description != embed.description or message.embeds[0].title != embed.title
-              or _needs_tracker(message, show_contact)):
-            await message.edit(embed=embed, view=view, allowed_mentions=_NO_MENTIONS)
-        if marker in stretches:
-            await asyncio.to_thread(link_stretch_message, db_path, selection.date, pick.rank, pick.job_id, str(message.id))
-            shown[pick.job_id] = str(message.id)
-        elif linked is None:
-            await asyncio.to_thread(link_pick_message, db_path, pick.job_id, str(message.id))
+        port = review_web.access(db_path).port
+    except (OSError, ValueError):
+        port = review_web.DEFAULT_PORT
+    mentions = discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=settings.owner_id)],
+                                       replied_user=False)
+    return f"<@{settings.owner_id}> {' '.join(parts)}\nhttp://127.0.0.1:{port}/", mentions
 
-    for marker, (job_id, url, linked) in superseded.items():
-        message = await _pick_message(channel, recent.get(marker), linked, marker, url, bot_id)
-        if message is None:
+
+async def deliver_daily(channel, db_path: Path, settings: DiscordSettings, now: datetime, bot_id: int) -> str:
+    if channel.id != settings.channel_id:
+        raise ValueError("Discord delivery requires the configured daily channel.")
+    day = now.astimezone(settings.zone).date()
+    nonce = _nonce(channel.id, f"Job Agent · {day} · Daily notice")
+    # Discord's nonce window is short. Match our plain notice on this local day
+    # even if the follow-up count or port changed before recovery.
+    async for message in _history_since_day(channel, day.isoformat()):
+        if message.author.id != bot_id:
             continue
-        if message.embeds[0].description != _SUPERSEDED_NOTICE:
-            embed = message.embeds[0].copy()
-            embed.description = _SUPERSEDED_NOTICE
-            await message.edit(embed=embed, allowed_mentions=_NO_MENTIONS)
-        if linked is None:
-            await asyncio.to_thread(link_pick_message, db_path, job_id, str(message.id))
+        if getattr(message, "nonce", None) == nonce:
+            return str(message.id)
+        if message.created_at.astimezone(settings.zone).date() != day:
+            continue
+        if (message.content.startswith("No matches today.") or
+                message.content.startswith(f"<@{settings.owner_id}> ") and "\nhttp://127.0.0.1:" in message.content):
+            return str(message.id)
 
-    count = len(set(delivered) | {p.job_id for p in selection.picks})
-    if count:
-        summary_text = f"Ranked picks today · {count}"
-    else:
-        stages = await asyncio.to_thread(read_stages, db_path, date.fromisoformat(selection.date))
-        summary_text = _empty_summary(stages, selection.shortfall)
-        if shown:
-            label = "stretch" if len(shown) == 1 else "stretches"
-            summary_text = f"**{len(shown)} verified {label} shown separately · 7/10 fit**\n" + summary_text
-    summary = discord.Embed(
-        title=f"Daily shortlist · {selection.date}",
-        description=summary_text,
-    ).set_footer(text=summary_key)
-    tracker = TrackerActions(db_path, settings)
-    if due:
-        tracker.history.style = discord.ButtonStyle.primary
-    previous_summary = recent.get(summary_key)
-    if previous_summary is not None:
-        if previous_summary.embeds[0].description != summary.description or _needs_tracker(previous_summary):
-            await previous_summary.edit(embed=summary, view=tracker, allowed_mentions=_NO_MENTIONS)
-    elif not count:
-        await channel.send(embed=summary, view=tracker,
-                           nonce=_nonce(channel.id, summary_key), allowed_mentions=_NO_MENTIONS)
-    return sent
-
-
-async def _pick_message(
-    channel: discord.TextChannel, recent: discord.Message | None, linked: str | None,
-    marker: str, url: str, bot_id: int,
-) -> discord.Message | None:
-    message = recent
-    if linked is not None and (message is None or str(message.id) != linked):
-        try:
-            message = await channel.fetch_message(int(linked))
-        except discord.NotFound:
-            return None
-    if message is None or message.author.id != bot_id or not message.embeds:
-        return None
-    embed = message.embeds[0]
-    return message if embed.footer.text == marker and embed.url == url else None
+    content, mentions = await asyncio.to_thread(_daily_notice, db_path, settings, now)
+    message = await channel.send(content=content, nonce=nonce, allowed_mentions=mentions)
+    return str(message.id)
 
 
 def _nonce(channel_id: int, marker: str) -> str:
     return blake2s(f"{channel_id} {marker}".encode(), digest_size=12).hexdigest()
-
-
-def _pick_embed(pick: Pick, marker: str, *, stretch: bool = False) -> discord.Embed:
-    mode = f" · {pick.work_mode.title()}" if pick.work_mode else ""
-    work, separator, fit = pick.reason.partition(" Fit: ")
-    reasons = [_display(work, 160), "Fit: " + _display(fit, 240)] if separator else [_display(pick.reason, 300)]
-    quotes = [f"“{_display(quote, 250)}”" for quote in pick.evidence[:2]]
-    if stretch:
-        reasons = ["**Gap** · " + _display(pick.reason, 300)]
-        quotes = []
-    prefix = "Stretch " if stretch else ""
-    scores = (
-        f"Work alignment {pick.work_alignment}/10 · Resume fit {pick.fit}/10"
-        if pick.work_alignment is not None else f"Saved fit {pick.fit}/10"
-    )
-    return discord.Embed(
-        title=f"{_display(pick.company, 80)} · {_display(pick.title, 170)}",
-        url=pick.url,
-        description="\n".join([
-            f"**{prefix}#{pick.rank} · {_TRACK_NAMES[pick.track]}**",
-            scores,
-            *([pick.age_label] if pick.age_label else []),
-            *([pick.market_label] if pick.market_label else []),
-            *([_display(pick.pay_label, 220)] if pick.pay_label else []),
-            f"{_display(pick.location or 'Location unavailable', 250)}{mode}",
-            f"{_display(pick.ats.title(), 40)} · {pick.effort.title()} effort",
-            "",
-            *reasons,
-            *(["Double-check the résumé evidence for this role."] if pick.review_flag else []),
-            *quotes,
-            *(["Source: [Himalayas](https://himalayas.app) · The feed dates jobs by last update."]
-              if pick.source == "himalayas" else []),
-        ]),
-    ).set_footer(text=marker)
 
 
 def _display(value: str, limit: int) -> str:
@@ -436,14 +303,6 @@ async def _owner_only(interaction: discord.Interaction, settings: DiscordSetting
         return True
     await interaction.response.send_message("This feedback is reserved for the job agent owner.", ephemeral=True)
     return False
-
-
-def _needs_tracker(message, show_contact=False):
-    rows = getattr(message, "components", None)
-    if rows is None:
-        return False
-    controls = {getattr(b, "custom_id", None) for row in rows for b in getattr(row, "children", ())}
-    return "jobagent:log-links" not in controls or ("jobagent:contact" in controls) != show_contact
 
 
 class ApplicationForm(discord.ui.Modal, title="Log completed applications"):
@@ -473,9 +332,9 @@ class ScoreForm(discord.ui.Modal, title="Rate this job"):
     work = discord.ui.TextInput(label="Work alignment (1–10)", max_length=2)
     fit = discord.ui.TextInput(label="Documented résumé fit (1–10)", max_length=2)
 
-    def __init__(self, path, settings, message_id):
+    def __init__(self, path, settings, job_id):
         super().__init__(timeout=300)
-        self.path, self.settings, self.message_id = path, settings, message_id
+        self.path, self.settings, self.job_id = path, settings, job_id
 
     async def interaction_check(self, interaction):
         return await _owner_only(interaction, self.settings)
@@ -484,7 +343,7 @@ class ScoreForm(discord.ui.Modal, title="Rate this job"):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             w, f = int(self.work.value), int(self.fit.value)
-            saved = await asyncio.to_thread(applications.rate_card, self.path, self.message_id, w, f)
+            saved = await asyncio.to_thread(applications.rate_card, self.path, self.job_id, w, f)
             reply = (f"Saved your scores · work {w}/10 · résumé fit {f}/10. Application status unchanged."
                      if saved else "This message is not linked to a saved job.")
         except ValueError:
@@ -632,11 +491,11 @@ def _contact_text(lead, index=0):
 
 
 class ContactReceipt(discord.ui.View):
-    """Short-lived private controls. The persistent daily Contact button reopens saved state."""
+    """Short-lived private controls. Contact on an existing card reopens saved state."""
 
-    def __init__(self, db_path, settings, message_id, lead, index=0):
+    def __init__(self, db_path, settings, job_id, lead, index=0):
         super().__init__(timeout=600)
-        self.db_path, self.settings, self.message_id = db_path, settings, message_id
+        self.db_path, self.settings, self.job_id = db_path, settings, job_id
         self.lead, self.index = lead, index
         self.profile = lead.choices()[index].profile
         if not lead.alternatives:
@@ -659,7 +518,7 @@ class ContactReceipt(discord.ui.View):
     async def record(self, interaction, button):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            saved = await asyncio.to_thread(contacts.mark_contacted, self.db_path, self.message_id, self.profile)
+            saved = await asyncio.to_thread(contacts.mark_contacted, self.db_path, self.job_id, self.profile)
             note = "Contact recorded. No message was sent." if saved else "Already marked or the suggestion changed."
         except (OSError, sqlite3.Error):
             note = "Could not save this contact."
@@ -668,14 +527,14 @@ class ContactReceipt(discord.ui.View):
     @discord.ui.button(label="Alternative", row=0)
     async def switch(self, interaction, button):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await _open_contact(interaction, self.db_path, self.settings, self.message_id,
+        await _open_contact(interaction, self.db_path, self.settings, self.job_id,
                             self.lead.choices()[1-self.index].profile)
 
     async def feedback(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         choice = self.menu.values[0]
         try:
-            saved = await asyncio.to_thread(outreach.record, self.db_path, self.message_id, self.profile,
+            saved = await asyncio.to_thread(outreach.record, self.db_path, self.job_id, self.profile,
                                             choice, str(interaction.id))
             note = "Contact feedback saved." if saved else "Already saved or the suggestion changed."
             if saved and choice in outreach.REMOVE:
@@ -687,7 +546,7 @@ class ContactReceipt(discord.ui.View):
     async def draft(self, interaction, channel):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            data = await asyncio.to_thread(drafts.prepare, self.db_path, self.message_id, self.profile, self.settings.zone)
+            data = await asyncio.to_thread(drafts.prepare, self.db_path, self.job_id, self.profile, self.settings.zone)
             subject = data["subject"] + "\n\n" if channel == "email" else ""
             fact = f" · résumé fact {_display(data['fact'], 64)}" if data["fact"] else ""
             body = _display(data[channel], 1500) if channel == "connection" else "\n".join(
@@ -710,16 +569,16 @@ class ContactReceipt(discord.ui.View):
         await self.draft(interaction, "email")
 
 
-async def _open_contact(interaction, path, settings, mid, preferred=None):
+async def _open_contact(interaction, path, settings, job_id, preferred=None):
     view = None
     try:
-        lead, = await asyncio.to_thread(contacts.research, path, [mid], settings.zone)
+        lead, = await asyncio.to_thread(contacts.research, path, [job_id], settings.zone)
         index = next((i for i, p in enumerate(lead.choices()) if p.profile == preferred), 0)
         if lead.profile:
-            view = ContactReceipt(path, settings, mid, lead, index)
+            view = ContactReceipt(path, settings, job_id, lead, index)
             person = lead.choices()[index]
             if person.category:
-                await asyncio.to_thread(outreach.record, path, mid, person.profile, "reviewed", str(interaction.id))
+                await asyncio.to_thread(outreach.record, path, job_id, person.profile, "reviewed", str(interaction.id))
             content = _contact_text(person, index)
         else:
             content = _contact_text(lead)
@@ -729,38 +588,51 @@ async def _open_contact(interaction, path, settings, mid, preferred=None):
 
 
 class PickActions(TrackerActions):
+    async def job(self, interaction):
+        try:
+            job_id = await asyncio.to_thread(card_job, self.db_path, interaction.message.id)
+        except sqlite3.Error:
+            await interaction.response.send_message("Could not open this pick. Please try again.", ephemeral=True)
+            return None
+        if job_id is None:
+            await interaction.response.send_message("This message is not linked to a saved daily pick.", ephemeral=True)
+        return job_id
+
     @discord.ui.button(label="Contact", custom_id="jobagent:contact", row=1)
     async def contact(self, interaction, button):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await _open_contact(interaction, self.db_path, self.settings, interaction.message.id)
+        if (job_id := await self.job(interaction)) is not None:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            await _open_contact(interaction, self.db_path, self.settings, job_id)
 
     @discord.ui.button(label="Applied", style=discord.ButtonStyle.success, custom_id="jobagent:applied", row=0)
     async def applied(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await _record(interaction, self.db_path, interaction.message.id, "applied")
+        if (job_id := await self.job(interaction)) is not None:
+            await _record(interaction, self.db_path, job_id, "applied")
 
     @discord.ui.button(label="Skip", style=discord.ButtonStyle.secondary, custom_id="jobagent:skip", row=0)
     async def skip(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_message(
-            "Choose a skip reason.",
-            view=SkipReasons(self.db_path, self.settings, interaction.message.id),
-            ephemeral=True,
-        )
+        if (job_id := await self.job(interaction)) is not None:
+            await interaction.response.send_message(
+                "Choose a skip reason.", view=SkipReasons(self.db_path, self.settings, job_id), ephemeral=True,
+            )
 
     @discord.ui.button(label="Later", style=discord.ButtonStyle.primary, custom_id="jobagent:later", row=0)
     async def later(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await _record(interaction, self.db_path, interaction.message.id, "later")
+        if (job_id := await self.job(interaction)) is not None:
+            await _record(interaction, self.db_path, job_id, "later")
 
     @discord.ui.button(label="Rate", custom_id="jobagent:rate", row=1)
     async def rate(self, interaction, button):
-        await interaction.response.send_modal(ScoreForm(self.db_path, self.settings, interaction.message.id))
+        if (job_id := await self.job(interaction)) is not None:
+            await interaction.response.send_modal(ScoreForm(self.db_path, self.settings, job_id))
 
 
 class SkipReasons(discord.ui.View):
-    def __init__(self, db_path: Path, settings: DiscordSettings, message_id: int) -> None:
+    def __init__(self, db_path: Path, settings: DiscordSettings, job_id: int) -> None:
         super().__init__(timeout=180)
         self.db_path = db_path
         self.settings = settings
-        self.message_id = message_id
+        self.job_id = job_id
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await _owner_only(interaction, self.settings)
@@ -772,9 +644,9 @@ class SkipReasons(discord.ui.View):
     async def choose(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         reason = select.values[0]
         if reason == "other":
-            await interaction.response.send_modal(SkipNote(self.db_path, self.settings, self.message_id))
+            await interaction.response.send_modal(SkipNote(self.db_path, self.settings, self.job_id))
         elif reason in _SKIP_REASONS:
-            await _record(interaction, self.db_path, self.message_id, "skip", reason=reason)
+            await _record(interaction, self.db_path, self.job_id, "skip", reason=reason)
         else:
             await interaction.response.send_message("Choose one of the listed skip reasons.", ephemeral=True)
 
@@ -782,11 +654,11 @@ class SkipReasons(discord.ui.View):
 class SkipNote(discord.ui.Modal, title="Other skip reason"):
     note = discord.ui.TextInput(label="Reason", style=discord.TextStyle.paragraph, max_length=500)
 
-    def __init__(self, db_path: Path, settings: DiscordSettings, message_id: int) -> None:
+    def __init__(self, db_path: Path, settings: DiscordSettings, job_id: int) -> None:
         super().__init__(timeout=180)
         self.db_path = db_path
         self.settings = settings
-        self.message_id = message_id
+        self.job_id = job_id
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await _owner_only(interaction, self.settings)
@@ -796,13 +668,13 @@ class SkipNote(discord.ui.Modal, title="Other skip reason"):
         if not note:
             await interaction.response.send_message("Enter a reason to skip this pick.", ephemeral=True)
             return
-        await _record(interaction, self.db_path, self.message_id, "skip", reason="other", note=note[:500])
+        await _record(interaction, self.db_path, self.job_id, "skip", reason="other", note=note[:500])
 
 
 async def _record(
     interaction: discord.Interaction,
     db_path: Path,
-    message_id: int,
+    job_id: int,
     action: str,
     *,
     reason: str | None = None,
@@ -813,7 +685,7 @@ async def _record(
         result = await asyncio.to_thread(
             save_discord_feedback,
             db_path,
-            message_id=str(message_id),
+            job_id=job_id,
             interaction_id=str(interaction.id),
             action=action,
             reason=reason,

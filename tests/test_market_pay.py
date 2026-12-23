@@ -8,7 +8,6 @@ import pytest
 
 from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, connect_db, initialize_db, read_stored_jobs, save_job_score, save_jobs
-from jobagent.discord_bot import _pick_embed
 from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
@@ -190,7 +189,7 @@ def test_all_filters_apply_to_unscored_scored_and_pending_deliveries(database, c
     result = select_daily(database, cfg, set(), now=now)
     assert {pick.job_id for pick in result.picks} == {1, 6}
     crossing = next(pick for pick in result.picks if pick.job_id == 1)
-    assert "range crosses" in _pick_embed(crossing, "test").description
+    assert "range crosses" in crossing.pay_label
     assert main(["--data-dir", str(database.parent), "select", "--config", str(cfg)]) == 0
     assert "Base pay undisclosed" in capsys.readouterr().out
 

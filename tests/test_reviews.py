@@ -69,8 +69,8 @@ def test_unshown_eligible_examples_only_no_repeat_or_extra_search(database, add,
     for i in range(1, 9):
         add(i, fit=7)
     with connect_db(database) as db:
-        db.execute("INSERT INTO picks VALUES(1,?,'da',1,'77',?)", (DAY.isoformat(), SCORE_REVISION))
-        db.execute("INSERT INTO stretch_picks VALUES(2,?,1,'78')", (DAY.isoformat(),))
+        db.execute("INSERT INTO picks VALUES(1,?1,'da',1,'77',?2,?1)", (DAY.isoformat(), SCORE_REVISION))
+        db.execute("INSERT INTO stretch_picks VALUES(2,?1,1,'78',?1)", (DAY.isoformat(),))
         db.execute("INSERT INTO feedback(job_id,action) VALUES(3,'skip'),(4,'applied'),(5,'later')")
         db.execute("INSERT INTO card_ratings VALUES(6,9,5,'yesterday',8,6)")
         db.execute("INSERT INTO job_availability SELECT id,url,'closed','closed',url,1,2 FROM jobs WHERE id=7")
@@ -268,7 +268,7 @@ def test_service_with_configured_reviews_restarts_without_reposting_or_scoring(
     login = AsyncMock()
     main_send = AsyncMock(side_effect=AssertionError("replayed recommendations"))
     monkeypatch.setattr(service.JobAgentBot, "login", login)
-    monkeypatch.setattr(service.JobAgentBot, "send_selection", main_send)
+    monkeypatch.setattr(service.JobAgentBot, "send_daily", main_send)
     monkeypatch.setattr(service.JobAgentBot, "send_reviews", send)
     settings = DiscordSettings("fixture", 100, 101, review_channel_id=102)
     for _ in range(2):

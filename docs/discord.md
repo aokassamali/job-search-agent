@@ -2,10 +2,10 @@
 
 ## Create and install the bot
 
-1. Create a private Discord server for the agent and add a regular text channel named `#daily`. Picks include a brief fit explanation based on your scoring profile.
+1. Create a private Discord server for the agent and add a regular text channel named `#daily`. The daily notice contains counts and a local link. Job descriptions, contact details and access keys stay out of it.
 2. Open the [Discord Developer Portal](https://discord.com/developers/applications), choose **New Application**, and name it **Job Search Agent**. On **General Information**, leave **Interactions Endpoint URL** blank. The bot receives button clicks through the Discord Gateway.
 3. On **Bot**, use **Reset Token** to generate and copy the bot token. Keep the token in your local `.env`. Use the default disabled settings for privileged intents.
-4. On **Installation**, enable **Guild Install** and choose **Discord Provided Link**. Under **Default Install Settings → Guild Install**, add the `bot` scope. Grant **View Channel**, **Send Messages**, **Embed Links**, and **Read Message History**. Save the settings, open the install link, and choose **Add to Server** for the server you created. If you set channel-specific permissions, grant the bot the same four permissions in `#daily`.
+4. On **Installation**, enable **Guild Install** and choose **Discord Provided Link**. Under **Default Install Settings → Guild Install**, add the `bot` scope. Grant **View Channel**, **Send Messages**, **Embed Links**, and **Read Message History**. Save the settings, open the install link, and choose **Add to Server** for the server you created. The daily channel needs View Channel, Send Messages and Read Message History. Health and practice also need Embed Links.
 5. In the Discord desktop app, open **User Settings → Advanced → Developer Mode**. Right-click your own profile in the server member list and choose **Copy User ID**. Right-click `#daily` and choose **Copy Channel ID**.
 
 [Discord bot setup](https://docs.discord.com/developers/quick-start/getting-started) · [Copying Discord IDs](https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID)
@@ -29,27 +29,39 @@ DISCORD_OWNER_ID=your_numeric_user_id
 DISCORD_DAILY_CHANNEL_ID=your_numeric_daily_channel_id
 ```
 
-## Post and check feedback
+## Morning delivery
 
-After fetching and scoring jobs, save your shortlist and start the bot.
+At 07:00 Pacific the scheduler rechecks the shortlist and saves delivery in SQLite. The application board can show the jobs immediately. Contact preparation gets up to 60 seconds before the bot sends one plain message to `#daily`. For example, with three jobs and two follow-ups due, the notice looks like this.
+
+```text
+<@101> 3 jobs are ready. 2 follow-ups due.
+http://127.0.0.1:8791/
+```
+
+The mention is limited to the configured owner. A zero count is omitted. If only verified stretches qualify, the notice calls them close matches. Follow-ups alone also trigger a mention. With nothing to report the bot sends **No matches today.** without a mention, followed by any shortfall or deferred scoring explanation.
+
+The link uses the saved local review port, or 8791 by default. It contains no access key. **This milestone changes delivery only.** The shared site and Today page are still pending. For now, use the [local application board](outreach.md#daily-use) to see delivered jobs. The review desk still uses its own private sign-in.
+
+`jobagent status` shows the separate `post`, `contacts` and `notify` steps for a scheduled run. If Discord is offline, the jobs remain delivered. The scheduler retries the notice after 15 minutes during the same local day. It uses the saved message ID, a stable nonce and recent bot messages to avoid duplicates. It can recover earlier picks without sending a backlog of daily notices.
+
+### Manual delivery
+
+After fetching and scoring jobs, run these commands in WSL.
 
 ```sh
 uv run --locked jobagent select
 uv run --locked --env-file .env jobagent post
 ```
 
-Leave the bot command running while using the buttons. You can stop the model server after scoring finishes. `post` sends the saved picks for the configured local day to `#daily`. An empty shortlist produces a single summary. If you have yet to fetch, `uv run --locked jobagent init` creates a database for an empty-channel smoke test.
+`post` publishes today's picks, sends the notice if needed and listens for existing buttons until you press Ctrl+C. If the service is already running, use `jobagent post --once` with the same environment to refresh local picks and exit. Neither command creates or edits job cards. A repeat run leaves a successful notice alone.
 
-Each pick has **Applied**, **Skip**, and **Later** buttons. Choose a reason after clicking Skip. If you choose **Other**, enter a note. The confirmation is only visible to you. `uv run --locked jobagent status` shows the feedback row count. Only the configured owner can record feedback in the configured channel.
-
-Stop the manual bot with Ctrl+C before installing the scheduled service. For a manual scoring update, rerun `triage` and `select`, then restart `post`. It updates existing cards for today's retained picks, marks superseded cards, and posts new picks. Feedback on an earlier card stays linked to its original job.
-
-The scheduled service listens for button clicks around the clock while the PC is running. For health reports, create a second private text channel such as `#board`, give the bot the same four channel permissions, and put its numeric ID in `DISCORD_BOARD_CHANNEL_ID` in `.env`. Leaving the value blank keeps health reports local. See the [WSL scheduling guide](scheduling.md).
+For health reports, create a second private text channel such as `#board`, grant the four permissions above and put its numeric ID in `DISCORD_BOARD_CHANNEL_ID` in `.env`. Leaving the value blank keeps health reports local. See the [WSL scheduling guide](scheduling.md).
 
 ## Application history and ratings
 
-The existing bot needs no new permissions. Restart the updated service. The next daily delivery includes the new controls. To refresh today's retained picks immediately, run `uv run --offline --no-sync --env-file .env jobagent post --once`. This also runs normal selection and can send newly available picks. It exits after delivery.
+Buttons on earlier cards still work while the service or manual listener is running. Only the owner can use them in the daily channel. The bot uses the original message ID to find the job. Older deliveries retain the original local date. New ones record the UTC delivery time.
 
+- **Skip** opens a reason picker. Choose **Other** to add a note. **Later** keeps the decision open.
 - **Applied** logs the job on the card after you submit it. You can follow a **Later** click with **Applied**.
 - **Log links** opens a private form. Paste public job pages, one per line, up to 4,000 characters in total. Submit only jobs you applied to. The confirmation counts new and repeated links. If one line is invalid, correct that line and submit the whole batch again.
 - **History** shows five per page, newest first, including previous Applied clicks. Dates use your computer's local time when logged. Until a source matches an external link, history shows its site and link. The CLI export includes long URLs that do not fit in the Discord preview.
@@ -77,7 +89,7 @@ For one posting at a time, use the [local review desk](reviews.md#local-review-d
 
 1. In your private Discord server create a regular text channel such as `#job-reviews`. Use a separate channel from daily recommendations and run health. Give the same bot View Channel, Read Message History, Send Messages and Embed Links. Enable Developer Mode in Discord settings if needed, then right-click the channel and copy its ID.
 2. In the WSL clone run `nano .env` and add `DISCORD_REVIEW_CHANNEL_ID=123456789012345678` using the actual channel ID. Save with Ctrl+O, Enter, Ctrl+X. Keep the existing owner ID, token and other settings.
-3. Restart the updated service with `systemctl --user restart jobagent.service`. If today's scheduled digest already succeeded, the next service check can send today's reviews. Otherwise expect them after the morning digest. No extra bot, subscription or model server is required.
+3. Restart the updated service with `systemctl --user restart jobagent.service`. After today's local delivery succeeds, the service can send today's reviews on its next check. No extra bot, subscription or model server is required.
 
 Only the owner can use these controls in the configured review channel. The company, role, location, source credit and excerpts are visible to everyone permitted to read that channel. The full text, checked link and modal responses appear privately and pass through Discord. Use the terminal if you prefer to keep reviews entirely in WSL.
 
@@ -111,9 +123,9 @@ On the first restart with schema 24, the bot keeps job ratings, valid qualificat
 
 For particularly revealing examples, tap **Show résumé excerpts** before answering. This sends short excerpts from your local profile to Discord in an owner-only reply. Choose one bullet from the menu, then press Supported or Partial. The bot suggests the closest text matches first. It only saves your explicit choice. You can label support without sending any résumé text to Discord. Back or Requirements lets you revise an answer. Relink a bullet when revising a supported or partial answer. Missing and Skip clear any link.
 
-Aim for at least two judgments on 120 jobs. An all-skipped set leaves room for a new one. Short or unclear postings may have too little usable text. Requirements also lets you add checks to an independently rated job that did not receive an automatic invitation. The queue never blocks on optional checks. If a job has since appeared on a recommendation card, earlier blind judgments are preserved but further checks are disabled.
+Aim for at least two judgments on 120 jobs. An all-skipped set leaves room for a new one. Short or unclear postings may have too little usable text. Requirements also lets you add checks to an independently rated job that did not receive an automatic invitation. The queue never blocks on optional checks. If a job has since been delivered as a recommendation, earlier blind judgments are preserved but further checks are disabled.
 
-You can still review an earlier card after the next day starts. It counts for the day it was drawn. A practice rating or pass stays separate from an application. Log any actual application using the daily channel. The [evaluation guide](reviews.md) explains how to check progress and export labels.
+You can still review an earlier card after the next day starts. It counts for the day it was drawn. A practice rating or pass stays separate from an application. Log actual applications on the local board or with `jobagent applied`. The [evaluation guide](reviews.md) explains how to check progress and export labels.
 
 ## Private contact research
 
@@ -131,16 +143,16 @@ uv run --offline --no-sync --env-file .env jobagent contacts
 uv run --offline --no-sync --env-file .env jobagent contacts --contracts
 ~~~
 
-The first command shows configured providers, UTC counts and up to three recent outcomes without provider calls or personal details. The optional second command spends only capped Monid discovery and inspection requests. It validates the current free price and input shape without running a search, looking up a person or calling Exa. The service uses the same environment file. To refresh today's eligible cards immediately, use the existing one-time post command. It can also deliver previously unsent picks.
+The first command shows configured providers, UTC counts and up to three recent outcomes without provider calls or personal details. The optional second command spends only capped Monid discovery and inspection requests. It validates the current free price and input shape without running a search, looking up a person or calling Exa. The service uses the same environment file. To refresh today's eligible picks, use the one-time post command. It can also deliver picks that became available later.
 
-- The bot saves the cards first and then looks for a primary contact and, when justified, one alternative with a different reason. It skips stretches, undated jobs and jobs older than seven days. A failed lookup leaves the job in place.
-- Click **Contact** for a private Discord reply. Verify the current employer and function on the linked profile. A title match alone cannot establish who owns the opening. The suggested question draws on posting topics. Send your own outreach separately.
+- The agent saves the local picks first and then looks for a primary contact and, when justified, one alternative with a different reason. It skips stretches, undated jobs and jobs older than seven days. A failed lookup leaves the job in place.
+- Use **Check contacts** on the board. On an existing Discord card, **Contact** opens a private reply. Verify the current employer and function on the linked profile. A title match alone cannot establish who owns the opening. The suggested question draws on posting topics. Send your own outreach separately.
 - Use **Alternative**, **Connection**, **LinkedIn DM** or **Email draft**. Check the claims and edit the copy in your own composer. A private reply can include one approved résumé sentence. Use the dashboard for locally editable drafts. The correction menu records person, department, employer, alumni and draft feedback separately. Reopen **Contact** after a correction or private-panel expiry.
 - After reaching out, click **Mark contacted** in the private reply. That profile will be suppressed across jobs. This records a receipt locally and does not mark an application, score the job or send a message.
-- **History** also opens the private follow-up queue. A highlighted History button on a newly delivered card indicates a pending reminder at delivery. The list refreshes when opened. Snooze, dismiss, close or record a reply or a manual follow-up. Nothing goes to a contact. The [local board](outreach.md#daily-use) offers more outcomes and lets you record an outreach channel.
+- **History** also opens the private follow-up queue. The daily notice includes the number due when sent. The list refreshes when opened. Snooze, dismiss, close or record a reply or a manual follow-up. Nothing goes to a contact. The [local board](outreach.md#daily-use) offers more outcomes and lets you record an outreach channel.
 - Contact eligibility is checked again on click. Closed, unverified and skipped jobs are ineligible. An expired availability check triggers a fresh link check. A lookup can return no supported match.
 
-Search requests contain a public employer name and locally selected role topics. Profile and email checks can send a public profile URL to Monid. The résumé, application history, job description and credentials for other services stay out of these requests. The owner sees profile information through Discord. SQLite caches suggestions for 24 hours, a miss for six hours and a provider failure for one hour. The next delivery after seven days clears old contact details, keeping the marked profile URL and timestamp to prevent repeats.
+Search requests contain a public employer name and locally selected role topics. Profile and email checks can send a public profile URL to Monid. The résumé, application history, job description and credentials for other services stay out of these requests. The owner can review profiles on the board or privately through existing Discord controls. SQLite caches suggestions for 24 hours, a miss for six hours and a provider failure for one hour. The next delivery after seven days clears old contact details, keeping the marked profile URL and timestamp to prevent repeats.
 
 The agent reserves calls in SQLite before each request, including failed requests. Limits per UTC day in one database are three [Exa Lite people searches](https://exa.ai/docs/pricing), three Monid searches, six profile reads and three optional email checks. Metadata requests and asynchronous status checks have separate caps. Exa usage draws on the account's credits. Use a free Starter account if you want to avoid paid credit usage. The agent cannot see usage by your other applications.
 

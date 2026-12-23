@@ -10,12 +10,15 @@ from pathlib import Path
 from time import monotonic
 from zoneinfo import ZoneInfo
 
-from jobagent.db import SCORE_REVISION, connect_db
+from jobagent.db import SCORE_REVISION, connect_db, stage_lock
+from jobagent.pipeline import contacts
 from jobagent.pipeline.discovery import fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_session, load_filter_policy, schedule_timezone
 from jobagent.pipeline.freshness import row_age
-from jobagent.pipeline.selection import select_daily, selection_pool, selection_rules, verify_finalists
+from jobagent.pipeline.selection import (
+    delivery_picks, save_delivery, select_daily, selection_pool, selection_rules, verify_finalists,
+)
 from jobagent.pipeline.ranking import ranking_note
 from jobagent.pipeline.triage import triage_database
 from jobagent.providers.server import model_server
@@ -25,6 +28,7 @@ from jobagent.sources.hiringcafe_mcp import MAX_REQUESTS_PER_DAY, HiringCafeFeed
 
 
 RETRY = timedelta(minutes=15)
+CONTACT_WAIT = 60
 
 
 @dataclass(frozen=True)
@@ -200,6 +204,45 @@ class Night:
             # A failed external operation stays retryable. Process cancellation leaves "running".
             result = Result("failed", self.stages[name].counts, str(error) or type(error).__name__)
         return self.save(name, result)
+
+    async def morning(self, config, zone, notify, *, target_companies=frozenset(), manual=False):
+        """Share the same delivery and notification receipts with a concurrent manual post."""
+        async def post(previous):
+            now = self.clock()
+            as_of = min(now, datetime.combine(self.day, time.max, zone))
+            selection, _ = await asyncio.to_thread(delivery_picks, self.db, config, now=as_of, live_at=now,
+                                                   target_companies=target_companies)
+            counts = await asyncio.to_thread(save_delivery, self.db, selection, self.clock())
+            return Result(counts=counts)
+
+        async def prepare_contacts(previous):
+            try:
+                await asyncio.wait_for(asyncio.to_thread(contacts.warm, self.db, self.clock(), zone),
+                                       timeout=CONTACT_WAIT)
+            except Exception as error:
+                return Result("partial", error=f"Contact lookup incomplete ({type(error).__name__}).")
+            return Result()
+
+        async def send(previous):
+            message = await notify(self.clock())
+            return Result(counts={"message": message})
+
+        with ExitStack() as stack:
+            await asyncio.to_thread(stack.enter_context, stage_lock(self.db, "delivery"))
+            self.stages = read_stages(self.db, self.day)
+            delivered = await self.step("post", post, refresh=manual)
+            # A pre-27 post with a sent count already included Discord delivery.
+            if delivered.status != "succeeded" or "sent" in delivered.counts:
+                return delivered
+            if notify is None or self.clock().astimezone(zone).date() != self.day:
+                return delivered
+            previous = self.stages.get("notify")
+            if manual or not previous:
+                await self.step("contacts", prepare_contacts, refresh=manual)
+            if self.clock().astimezone(zone).date() != self.day:
+                return delivered
+            retry = manual and previous is not None and previous.status != "succeeded"
+            return await self.step("notify", send, refresh=retry)
 
 
 class Pipeline:
@@ -414,13 +457,15 @@ class Pipeline:
             counts["ranking"] = selection.ranking
         return Result(counts=counts)
 
-    async def tick(self, deliver, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
+    async def tick(self, notify, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
         now = clock()
         schedule = self.schedule
         day = schedule.cycle(now)
-        recovered = await self.post_saved_before(day, deliver, report, clock)
+        recovered = await self.post_saved_before(day, report, clock)
         night = Night(self.db, day, clock)
-        if night.stages.get("post", Stage("pending")).status != "succeeded":
+        posted = night.stages.get("post", Stage("pending")).status == "succeeded"
+        ready = posted and night.stages.get("notify", Stage("pending")).status != "succeeded"
+        if not posted:
             # Before the next night starts, a pending digest retains its original local date.
             as_of = min(now, datetime.combine(day, time.max, schedule.zone).astimezone(UTC))
             morning = datetime.combine(day, schedule.post, schedule.zone).astimezone(UTC)
@@ -434,18 +479,16 @@ class Pipeline:
                 refresh = bool(prior and (complete and prior.status == "partial" or
                                self.local_first and prior.status == "succeeded" and self.vacancies(as_of)[1] > 0))
                 selected = await night.step("select", lambda _: self.select(as_of, complete), refresh=refresh)
-                if selected.status == "succeeded" and clock() >= morning and schedule.cycle(clock()) == day:
-                    async def post(previous):
-                        sent = await deliver(as_of)
-                        return Result(counts={"sent": sent, "picks": selected.counts["picks"]})
-
-                    await night.step("post", post)
+                ready = selected.status == "succeeded" and clock() >= morning and schedule.cycle(clock()) == day
+        if ready:
+            await night.morning(self.config, schedule.zone, notify, target_companies={b.name for b in self.boards})
 
         await update_health(night, schedule, report)
-        # An optional practice-channel outage cannot fail or replay a delivered shortlist.
-        return recovered and all(stage.status == "succeeded" for name, stage in night.stages.items() if name != "reviews")
+        # Optional contacts and practice reviews cannot fail a delivered shortlist.
+        return recovered and all(stage.status == "succeeded" for name, stage in night.stages.items()
+                                 if name not in ("reviews", "contacts"))
 
-    async def post_saved_before(self, today, deliver, report, clock):
+    async def post_saved_before(self, today, report, clock):
         # Reserving a daily rank excludes it from future selection. Recover real saved
         # picks under their own date even when the next night began during downtime.
         with connect_db(self.db, read_only=True) as conn:
@@ -466,11 +509,8 @@ class Pipeline:
                         counts["ranking"] = note
                 night.save("select", Result(counts=counts))
 
-            async def post(previous):
-                sent = await deliver(datetime.combine(day, time.max, self.schedule.zone))
-                return Result(counts={"sent": sent, "picks": count})
-
-            result = await night.step("post", post)
+            result = await night.morning(self.config, self.schedule.zone, None,
+                                         target_companies={b.name for b in self.boards})
             await update_health(night, self.schedule, report)
             if result.status != "succeeded":
                 return False
@@ -567,7 +607,7 @@ def health_line(night: Night, schedule: Schedule) -> str:
                 summary.append(selected.counts["shortfall"])
         if selected.counts.get("ranking"):
             summary.append(selected.counts["ranking"])
-    for name in ("local", "fetch", "triage", "fallback", "select", "post"):
+    for name in ("local", "fetch", "triage", "fallback", "select", "post", "notify"):
         stage = stages.get(name)
         if stage and stage.error:
             summary.append(f"{name} {stage.status} · {' '.join(stage.error.split())[:240]}")
@@ -584,7 +624,7 @@ def health_line(night: Night, schedule: Schedule) -> str:
         zero &= zero_sources(history)
     if zero:
         summary.append("zero openings 3 days running at " + ", ".join(sources[key]["name"] for key in sorted(zero)))
-    start = datetime.fromisoformat((stages.get("local") or fetch).started)
+    start = datetime.fromisoformat((stages.get("local") or stages.get("fetch") or stages["post"]).started)
     scheduled = datetime.combine(night.day, schedule.nightly, schedule.zone).astimezone(UTC)
     if start - scheduled >= RETRY:
         summary.append(f"missed nightly start · caught up at {start.astimezone(schedule.zone):%H:%M %Z}")

@@ -126,7 +126,7 @@ def test_cli_stdin_csv_and_separate_explicit_ratings(database, postings, capsys,
     job = replace(Job(**postings[0]), company="=INERT()", url=JOB)
     save_jobs(database, [job])
     with connect_db(database) as conn:
-        conn.execute("INSERT INTO stretch_picks VALUES(1,'2026-12-17',1,'123')")
+        conn.execute("INSERT INTO stretch_picks VALUES(1,'2026-12-17',1,NULL,'2026-12-17T16:00:00Z')")
     args = ["--data-dir", str(database.parent)]
     monkeypatch.setattr(sys, "stdin", StringIO(f"{JOB}\n{OTHER}\n"))
     assert main([*args, "applied"]) == 0
@@ -136,8 +136,8 @@ def test_cli_stdin_csv_and_separate_explicit_ratings(database, postings, capsys,
     assert len(rows) == 3 and "'=INERT()" in {r[1] for r in rows}
     assert main([*args, "ratings"]) == 0 and not capsys.readouterr().out
     assert not app.rate_card(database, "wrong", 7, 5)
-    assert app.rate_card(database, "123", 7, 5)
-    assert app.rate_card(database, "123", 7, 6)
+    assert app.rate_card(database, 1, 7, 5)
+    assert app.rate_card(database, 1, 7, 6)
     assert main([*args, "ratings"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["fit"] == 6 and result["work"] == 7 and result["independent"] is False

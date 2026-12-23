@@ -28,12 +28,14 @@ _SCORES = """
     )
     SELECT j.*, s.fit, s.work_alignment, s.assessment, s.track, s.years_required,
            a.status AS link_status, a.reason AS link_reason, a.checked_at, a.retry_after,
-           p.pick_date, p.discord_message_id IS NOT NULL AS delivered,
+           coalesce(p.pick_date,sp.pick_date) AS pick_date,
+           coalesce(p.delivered_at,sp.delivered_at) IS NOT NULL AS delivered,
            EXISTS(SELECT 1 FROM feedback f WHERE f.job_id=j.id) AS feedback,
            (? - 2440587.5) * 86400 AS window_end
     FROM scored s JOIN jobs j ON j.id = s.job_id
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
     LEFT JOIN picks p ON p.job_id=j.id
+    LEFT JOIN stretch_picks sp ON sp.job_id=j.id
     WHERE s.n = 1
 """
 # Count distinct mentions, never individual requirements. A posting can give alternatives.

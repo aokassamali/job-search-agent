@@ -221,6 +221,7 @@ def test_score_requires_a_fit_in_range_and_an_array_of_evidence(database, postin
 def test_schema_14_upgrades_preserving_regular_receipts(database, postings):
     with connect_db(database) as db:
         job_id = _insert_job(db, postings[0])
+        db.execute("ALTER TABLE picks DROP COLUMN delivered_at")
         db.execute("INSERT INTO picks VALUES(?, '2026-12-09', 'ds', 1, '9876', ?)", (job_id, SCORE_REVISION))
         db.execute("DROP TABLE stretch_picks")
         db.execute("PRAGMA user_version = 14")

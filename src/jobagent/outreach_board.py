@@ -19,19 +19,20 @@ _JOBS = """
     WITH submitted AS (
         SELECT job_id,min(created_at) stamp FROM feedback WHERE action='applied' GROUP BY job_id
     ), tracked AS (
-        SELECT job_id FROM picks WHERE discord_message_id IS NOT NULL
-        UNION SELECT job_id FROM stretch_picks UNION SELECT job_id FROM submitted
+        SELECT job_id FROM picks WHERE delivered_at IS NOT NULL
+        UNION SELECT job_id FROM stretch_picks WHERE delivered_at IS NOT NULL
+        UNION SELECT job_id FROM submitted
         UNION SELECT job_id FROM contact_openings
     )
     SELECT j.id,j.company,j.title,j.url,j.source,j.expires_at,j.posted_at,j.first_seen_at,
-           p.discord_message_id message,p.score_revision,p.pick_date,sp.pick_date stretch,
+           p.score_revision,p.pick_date,sp.pick_date stretch,
            coalesce(p.track,s.track,'unknown') family,s.work_alignment work,s.fit,
            sub.stamp submitted,a.status,a.retry_after,
            EXISTS(SELECT 1 FROM application_links WHERE job_id=j.id) pasted,
            EXISTS(SELECT 1 FROM feedback WHERE job_id=j.id AND action='skip') skipped
     FROM tracked t JOIN jobs j ON j.id=t.job_id
-    LEFT JOIN picks p ON p.job_id=j.id AND p.discord_message_id IS NOT NULL
-    LEFT JOIN stretch_picks sp ON sp.job_id=j.id
+    LEFT JOIN picks p ON p.job_id=j.id AND p.delivered_at IS NOT NULL
+    LEFT JOIN stretch_picks sp ON sp.job_id=j.id AND sp.delivered_at IS NOT NULL
     LEFT JOIN submitted sub ON sub.job_id=j.id
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
     LEFT JOIN job_scores s ON s.rowid=(SELECT x.rowid FROM job_scores x WHERE x.job_id=j.id
@@ -46,7 +47,7 @@ def _job(row, history, now, zone):
     url = applications.public_link(row["url"]) or ""
     stamp = datetime.fromisoformat(row["submitted"]).astimezone(zone) if row.get("submitted") else None
     shown = row.get("pick_date") or row.get("stretch")
-    tier = "main" if row.get("message") else "stretch" if shown else "external"
+    tier = "main" if row.get("pick_date") else "stretch" if shown else "external"
     version = history[-1]["id"] if history else 0
     state = history[-1]["state"] if history else "recommended"
     if stamp:
@@ -61,14 +62,14 @@ def _job(row, history, now, zone):
             elapsed = row_age(row, stamp, zone)
             timing, eligible = _AGE[elapsed.tier], elapsed.outreach
         if shown:
-            # Only a calendar day is stored for delivery. Do not invent an exact delivery time.
+            # Group by the local pick date, including legacy deliveries with no time of day.
             if row_age(row, now, zone).tier != 4:
                 posted = datetime.fromtimestamp(row_age(row, now, zone).stamp, zone).date()
                 days = (datetime.fromisoformat(shown).date() - posted).days
                 age = "unknown" if days < 0 else "same day" if not days else "1–3d" if days <= 3 else "4–7d" if days <= 7 else "8+d"
         if (not closed and not row.get("skipped") and state not in outreach.TERMINAL
                 and row_age(row, now, zone).outreach):
-            if row.get("message") and row["score_revision"] == SCORE_REVISION:
+            if row.get("pick_date") and row["score_revision"] == SCORE_REVISION:
                 method = "pick"
             elif row["pasted"] and stamp:
                 method = "manual"
@@ -79,7 +80,7 @@ def _job(row, history, now, zone):
                 state=state, history=history, applied=str(stamp.date()) if stamp else None, shown=shown,
                 timing=timing, age=age, eligibleAtApplication=eligible, method=method, closed=closed,
                 active=bool(row.get("status") == "active" and row.get("retry_after", 0) > now.timestamp()),
-                message=row.get("message"), posted=row.get("posted_at"))
+                posted=row.get("posted_at"))
 
 
 def _links(db, jobs, now):
@@ -185,7 +186,7 @@ def respond(path, zone, data, *, now=None):
         if not job:
             raise ValueError("No recent, eligible opening. Check its date and status.")
         manual = job["method"] == "manual"
-        key = int(ref) if manual else job["message"]
+        key = int(ref)
         if action == "research":
             result = contacts.manual(path, key, zone) if manual else contacts.research(path, [key], zone)[0]
             notice = " · ".join(filter(None, ("Research complete" if result.profile else result.note, result.issues)))

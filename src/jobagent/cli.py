@@ -155,8 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     select_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     select_parser.add_argument("--boards", type=Path, help="Company board config for target-company tie-breaks")
     select_parser.add_argument("--json", action="store_true", help="Print the daily slots as JSON")
-    post_parser = commands.add_parser("post", help="Send saved picks to Discord and listen for feedback")
-    post_parser.add_argument("--once", action="store_true", help="Update today's cards and exit without a second feedback listener")
+    post_parser = commands.add_parser("post", help="Publish today's picks locally, notify Discord once and listen for existing buttons")
+    post_parser.add_argument("--once", action="store_true", help="Publish locally and notify Discord once for today, then exit without listening for buttons")
     post_parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Selection configuration")
     for name, help_text in (("run", "Catch up work due now and exit"), ("serve", "Schedule runs and listen for Discord feedback")):
         scheduled = commands.add_parser(name, help=help_text)

@@ -192,7 +192,8 @@ def test_normal_triage_and_select_refresh_a_full_saved_shortlist(database, posti
             SELECT id, 'fixture-local', 'mle', 5, 4, 'Direct experience. Old evidence.', '[]' FROM jobs WHERE id != 4
         """)
         connection.executemany("""
-            INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id) VALUES (?, ?, 'mle', ?, ?)
+            INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id, delivered_at)
+            VALUES (?1, ?2, 'mle', ?3, ?4, CASE WHEN ?4 IS NOT NULL THEN ?2 END)
         """, [(1, today, 3, "101"), (2, today, 1, None), (3, today, 2, None), (5, yesterday, 1, "105")])
 
     assert _select(database, sample_data, capsys)["picks"] == []
@@ -222,7 +223,7 @@ def test_feedback_while_upgrading_a_saved_pick_preserves_the_action(database, po
     today = _select(database, sample_data, capsys)["date"]
     with connect_db(database) as connection:
         connection.execute("""
-            INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id) VALUES (1, ?, 'da', 1, '101')
+            INSERT INTO picks (job_id, pick_date, track, rank, discord_message_id, delivered_at) VALUES (1, ?1, 'da', 1, '101', ?1)
         """, (today,))
         connection.execute("""
             INSERT INTO job_scores (job_id, model, track, work_alignment, fit, reason, evidence)
@@ -232,7 +233,7 @@ def test_feedback_while_upgrading_a_saved_pick_preserves_the_action(database, po
     def answer(stage, schema, _):
         if stage == "work":
             assert save_discord_feedback(
-                database, message_id="101", interaction_id="202", action="later",
+                database, job_id=1, interaction_id="202", action="later",
             ) == ("later", True)
         return _answer(stage, schema)
 
