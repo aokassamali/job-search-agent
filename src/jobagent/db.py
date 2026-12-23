@@ -13,7 +13,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import HYBRID_VERSION, misattributed_ownership, needs_criteria_review
 
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 SCORE_REVISION = 5
 # Only today's picks made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -217,6 +217,13 @@ def _finish_upgrade(connection):
     _upgrade_delivery(connection)
     if version < 26:
         outreach.upgrade(connection)
+    from jobagent import contact_cards
+    contact_cards.upgrade(connection)
+    connection.execute("""CREATE TABLE IF NOT EXISTS today_decisions (
+        receipt TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id),
+        action TEXT NOT NULL, feedback_id INTEGER, stage_id INTEGER, contact_id INTEGER,
+        undone INTEGER NOT NULL DEFAULT 0
+    ) STRICT""")
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -275,7 +282,7 @@ def initialize_db(path: Path) -> None:
             from jobagent.pipeline.annotations import repair_checks
             repair_checks(connection, version)
             connection.execute("DROP TABLE old_review_checks")
-        if 19 <= version <= 26:
+        if 19 <= version <= 27:
             _finish_upgrade(connection)
             return
         connection.execute("""CREATE TABLE IF NOT EXISTS contact_usage (
@@ -645,6 +652,17 @@ def card_job(path: Path, message_id: int) -> int | None:
         return row[0] if row else None
 
 
+SKIP_REASONS = {
+    "too_senior": "Too senior",
+    "too_junior": "Too junior",
+    "wrong_work": "Wrong kind of work",
+    "company": "Company",
+    "location": "Location",
+    "pay": "Pay",
+    "other": "Other",
+}
+
+
 def save_discord_feedback(
     path: Path,
     *,
@@ -656,29 +674,34 @@ def save_discord_feedback(
 ) -> tuple[str, bool] | None:
     with connect_db(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        if not connection.execute("""SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
-                UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL""",
-                                  (job_id,)).fetchone():
-            return None
-        replay = connection.execute(
-            "SELECT action, job_id FROM feedback WHERE discord_interaction_id = ?", (interaction_id,),
-        ).fetchone()
-        if replay is not None:
-            return (replay[0], False) if replay[1] == job_id else None
-        previous = connection.execute(
-            "SELECT action FROM feedback WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,),
-        ).fetchone()
-        if previous is not None and previous[0] in ("applied", "skip", action):
-            return previous[0], False
+        return save_feedback(connection, job_id, interaction_id, action, reason, note)
 
-        connection.execute(
-            """
-            INSERT INTO feedback (job_id, action, reason, note, discord_interaction_id)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (job_id, action, reason, note, interaction_id),
-        )
-        return action, True
+
+def save_feedback(connection, job_id, interaction_id, action, reason=None, note=None, stamp=None):
+    """Single decision path for delivered picks. Caller holds BEGIN IMMEDIATE."""
+    if not connection.execute("""SELECT 1 FROM picks WHERE job_id=?1 AND delivered_at IS NOT NULL
+            UNION ALL SELECT 1 FROM stretch_picks WHERE job_id=?1 AND delivered_at IS NOT NULL""",
+                              (job_id,)).fetchone():
+        return None
+    replay = connection.execute(
+        "SELECT action, job_id FROM feedback WHERE discord_interaction_id = ?", (interaction_id,),
+    ).fetchone()
+    if replay is not None:
+        return (replay[0], False) if replay[1] == job_id else None
+    previous = connection.execute(
+        "SELECT action FROM feedback WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,),
+    ).fetchone()
+    if previous is not None and previous[0] in ("applied", "skip", action):
+        return previous[0], False
+
+    connection.execute(
+        """
+        INSERT INTO feedback (job_id, action, reason, note, discord_interaction_id, created_at)
+        VALUES (?, ?, ?, ?, ?, coalesce(?, strftime('%Y-%m-%dT%H:%M:%fZ','now')))
+        """,
+        (job_id, action, reason, note, interaction_id, stamp),
+    )
+    return action, True
 
 
 def check_schema(connection: sqlite3.Connection) -> None:

@@ -1,8 +1,9 @@
-"""Owner-only loopback site for the application board and blind practice."""
+"""Owner-only loopback site for Today, Board and blind Practice."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import errno
+from functools import partial
 import hmac
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +19,7 @@ from socketserver import TCPServer
 import tempfile
 from threading import Event, Thread
 
-from jobagent import outreach_board
+from jobagent import outreach_board, today as today_page
 from jobagent.db import initialize_db, stage_lock
 from jobagent.pipeline import review_desk
 from jobagent.pipeline.filters import load_filter_policy
@@ -112,12 +113,13 @@ def _assets(demo):
     root = files("jobagent").joinpath("site")
     shell = root.joinpath("site.html").read_text(encoding="utf-8")
     assets = {}
-    for route, page, title in (("/", "tracker", "Application board"), ("/practice", "practice", "Practice")):
+    for route, page, title in (("/", "today", "Today"), ("/board", "tracker", "Application board"),
+                               ("/practice", "practice", "Practice")):
         body = root.joinpath(page + ".html").read_text(encoding="utf-8")
         html = (shell.replace("{{page}}", page).replace("{{title}}", title)
                 .replace("{{demo}}", "" if demo else "hidden").replace("{{content}}", body))
         assets[route] = html.encode(), "text/html"
-    for name in ("site", "tracker", "practice"):
+    for name in ("site", "today", "tracker", "practice"):
         for ext, kind in ((".css", "text/css"), (".js", "text/javascript")):
             assets["/" + name + ext] = root.joinpath(name + ext).read_bytes(), kind
     return assets
@@ -216,12 +218,14 @@ class SiteServer(ThreadingHTTPServer):
     def __init__(self, db, config, grant, *, demo=False):
         self.db, self.token = db, grant.token
         if demo:
-            from jobagent.demo import tracker, practice
+            from jobagent.demo import today, tracker, practice
         else:
-            tracker, practice = outreach_board.respond, review_desk.respond
+            today, tracker, practice = today_page.respond, outreach_board.respond, review_desk.respond
         super().__init__(("127.0.0.1", grant.port), _Handler)
         try:
-            self.actions = {"/api/tracker": (tracker, load_filter_policy(config).timezone),
+            policy = load_filter_policy(config)
+            today = partial(today, resume_path=config.parent / "master_resume.yaml")
+            self.actions = {"/api/today": (today, policy), "/api/tracker": (tracker, policy.timezone),
                             "/api/practice": (practice, config)}
             self.assets = _assets(demo)
         except BaseException:

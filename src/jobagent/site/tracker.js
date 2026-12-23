@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-let store, current, busy = false, edited = {};
+let store, current, busy = false;
 const filters = ["All activity", "Follow-ups due", "Review", "Awaiting reply", "Today", "This week",
   "Applications", "Pasted links", "Replies", "Referrals", "Unapplied", "Closed roles"];
 
@@ -143,17 +143,20 @@ function contact(main,job,p) {
   section.append(note(p.role || p.category));
   if (p.note) section.append(node("p",p.note));
   if (p.shared.length) section.append(badge("Shared · "+p.shared.join(", ")));
-  if (p.angle) section.append(node("p",p.angle));
   if (p.due) section.append(note("Follow-up · "+date(p.due)));
   const actions = node("div",null,"actions");
-  actions.append(link(p.profile,"Profile"));
-  if (p.email) section.append(note("Provider-verified work email · "+p.email));
+  if (p.profile) actions.append(link(p.profile,"Profile"));
+  if (p.email) section.append(note((p.emailAdded ? "Added by you" : "Provider-verified work email")+" · "+p.email));
+  if (p.x) {
+    const label = "@" + p.x + (p.xAdded ? " · Added by you" : "");
+    actions.append($("demo").hidden ? link("https://x.com/" + p.x,label) :
+      button(label,()=>{ $("status").textContent="Demo only. External profiles stay closed."; }));
+  }
   if (p.available) {
-    actions.append(button("Draft",()=>run({action:"draft",ref:job.ref,id:p.id}),"primary"));
     if (p.state==="suggested") actions.append(button("Reviewed",()=>update("reviewed")));
     actions.append(picker("Mark contacted via…",store.channels,channel=>update("contacted",channel)));
   } else if (["suggested","reviewed"].includes(p.state)) {
-    section.append(note("Evidence needs a fresh check before reuse."));
+    if (!p.name) section.append(note("Evidence needs a fresh check before reuse."));
   } else if (!["closed","declined","dismissed"].includes(p.state)) {
     const options = store.actions.filter(v => !["reviewed","contacted",p.state].includes(v) &&
       (v!=="dismiss reminder" || p.due) && (v!=="snooze" || p.dueNow) && (v!=="follow-up sent" || p.state==="contacted"));
@@ -200,13 +203,6 @@ function report() {
   }
   metrics.append(table);
 }
-function measureDraft() { $("length").textContent = $("copy").value.length+" characters"; }
-function format() { $("copy").value = edited[$("medium").value]; measureDraft(); }
-function compose(data) {
-  edited = {connection:data.connection,message:data.message,email:data.subject+"\n\n"+data.email};
-  $("grounding").textContent = [data.status, data.shared, data.fact ? "Résumé fact "+data.fact : ""].filter(Boolean).join(" · ");
-  format(); $("compose").showModal();
-}
 async function run(request={action:"list"},quiet=false) {
   if (busy) {
     if (!quiet) $("status").textContent="Another action is in progress. Wait for it to finish and try again.";
@@ -217,12 +213,11 @@ async function run(request={action:"list"},quiet=false) {
   try {
     const data = await site.request({...request, receipt: crypto.randomUUID()});
     $("status").textContent=data.notice || "";
-    if (request.action==="draft") { compose(data); return; }
     store=data;
     if (!$("filter").options.length) for (const item of [...filters,...store.stages]) $("filter").add(node("option",item));
     const people=new Map();
     for (const p of store.contacts) {
-      if (p.state==="dismissed" || (!p.available && p.state==="suggested")) continue;
+      if (p.state==="dismissed" || (!p.name && p.state==="suggested")) continue;
       const key=String(p.job_id);
       if (!people.has(key)) people.set(key,[]);
       people.get(key).push(p);
@@ -245,13 +240,6 @@ $("refresh").onclick=()=>run();
 $("new").onclick=()=>$("entry").showModal();
 $("save").onclick=()=>{ $("entry").close(); run({action:"log",urls:$("links").value}); };
 $("cancel").onclick=()=>$("entry").close();
-$("close").onclick=()=>$("compose").close();
-$("medium").onchange=format;
-$("copy").oninput=()=>{ edited[$("medium").value]=$("copy").value; measureDraft(); };
-$("clipboard").onclick=async()=>{
-  try { await navigator.clipboard.writeText($("copy").value); $("length").textContent="Copied"; }
-  catch { $("copy").select(); $("length").textContent="Use Ctrl+C"; }
-};
 setInterval(()=>{
   if (site.unlocked && !document.hidden && !document.querySelector("dialog[open],select:focus,input:focus,details[open]")) run({action:"list"},true);
 },60000);

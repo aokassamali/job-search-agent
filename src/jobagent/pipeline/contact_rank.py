@@ -4,6 +4,7 @@ from hashlib import sha256
 import os
 import re
 
+from jobagent.pipeline.contact_fields import email as valid_email, handles
 from jobagent.pipeline.professional import (BAIN, BERKELEY, areas, company, contains, opening,
                                             position, profile, rows, text, topics)
 from jobagent.providers.contacts import EMAIL, PROFILE, SEARCH
@@ -32,6 +33,7 @@ class Contact:
     breakdown: dict = field(default_factory=dict)
     alternatives: list = field(default_factory=list)
     opening_key: str = ""
+    x: str = ""
 
     def choices(self):
         return [replace(self, alternatives=[]), *(Contact(**x) for x in self.alternatives)] if self.profile else []
@@ -62,7 +64,7 @@ def work_email(output, url, employer):
         if text(item, "emailType", "email_type").lower() in ("personal", "private"):
             continue
         match = re.fullmatch(r"[a-z0-9][a-z0-9.+_-]{0,63}@([a-z0-9-]+)\.[a-z]{2,12}", addr.lower())
-        if (match and (not org or company(org) == company(employer))
+        if (match and valid_email(addr) and (not org or company(org) == company(employer))
                 and company(match[1]) == company(employer)
                 and match[1] not in {"gmail", "icloud", "proton", "protonmail", "hotmail", "outlook",
                                      "aol", "live", "yahoo", "mail", "fastmail", "gmx"}):
@@ -175,7 +177,7 @@ def research(directory, row, blocked):
     extras = [t for t in ctx["topics"] if t != family and not any(
         t != other and contains(other, t) for other in ctx["topics"])]
     query = " ".join([family, *extras[:2]])
-    reasons, candidates = set(), {}
+    reasons, candidates, accounts = set(), {}, {}
     stamp = directory.clock().isoformat()
     affiliations = getattr(directory, "affiliations", [])
     for source, result in (("Monid", directory.read(SEARCH, company=employer, topic=family)),
@@ -193,6 +195,7 @@ def research(directory, row, blocked):
                 reasons.add("duplicate or previously contacted")
             if url not in blocked:
                 candidates.setdefault(url, []).append(position(person, source))
+                accounts.setdefault(url, set()).update(handles(person, url))
 
     def assess(url):
         return evaluate(url, candidates[url], ctx, affiliations, stamp, dict(row).get("url", ""))
@@ -216,6 +219,7 @@ def research(directory, row, blocked):
             identified = any(k in person for k in ("url", "profileUrl", "linkedinUrl", "linkedin_url", "linkedin"))
             if not identified or profile(person) == url:
                 candidates[url].append(position(person, "Monid profile"))
+                accounts[url].update(handles(person, url))
             else:
                 reasons.add("conflicting identities")
                 del candidates[url]
@@ -240,5 +244,12 @@ def research(directory, row, blocked):
     reasons.add("verified professional email found" if email else
                 "email found but unverified" if any(text(x, "email", "workEmail", "work_email") for x in rows(output))
                 else "email unavailable")
-    return replace(primary, email=email, diagnostics=" · ".join(sorted(reasons)),
-                   alternatives=[asdict(p) for p in alternatives[:1]])
+    for item in rows(output):
+        accounts[primary.profile].update(handles(item, primary.profile))
+
+    def with_account(lead):
+        names = accounts[lead.profile]
+        return replace(lead, x=next(iter(names)) if len(names) == 1 else "")
+
+    return replace(with_account(primary), email=email, diagnostics=" · ".join(sorted(reasons)),
+                   alternatives=[asdict(with_account(p)) for p in alternatives[:1]])

@@ -8,7 +8,7 @@ import sqlite3
 
 import httpx
 
-from jobagent import outreach
+from jobagent import contact_cards, outreach
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
 from jobagent.pipeline import availability
 from jobagent.pipeline.freshness import row_age
@@ -48,6 +48,12 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False):
 
 
 def _lookup(path, job_id, directory, zone):
+    result = _provider_result(path, job_id, directory, zone)
+    with connect_db(path, read_only=True) as db:
+        return contact_cards.overrides(db, result)
+
+
+def _provider_result(path, job_id, directory, zone):
     now = directory.clock()
     with connect_db(path) as db:
         row = _eligible(db, job_id, now, zone, refresh=True, manual=directory.manual)
@@ -104,8 +110,7 @@ def _lookup(path, job_id, directory, zone):
             ON CONFLICT(job_id) DO UPDATE SET checked_at=excluded.checked_at,retry_after=excluded.retry_after,
                 result=excluded.result,profile=excluded.profile WHERE contacted_at IS NULL""",
                    (row["id"], int(now.timestamp()), int(now.timestamp()) + ttl, json.dumps(asdict(result)), result.profile or None))
-        for p in result.choices():
-            outreach.suggest(db, row["id"], p.profile, p.category, p.shared, int(now.timestamp()))
+        contact_cards.remember(db, job_id, result, int(now.timestamp()))
     return result
 
 
@@ -132,11 +137,8 @@ def manual(path, job_id, zone, *, client=None, clock=lambda: datetime.now(UTC)):
 
 def warm(path, now, zone):
     with connect_db(path) as db:
-        outreach.prune(db)
-        # Keep the contacted receipt for duplicate suppression, not old contact details.
-        db.execute("""DELETE FROM contact_cache WHERE checked_at < unixepoch('now','-7 days') AND contacted_at IS NULL""")
-        db.execute("""UPDATE contact_cache SET result='{"note":"Contact recorded."}'
-                      WHERE checked_at < unixepoch('now','-7 days') AND contacted_at IS NOT NULL AND json_extract(result,'$.name') IS NOT NULL""")
+        db.execute("BEGIN IMMEDIATE")
+        contact_cards.prune(db, now)
         if not configured():
             return
         db.row_factory = sqlite3.Row

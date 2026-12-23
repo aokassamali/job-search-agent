@@ -9,7 +9,6 @@ import pytest
 from jobagent import applications, outreach, outreach_board
 from jobagent.db import SCHEMA_VERSION, connect_db, initialize_db
 from jobagent.pipeline import availability, contacts
-from test_outreach_drafts import suggestions  # noqa: F401
 
 REAL_READ = contacts.Directory.read
 ZONE = outreach.ZONE
@@ -211,10 +210,10 @@ def test_reuse_alternative_and_keep_aggregate_after_expiry(database, suggestions
     contacts.warm(database, datetime(2026, 12, 9, tzinfo=UTC), ZONE)  # No new picks that day.
     with connect_db(database) as db:
         assert not db.execute("SELECT * FROM contact_cache").fetchall()
-        assert db.execute("SELECT count(*) FROM contact_people").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM contact_people").fetchone() == (2,)
     report = board(database)
     assert report["jobs"][0]["suggested"]
-    assert "Bob Example" not in str(report)
+    assert "Bob Example" in str(report)  # Applied jobs retain the promoted suggestion.
 
 
 def test_overlapping_affiliations_same_person_two_openings(database, suggestions):
@@ -261,12 +260,11 @@ def test_disable_followups_and_correction_retries(database, suggestions, monkeyp
     assert send(database, suggestions.profile)["due"] is None
     assert not outreach.inbox(database)
 
+
 def test_changed_posting_invalidates_cache_without_extra_exa(database, suggestions, monkeypatch):
-    from jobagent.pipeline import drafts
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET raw_text='Team: Marketing Attribution'")
-    with pytest.raises(ValueError):
-        drafts.prepare(database, 1, suggestions.profile, ZONE)
+    assert not any(p["available"] for p in board(database)["contacts"])
     monkeypatch.setattr(contacts.Directory, "read", REAL_READ)
     monkeypatch.setenv("EXA_API_KEY", "fictional")
     seen = []
@@ -278,3 +276,48 @@ def test_changed_posting_invalidates_cache_without_extra_exa(database, suggestio
     with httpx.Client(transport=httpx.MockTransport(empty)) as client:
         lead, = contacts.research(database, [1], ZONE, client=client)
         assert not lead.profile and seen == ["api.monid.ai"]
+
+
+def test_real_private_views_and_alternative_receipt(database, suggestions):
+    import asyncio
+    from types import SimpleNamespace
+    from jobagent.discord_bot import PickActions
+    from test_discord_bot import FakeInteraction, SETTINGS, _click
+
+    with connect_db(database) as db:
+        db.execute("UPDATE picks SET discord_message_id='111' WHERE job_id=1")
+
+    async def run():
+        card = SimpleNamespace(id=111)
+        entry = PickActions(database, SETTINGS)
+        assert entry.is_persistent()
+        private = FakeInteraction(1, card)
+        await _click(entry, "Contact", private)
+        assert "Ada Example" in private.reply and "unconfirmed" in private.reply
+        assert not await private.view.interaction_check(FakeInteraction(2, card, channel_id=900))
+        labels = {getattr(child, "label", None) for child in private.view.children}
+        assert not labels.intersection({"Email draft", "Connection", "LinkedIn DM"})
+        assert "wrong person" in {option.value for option in private.view.menu.options}
+        alt = FakeInteraction(4, card)
+        await _click(private.view, "Alternative", alt)
+        assert "Bob Example" in alt.reply and "specialist recruiter" in alt.reply.lower()
+        await _click(alt.view, "Mark contacted", FakeInteraction(5, card))
+        assert not contacts.mark_contacted(database, 1, alt.view.profile)
+        assert not contacts.research(database, [1], SETTINGS.zone)[0].alternatives
+        applications.log_links(database, "https://example.org/job/77")
+        with connect_db(database) as db:
+            assert db.execute("SELECT action FROM feedback").fetchall() == [("applied",)]
+            db.execute("UPDATE job_availability SET status='closed'")
+        assert not contacts.research(database, [1], SETTINGS.zone)[0].profile
+    asyncio.run(run())
+
+
+def test_correction_and_replacement_no_labels(database, suggestions):
+    assert outreach.record(database, 1, suggestions.profile, "wrong person", "one")
+    assert not outreach.record(database, 1, suggestions.profile, "wrong person", "one")
+    next_lead = contacts.research(database, [1], ZONE)[0]
+    assert next_lead.name == "Bob Example"
+    with connect_db(database) as db:
+        assert db.execute("SELECT value FROM contact_feedback").fetchall() == [("wrong person",)]
+        assert not db.execute("SELECT * FROM feedback").fetchall()
+        assert not db.execute("SELECT * FROM card_ratings").fetchall()

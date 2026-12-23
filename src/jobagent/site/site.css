@@ -83,7 +83,8 @@ body {
 .foot button { padding: .3rem 0; font-size: 12.5px; }
 #access {
   place-self: center;
-  width: min(92%, 470px);
+  width: min(92%, 560px);
+  min-width: 0;
   padding: 2rem;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -91,6 +92,10 @@ body {
 }
 #access h1 { font-size: 1.5rem; margin: 0 0 .75rem; }
 #access code { color: var(--accent); }
+#access .command { display: block; white-space: nowrap; overflow-x: auto; margin: .85rem 0; }
+.side a span { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
+.side a span:empty { display: none; }
+.side #due { background: var(--duebg); color: var(--due); border-radius: 20px; padding: 0 .5rem; }
 @media (max-width: 900px) {
   body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .side {

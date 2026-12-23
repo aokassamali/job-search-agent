@@ -31,7 +31,7 @@ DISCORD_DAILY_CHANNEL_ID=your_numeric_daily_channel_id
 
 ## Morning delivery
 
-At 07:00 Pacific the scheduler rechecks the shortlist and saves delivery in SQLite. The application board can show the jobs immediately. Contact preparation gets up to 60 seconds before the bot sends one plain message to `#daily`. For example, with three jobs and two follow-ups due, the notice looks like this.
+At 07:00 Pacific the scheduler rechecks the shortlist and saves delivery in SQLite. Today can show the jobs immediately. Contact preparation gets up to 60 seconds before the bot sends one plain message to `#daily`. For example, with three jobs and two follow-ups due, the notice looks like this.
 
 ```text
 <@101> 3 jobs are ready. 2 follow-ups due.
@@ -40,7 +40,7 @@ http://127.0.0.1:8791/
 
 The mention is limited to the configured owner. A zero count is omitted. If only verified stretches qualify, the notice calls them close matches. Follow-ups alone also trigger a mention. With nothing to report the bot sends **No matches today.** without a mention, followed by any shortfall or deferred scoring explanation.
 
-The plain link uses the saved site port, or 8791 by default. A test message in the daily channel on 2026-12-22 confirmed that the link opens from Discord on the owner's PC. It contains no access key. After deployment, open the private link from `uv run --offline --no-sync jobagent site --link` in the same browser once. The morning link then opens the [application board](outreach.md#daily-use). **Practice** shares the sign-in. The Today page follows in Site 3.
+The plain link uses the saved site port, or 8791 by default. A test message in the daily channel on 2026-12-22 confirmed that the link opens from Discord on the owner's PC. It contains no access key. After deployment, open the private link from `uv run --offline --no-sync jobagent site --link` in the same browser once. The morning link then opens [Today](outreach.md#daily-use) at `/`. **Board** at `/board` and **Practice** at `/practice` share the sign-in. Today and earlier Discord cards use the same saved decisions.
 
 `jobagent status` shows the separate `post`, `contacts` and `notify` steps for a scheduled run. If Discord is offline, the jobs remain delivered. The scheduler retries the notice after 15 minutes during the same local day. It uses the saved message ID, a stable nonce and recent bot messages to avoid duplicates. It can recover earlier picks without sending a backlog of daily notices.
 
@@ -147,12 +147,12 @@ The first command shows configured providers, UTC counts and up to three recent 
 
 - The agent saves the local picks first and then looks for a primary contact and, when justified, one alternative with a different reason. It skips stretches, undated jobs and jobs older than seven days. A failed lookup leaves the job in place.
 - Use **Check contacts** on the board. On an existing Discord card, **Contact** opens a private reply. Verify the current employer and function on the linked profile. A title match alone cannot establish who owns the opening. The suggested question draws on posting topics. Send your own outreach separately.
-- Use **Alternative**, **Connection**, **LinkedIn DM** or **Email draft**. Check the claims and edit the copy in your own composer. A private reply can include one approved résumé sentence. Use the dashboard for locally editable drafts. The correction menu records person, department, employer, alumni and draft feedback separately. Reopen **Contact** after a correction or private-panel expiry.
-- After reaching out, click **Mark contacted** in the private reply. That profile will be suppressed across jobs. This records a receipt locally and does not mark an application, score the job or send a message.
+- Use **Alternative** to see another saved suggestion. The correction menu records person, department, employer and alumni feedback separately. Message drafts have been retired. Write and send your message yourself. Reopen **Contact** after a correction or private-panel expiry.
+- After reaching out, click **Mark contacted** in the private reply or use **I reached out** on Today to record LinkedIn, Email or X. That profile will be suppressed across jobs. This records a receipt locally and does not mark an application, score the job or send a message.
 - **History** also opens the private follow-up queue. The daily notice includes the number due when sent. The list refreshes when opened. Snooze, dismiss, close or record a reply or a manual follow-up. Nothing goes to a contact. The [local board](outreach.md#daily-use) offers more outcomes and lets you record an outreach channel.
 - Contact eligibility is checked again on click. Closed, unverified and skipped jobs are ineligible. An expired availability check triggers a fresh link check. A lookup can return no supported match.
 
-Search requests contain a public employer name and locally selected role topics. Profile and email checks can send a public profile URL to Monid. The résumé, application history, job description and credentials for other services stay out of these requests. The owner can review profiles on the board or privately through existing Discord controls. SQLite caches suggestions for 24 hours, a miss for six hours and a provider failure for one hour. The next delivery after seven days clears old contact details, keeping the marked profile URL and timestamp to prevent repeats.
+Search requests contain a public employer name and locally selected role topics. Profile and email checks can send a public profile URL to Monid. The résumé, application history, job description and credentials for other services stay out of these requests. The owner can review profiles on the board or privately through existing Discord controls. SQLite caches suggestions for 24 hours, a miss for six hours and a provider failure for one hour. Untouched suggestions expire after seven days. Applying, contacting someone or adding or editing details keeps the card until 90 days after the final application outcome. [Shared contacts and retention](outreach.md#interpretation-and-retention) follow the same rules on both interfaces.
 
 The agent reserves calls in SQLite before each request, including failed requests. Limits per UTC day in one database are three [Exa Lite people searches](https://exa.ai/docs/pricing), three Monid searches, six profile reads and three optional email checks. Metadata requests and asynchronous status checks have separate caps. Exa usage draws on the account's credits. Use a free Starter account if you want to avoid paid credit usage. The agent cannot see usage by your other applications.
 

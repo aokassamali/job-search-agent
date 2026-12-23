@@ -46,7 +46,7 @@ h1{font-size:27px;letter-spacing:-.025em;line-height:1.25;font-weight:660}h2{fon
 .reach svg{color:var(--muted)}.reach button{margin-left:auto;padding:.15rem .5rem;font-size:13px}.reach input{padding:.2rem .5rem;width:100%;min-width:0}
 .group{margin-top:26px}.group:first-of-type{margin-top:0}.group>.row{margin-bottom:9px}
 .line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) 410px;gap:18px;align-items:center;padding:15px 19px;border-top:1px solid var(--line)}.line:first-child{border-top:0}
-.line.people{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,1.2fr) 150px}
+.line.people{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,1.1fr) 256px}
 .line .act button{font-size:13.5px;padding:.32rem .62rem;white-space:nowrap}.line .act{display:flex;gap:7px;justify-content:flex-end;flex-wrap:wrap}.line strong{font-weight:620}.ask{color:var(--due);font-weight:600}
 .empty{padding:30px;text-align:center;color:var(--muted)}
 .funnel{display:grid;grid-template-columns:repeat(4,1fr);margin-bottom:18px}.funnel div{padding:18px 20px;border-left:1px solid var(--line)}.funnel div:first-child{border:0}.funnel b{display:block;font-size:30px;line-height:1.2;font-weight:640;font-variant-numeric:tabular-nums}
@@ -56,24 +56,24 @@ dialog{border:1px solid var(--strong);border-radius:14px;background:var(--panel)
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:10px;padding:.65rem 1rem;display:flex;gap:14px;align-items:center}.toast button{background:none;border:0;color:inherit;text-decoration:underline;padding:0}
 @media(max-width:1120px){.detail{grid-template-columns:minmax(0,1fr) 300px}.why{grid-template-columns:1fr;gap:14px}.read{padding:22px}}
 @media(max-width:900px){.app{grid-template-columns:1fr}.side{position:static;height:auto;flex-direction:row;overflow:auto;padding:10px}.side button{width:auto}.brand,.foot{display:none}.picks,.detail,.line,.line.people,.funnel{grid-template-columns:1fr}.rail{position:static}.line .act{justify-content:flex-start}}
+.pick .pay{font-weight:600}.pick .pay.muted{font-weight:400}.reach li{flex-wrap:wrap}.reach .end{margin-left:auto;display:flex;gap:2px;align-items:center;flex:none;white-space:nowrap}.reach .copy{padding:.2rem .6rem;font-size:13px}.reach .addr{user-select:all;overflow-wrap:anywhere;max-width:calc(100% - 30px)}
 </style>
 </head>
 <body>
 <div class="app"><nav class="side" aria-label="Pages"></nav><main></main></div>
-<dialog id="draft" aria-labelledby="draftTitle"></dialog>
 <div class="toast" role="status" hidden></div>
 <script>
 "use strict";
 const ICON={today:"M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",applied:"M21 3 10 14M21 3l-7 18-4-7-7-4z",people:"M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.600 3.200-5.500 6.500-5.500s5.900 1.900 6.500 5.500M16 4.500a3.200 3.200 0 0 1 0 6M18 14.800c2 .7 3.200 2.400 3.500 5",archive:"M3 5h18v4H3zM5 9v11h14V9M10 13h4",outcomes:"M4 20V11M10 20V4M16 20v-7M21 20H3",practice:"M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
-check:"m5 12.500 4.500 4.500L19 7.500",alert:"M12 8v5M12 16.500v.1M12 3 2.500 20h19z",out:"M9 5H5v14h14v-4M14 4h6v6M20 4 11 13",mail:"M3 6h18v13H3zM3 7l9 6.500L21 7",phone:"M6 3h4l1.500 5-2.500 1.500a11 11 0 0 0 5 5l1.500-2.500 5 1.500v4c0 1-1 2-2 2C10.500 19 4.500 13 4 5c0-1 1-2 2-2z",link:"M4 4h16v16H4zM8 11v5M8 8v.1M12 16v-5M12 13c.5-2.500 4-2.500 4 .5V16"};
+check:"m5 12.500 4.500 4.500L19 7.500",alert:"M12 8v5M12 16.500v.1M12 3 2.500 20h19z",out:"M9 5H5v14h14v-4M14 4h6v6M20 4 11 13",mail:"M3 6h18v13H3zM3 7l9 6.500L21 7",x:"M4 4l16 16M20 4 4 20",link:"M4 4h16v16H4zM8 11v5M8 8v.1M12 16v-5M12 13c.5-2.500 4-2.500 4 .5V16"};
 const h=(tag,props={},...kids)=>{const el=document.createElement(tag);for(const[k,v]of Object.entries(props)){if(v==null||v===false)continue;k==="on"?el.onclick=v:k in el&&k!=="list"?el[k]=v:el.setAttribute(k,v===true?"":v)}el.append(...kids.flat().filter(x=>x!=null&&x!==false));return el};
 const icon=n=>{const s=document.createElementNS("http://www.w3.org/2000/svg","svg"),p=document.createElementNS(s.namespaceURI,"path");s.setAttribute("viewBox","0 0 24 24");s.setAttribute("aria-hidden","true");p.setAttribute("d",ICON[n]);s.append(p);return s};
 const $=s=>document.querySelector(s),btn=(t,on,className)=>h("button",{on,className},t);
-const person=(name,role,why,email)=>({name,role,why,email,phone:""});
+const person=(name,role,why,email,x="")=>({name,role,why,email,x});
 const jobs=[
  {id:1,company:"Ribbon Works",title:"Product data scientist",place:"US remote",pay:"$135,000 to $160,000",age:"Posted 6 hours ago",work:9,fit:8,
   why:["You ran pricing experiments, and this role owns pricing and checkout tests","Your SQL and Python work matches both core requirements"],gaps:["Asks for marketplace experience, which your resume doesn't mention"],
-  who:person("Emery Example","Experimentation lead","Likely on the hiring team. You both went to UC Berkeley.","emery@example.com"),
+  who:person("Emery Example","Experimentation lead","Likely on the hiring team. You both went to UC Berkeley.","emery.example@ribbonworks.example.com","@emery_example"),
   text:[["About the role","Ribbon Works helps independent shops sell online. You'll be the first data scientist on the checkout team, working with two product managers and six engineers."],["What you'll do",["Own experiment design for checkout and pricing, from hypothesis to decision","Define the metrics the team is measured on, and keep them honest","Build models that explain why shoppers leave before paying","Present findings to leadership every month"]],["What you'll need",["3 or more years in product analytics or data science","Strong SQL and Python","Experience designing and reading A/B tests","Clear writing for people who don't work in data"]],["Nice to have",["Marketplace or payments experience","Causal inference beyond A/B tests"]],["Pay and benefits","$135,000 to $160,000 base, equity, and health coverage. Remote within the US with two team weeks a year."]]},
  {id:2,company:"Juniper Kite",title:"Credit risk analyst",place:"New York, hybrid",pay:"$115,000 to $130,000",age:"Posted 14 hours ago",work:8,fit:9,
   why:["Your loss forecasting project covers the main duty","You meet every listed requirement"],gaps:["Three days a week in the office"],
@@ -84,8 +84,8 @@ const jobs=[
   text:[["About the role","You'll support the finance lead on planning, pricing, and board materials."],["What you'll do",["Maintain the operating model","Analyze pricing and unit economics","Prepare monthly business reviews"]],["What you'll need",["2 to 5 years in finance, consulting, or business operations","Advanced spreadsheet modeling","SQL is a plus"]]]}];
 let earlier=[{company:"Marble Finch",title:"Decision scientist",note:"Picked yesterday. You chose Later."},{company:"Oak and Anchor",title:"Business operations analyst",note:"Picked December 19. Posting still open."}];
 let apps=[
- {company:"Juniper Kite",title:"Data scientist, lending",when:"Applied December 14",state:"due",ask:"Follow up with Priya Sample",note:"You messaged them on December 15. No reply yet.",who:"Priya Sample",acts:["Draft follow-up","I followed up","They replied"]},
- {company:"Harbor Paper",title:"Strategy analyst",when:"Applied December 15",state:"due",ask:"Reach out to Leo Placeholder",note:"Nobody contacted yet. Leo leads the strategy team.",who:"Leo Placeholder",acts:["Draft message","I reached out","Snooze"]},
+ {company:"Juniper Kite",title:"Data scientist, lending",when:"Applied December 14",state:"due",ask:"Follow up with Priya Sample",note:"You messaged them on December 15. No reply yet.",who:"Priya Sample",acts:["Open LinkedIn","I followed up","They replied"]},
+ {company:"Harbor Paper",title:"Strategy analyst",when:"Applied December 15",state:"due",ask:"Reach out to Leo Placeholder",note:"Nobody contacted yet. Leo leads the strategy team.",who:"Leo Placeholder",acts:["Copy email","I reached out","Snooze"]},
  {company:"Sage Ledger",title:"Pricing analyst",when:"Applied December 8",state:"due",ask:"How did it end?",note:"14 days with no news.",acts:["Got a reply","Rejected","No response","Ask in a week"]},
  {company:"Cobalt Orchard",title:"Risk analyst",when:"Applied December 3",state:"due",ask:"This looks like a rejection",note:"Based on an email from yesterday. Nothing changes until you confirm.",acts:["Mark rejected","Not right","Open email"]},
  {company:"Fieldstone Sample",title:"Product analyst",when:"Applied December 2",state:"talking",ask:"Interview",note:"Last update December 21",acts:["Update status"]},
@@ -93,7 +93,7 @@ let apps=[
  {company:"Marlow Transit",title:"Operations research analyst",when:"Applied December 17",state:"waiting",ask:"Follow-up on December 24",note:"Nobody contacted yet",acts:["Update status"]}];
 let people=[
  {name:"Priya Sample",role:"Senior recruiter, Juniper Kite",job:"Data scientist, lending",last:"You messaged on LinkedIn, December 15",next:"Follow up today",due:true},
- {name:"Noor Mockup",role:"Analytics manager, Tandem Grove",job:"Data analyst",last:"You emailed, December 21",next:"Follow up December 28"},
+ {name:"Noor Mockup",role:"Analytics manager, Tandem Grove",job:"Data analyst",last:"You emailed, December 21",next:"Follow up December 28",email:"noor@example.com"},
  {name:"Sam Specimen",role:"Hiring manager, Fieldstone Sample",job:"Product analyst",last:"Replied, December 21",next:"In conversation"}];
 let inbox={name:"Robin Demo",role:"Recruiter, Harbor Paper",note:"Sent you a LinkedIn message yesterday. They aren't in your list yet."};
 let archive=[["Willow Metric","Growth analyst","Rejected","December 18"],["Paper Lantern","Data analyst","No response","December 11"],["Blue Fable","Product analyst","Skipped, too senior","December 10"],["Quartz Lane","Risk analyst","No response","December 4"]];
@@ -110,20 +110,23 @@ const head=(title,sub,...more)=>h("div",{className:"head row between"},h("div",{
 function decide(job,value,text){status[job.id]=value;const added=value==="Applied";if(added)apps.push({company:job.company,title:job.title,when:"Applied today",state:"waiting",ask:"Follow-up on December 29",note:job.who?"Suggested contact: "+job.who.name:"No contact found yet",acts:["Update status"],from:job.id});
  current=(jobs.find(j=>!status[j.id])||job).id;toast(text,()=>{delete status[job.id];current=job.id;if(added)apps=apps.filter(a=>a.from!==job.id)});draw()}
 function contact(job){
- const p=job.who;if(!p)return h("div",{className:"panel"},h("h3",{},"Contact"),h("p",{className:"muted small",style:"margin:6px 0 12px"},"No confirmed person for this team yet."),h("div",{className:"stack"},btn("Find on Apollo",()=>toast("This opens Apollo in a new tab.")),btn("Add someone",()=>{job.who=person("New contact","Add their role","Added by you.","");draw()})));
- const field=(key,name,ic)=>{const li=h("li",{},icon(ic));const show=()=>{li.replaceChildren(icon(ic),p[key]?h("span",{},p[key]):h("span",{className:"muted"},"No "+name+" yet"),btn(p[key]?"Edit":"Add",edit,"quiet"))};
-  const edit=()=>{const input=h("input",{value:p[key],placeholder:name==="email"?"name@company.com":"415 555 0100"});input.setAttribute("aria-label",name);const save=()=>{p[key]=input.value.trim();show()};input.onkeydown=e=>{if(e.key==="Enter")save()};li.replaceChildren(icon(ic),input,btn("Save",save));input.focus()};show();return li};
+ const p=job.who;if(!p)return h("div",{className:"panel"},h("h3",{},"Contact"),h("p",{className:"muted small",style:"margin:6px 0 12px"},"No confirmed person for this team yet."),h("div",{className:"stack"},btn("Search LinkedIn",()=>toast("This searches LinkedIn for people on this team in a new tab.")),btn("Add someone",()=>{job.who=person("New contact","Add their role","Added by you.","");draw()})));
+ const field=(key,name,ic)=>{const li=h("li",{},icon(ic));
+  const value=()=>key==="x"?h("a",{href:"#",on:e=>{e.preventDefault();toast("This opens their X profile.")}},p.x):h("span",{className:"addr"},p.email);
+  const main=()=>p[key]?(key==="email"?btn("Copy",()=>copy(p.email),"copy"):null):key==="x"?btn("Find",()=>toast("This searches X for their name in a new tab."),"quiet"):null;
+  const show=()=>{li.replaceChildren(...[icon(ic),p[key]?value():h("span",{className:"muted"},"No "+name+" yet"),h("span",{className:"end"},main(),btn(p[key]?"Edit":"Add",edit,"quiet"))].filter(Boolean))};
+  const edit=()=>{const input=h("input",{value:p[key],placeholder:key==="email"?"name@company.com":"@handle"});input.setAttribute("aria-label",name);const save=()=>{p[key]=input.value.trim();show()};input.onkeydown=e=>{if(e.key==="Enter")save()};li.replaceChildren(icon(ic),input,btn("Save",save));input.focus()};show();return li};
  return h("div",{className:"panel"},h("div",{className:"row",style:"flex-wrap:nowrap"},h("div",{className:"face"},p.name.split(" ").map(w=>w[0]).join("")),h("div",{},h("h3",{},p.name),h("p",{className:"muted small"},p.role))),
   h("p",{className:"small",style:"margin-top:10px"},p.why),
-  h("ul",{className:"reach small"},h("li",{},icon("link"),h("a",{href:"#",on:e=>{e.preventDefault();toast("This opens their LinkedIn profile.")}},"LinkedIn profile")),field("email","email","mail"),field("phone","phone number","phone")),
-  h("div",{className:"stack"},btn("Draft message",()=>draft(p,job)),h("div",{className:"two"},btn("I reached out",()=>toast("Saved. Follow-up set for December 29.")),btn("Someone else",()=>toast("This shows the next best person."))),btn("Find on Apollo",()=>toast("This opens Apollo in a new tab."),"quiet small")));
+  h("ul",{className:"reach small"},h("li",{},icon("link"),h("a",{href:"#",on:e=>{e.preventDefault();toast("This opens their LinkedIn profile.")}},"LinkedIn profile")),field("email","email","mail"),field("x","X profile","x")),
+  h("div",{className:"stack"},h("div",{className:"two"},btn("I reached out",()=>toast("Saved. Follow-up set for December 29.")),btn("Someone else",()=>toast("This shows the next best person."))),btn("Find on Apollo",()=>toast("This opens Apollo in a new tab."),"quiet small")));
 }
 function today(){
  const job=jobs.find(j=>j.id===current),left=jobs.filter(j=>!status[j.id]).length,n=dueCount();
  const reasons=h("select",{"aria-label":"Skip this job",onchange:e=>decide(job,"Skipped","Skipped. It won't come back.")},...["Skip","Too senior","Too junior","Wrong kind of work","Company","Location","Pay","Other"].map((t,i)=>h("option",{value:i?t:"",hidden:!i},t)));
  return[head(left?left+(left===1?" job":" jobs")+" to decide on":"You're done for today","Tuesday, December 22"),
  n?h("button",{className:"notice",on:()=>{page="applied";draw()}},icon("alert"),h("span",{},n+(n===1?" application needs":" applications need")+" you"),h("span",{},"Open Applied")):null,
- h("div",{className:"picks"},jobs.map(j=>h("button",{className:"pick","aria-pressed":String(j===job),on:()=>{current=j.id;draw()}},h("span",{className:"muted small"},j.company),h("strong",{},j.title),h("span",{className:"muted small"},j.place),h("span",{className:"row small"},h("span",{className:"muted"},j.age.replace("Posted ","")),status[j.id]?h("span",{className:"done"},status[j.id]):h("span",{className:"muted scores"},"Work ",h("b",{},j.work)," Fit ",h("b",{},j.fit)))))),
+ h("div",{className:"picks"},jobs.map(j=>h("button",{className:"pick","aria-pressed":String(j===job),on:()=>{current=j.id;draw()}},h("span",{className:"muted small"},j.company),h("strong",{},j.title),h("span",{className:"muted small"},j.place),h("span",{className:"pay small"+(j.pay.includes("not")?" muted":"")},j.pay),h("span",{className:"row small"},h("span",{className:"muted"},j.age.replace("Posted ","")),status[j.id]?h("span",{className:"done"},status[j.id]):h("span",{className:"muted scores"},"Work ",h("b",{},j.work)," Fit ",h("b",{},j.fit)))))),
  h("div",{className:"detail"},h("article",{className:"panel read"},h("p",{className:"muted"},job.company),h("h2",{},job.title),h("div",{className:"facts"},h("span",{},job.place),h("span",{},job.pay),h("span",{},job.age)),
   h("section",{className:"why"},h("div",{},h("h3",{},"Why it was picked"),h("ul",{},job.why.map(t=>h("li",{},icon("check"),h("span",{},t))))),h("div",{className:"gap"},h("h3",{},"Check before applying"),h("ul",{},job.gaps.map(t=>h("li",{},icon("alert"),h("span",{},t)))))),
   job.text.map(([t,body])=>h("section",{},h("h3",{},t),Array.isArray(body)?h("ul",{},body.map(x=>h("li",{},x))):h("p",{},body)))),
@@ -132,7 +135,7 @@ function today(){
 }
 function act(a,label){
  const old={...a},where=apps.indexOf(a);const undo=()=>{const at=apps.indexOf(a);if(at<0)apps.splice(where,0,a);Object.assign(a,old)};
- if(label.startsWith("Draft"))return draft({name:a.who},a);
+ if(label==="Open LinkedIn")return toast("This opens their LinkedIn profile.");if(label==="Copy email")return copy("leo@example.com");
  if(label==="Open email")return toast("This opens the email in Gmail.");
  if(label==="Update status")return toast("This opens the status choices: screen, interview, offer, rejected, withdrawn.");
  if(["Rejected","No response","Mark rejected"].includes(label)){const row=[a.company,a.title,label==="No response"?label:"Rejected","Today"];apps=apps.filter(x=>x!==a);archive.unshift(row);toast("Moved to Archive.",()=>{undo();archive=archive.filter(x=>x!==row)})}
@@ -146,16 +149,11 @@ function applied(){
 function peoplePage(){
  return[head("People","Everyone you've contacted, or who wrote to you first"),
  inbox?h("section",{className:"group"},h("div",{className:"row"},h("h3",{},"New from your inbox")),h("div",{className:"panel"},h("div",{className:"line"},h("div",{},h("strong",{},inbox.name),h("p",{className:"muted small"},inbox.role)),h("p",{className:"small"},inbox.note),h("div",{className:"act"},btn("Add to People",()=>{const i=inbox;people.unshift({name:i.name,role:i.role,job:"No job linked",last:"Messaged you, December 21",next:"Reply",due:true});inbox=null;toast("Added.");draw()},"primary"),btn("Not relevant",()=>{inbox=null;draw()}))))):null,
- h("section",{className:"group"},h("div",{className:"row"},h("h3",{},"Your contacts"),h("span",{className:"muted small"},people.length)),h("div",{className:"panel"},people.map(p=>h("div",{className:"line people"},h("div",{},h("strong",{},p.name),h("p",{className:"muted small"},p.role)),h("p",{className:"small"},p.job),h("div",{},h("p",{className:p.due?"ask":""},p.next),h("p",{className:"muted small"},p.last)),h("div",{className:"act"},btn("Draft message",()=>draft(p,{title:p.job})))))))];
+ h("section",{className:"group"},h("div",{className:"row"},h("h3",{},"Your contacts"),h("span",{className:"muted small"},people.length)),h("div",{className:"panel"},people.map(p=>h("div",{className:"line people"},h("div",{},h("strong",{},p.name),h("p",{className:"muted small"},p.role)),h("p",{className:"small"},p.job),h("div",{},h("p",{className:p.due?"ask":""},p.next),h("p",{className:"muted small"},p.last)),h("div",{className:"act"},p.email?btn("Copy email",()=>copy(p.email)):null,btn("Open LinkedIn",()=>toast("This opens their LinkedIn profile.")))))))];
 }
 function archivePage(){return[head("Archive","Finished and skipped jobs. Reopen one if something changes."),h("div",{className:"panel"},archive.map(row=>h("div",{className:"line"},h("div",{},h("strong",{},row[1]),h("p",{className:"muted small"},row[0])),h("div",{},h("p",{},row[2]),h("p",{className:"muted small"},row[3])),h("div",{className:"act"},btn("Reopen",()=>{archive=archive.filter(x=>x!==row);const back={company:row[0],title:row[1],when:"Reopened today",state:"waiting",ask:"Follow-up on December 29",note:"Previously: "+row[2].toLowerCase(),acts:["Update status"]};apps.push(back);toast("Moved to Applied.",()=>{apps=apps.filter(a=>a!==back);archive.unshift(row)});draw()})))))]}
 function outcomes(){const weeks=[["Nov 23",4],["Nov 30",6],["Dec 7",5],["Dec 14",7],["Dec 21",2]];return[head("Outcomes","Since November 23"),h("div",{className:"panel funnel"},[["24","Applied"],["9","People contacted"],["5","Replied"],["2","Interviews"]].map(([n,t])=>h("div",{},h("b",{},n),h("span",{className:"muted"},t)))),h("section",{className:"group"},h("div",{className:"row"},h("h3",{},"Applications by week")),h("div",{className:"panel bars small"},weeks.flatMap(([w,n])=>[h("span",{className:"muted"},w),h("div",{className:"bar",style:"width:"+n/7*100+"%"}),h("span",{},n)])))]}
-function draft(p,job){
- const first=(p.name||"there").split(" ")[0],role=job.title,text={"LinkedIn note":`Hi ${first}, I applied for the ${role} role and would love to connect.`,"Message":`Hi ${first}, I applied for the ${role} role. How much of the day-to-day is experiment design? A short answer would help a lot.`,"Email":`Subject: Question about the ${role} role\n\nHi ${first},\n\nI applied for the ${role} role. What would you want a new hire to understand in the first month?\n\nThanks for your time.`};
- let kind="LinkedIn note";const area=h("textarea",{rows:8,value:text[kind]});area.setAttribute("aria-label","Message text");const seg=h("div",{className:"seg"});
- const paint=()=>seg.replaceChildren(...Object.keys(text).map(k=>h("button",{"aria-pressed":String(k===kind),on:()=>{text[kind]=area.value;kind=k;area.value=text[k];paint()}},k)));paint();
- $("#draft").replaceChildren(h("h2",{id:"draftTitle"},"Message to "+(p.name||"contact")),h("p",{className:"muted small"},"Edit it, copy it, and send it yourself."),seg,area,h("div",{className:"row between"},btn("Close",()=>$("#draft").close()),btn("Copy text",async()=>{try{await navigator.clipboard.writeText(area.value);toast("Copied.")}catch{area.select();toast("Press Ctrl+C to copy.")}$("#draft").close()},"primary")));$("#draft").showModal();
-}
+async function copy(text){try{await navigator.clipboard.writeText(text);toast("Copied "+text)}catch{toast("Press Ctrl+C to copy "+text)}}
 const pages={today,applied,people:peoplePage,archive:archivePage,outcomes,practice:()=>[head("Practice","Your job rating page moves here unchanged."),h("div",{className:"panel empty"},"Not part of this design preview.")]};
 function draw(){nav();$("main").replaceChildren(...pages[page]().flat().filter(Boolean))}
 document.documentElement.dataset.theme=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";

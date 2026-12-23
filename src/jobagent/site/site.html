@@ -14,15 +14,20 @@
   <nav class="side" aria-label="Pages">
     <div class="brand">Job agent</div>
     <strong id="demo" {{demo}}>Demo</strong>
-    <a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M10 9v11"/></svg>Board</a>
+    <a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>Today<span id="left"></span></a>
+    <a href="/board"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M10 9v11"/></svg>Board<span id="due" hidden></span></a>
     <a href="/practice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/></svg>Practice</a>
     <div class="foot"><button id="theme">Use dark theme</button></div>
   </nav>
   <section id="access" role="status">
     <h1>Job agent</h1>
     <p id="opening">Opening the private site…</p>
-    <p id="signIn" hidden>In WSL, run <code>uv run --offline --no-sync jobagent site --link</code> from the <code>job-search-agent</code> folder. Open the private link on this PC.</p>
-    <p id="demoSignIn" hidden>Open the private link printed when you ran <code>uv run --offline --no-sync jobagent site --demo</code> in WSL from the <code>job-search-agent</code> folder.</p>
+    <p id="signIn" hidden>In WSL, open the <code>job-search-agent</code> folder and run
+      <code class="command">uv run --offline --no-sync jobagent site --link</code>
+      Open the private link on this PC.</p>
+    <p id="demoSignIn" hidden>In WSL, open the <code>job-search-agent</code> folder and run
+      <code class="command">uv run --offline --no-sync jobagent site --demo</code>
+      Open the private demo link on this PC.</p>
   </section>
   <div id="workspace" hidden>
 {{content}}

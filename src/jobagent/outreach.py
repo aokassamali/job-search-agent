@@ -8,13 +8,13 @@ from zoneinfo import ZoneInfo
 ZONE = ZoneInfo("America/Los_Angeles")
 FEEDBACK = ("correct person", "wrong person", "too senior", "wrong department", "incorrect employer",
             "outdated profile", "incorrect alumni", "good suggestion", "poor suggestion",
-            "useful draft", "poor draft", "inaccurate information", "dismiss")
+            "inaccurate information", "dismiss")
 REMOVE = {"wrong person", "too senior", "wrong department", "incorrect employer", "outdated profile",
           "incorrect alumni", "inaccurate information", "dismiss"}
 REPLIED = {"replied", "positive reply", "conversation scheduled", "referred", "declined"}
 ACTIONS = ("reviewed", "contacted", "snooze", "follow-up sent", "dismiss reminder", "replied",
            "positive reply", "conversation scheduled", "referred", "declined", "closed")
-CHANNELS = ("unspecified", "LinkedIn", "email", "other")
+CHANNELS = ("unspecified", "LinkedIn", "email", "X", "other")
 
 
 def upgrade(db):
@@ -73,7 +73,7 @@ def suggest(db, job, profile, category, shared, stamp):
     db.execute("""INSERT INTO contact_openings(person,job_id,category,shared,suggested)
         SELECT id,?,?,?,? FROM contact_people WHERE profile=?
         ON CONFLICT(person,job_id) DO UPDATE SET category=excluded.category,shared=excluded.shared,
-        suggested=excluded.suggested WHERE state IN ('suggested','reviewed')""",
+        suggested=excluded.suggested WHERE state IN ('suggested','reviewed') AND category!='owner'""",
                (job, category, json.dumps(buckets), stamp, profile))
     return link_for(db, job, profile)
 
@@ -160,6 +160,9 @@ def transition(db, link, action, now, *, channel="unspecified", receipt=None, zo
                 kept = dict(remaining[0], alternatives=remaining[1:])
                 db.execute("UPDATE contact_cache SET profile=?,result=? WHERE job_id=?",
                            (kept["profile"], json.dumps(kept), link["job_id"]))
+                db.execute("""UPDATE contact_openings SET slot=0 WHERE job_id=? AND
+                              person=(SELECT id FROM contact_people WHERE profile=?)""",
+                           (link["job_id"], kept["profile"]))
             else:
                 db.execute("UPDATE contact_cache SET retry_after=0 WHERE job_id=?", (link["job_id"],))
     return True
@@ -183,12 +186,6 @@ def record(path, job_id, profile, action, receipt=None, channel="unspecified", z
         return transition(db, link, action, datetime.now(UTC), receipt=receipt, channel=channel, zone=zone)
 
 
-def prune(db):
-    # Do not retain profile links indefinitely for untouched suggestions.
-    db.execute("""DELETE FROM contact_openings WHERE state IN ('suggested','reviewed') AND suggested<unixepoch('now','-7 days')
-                AND NOT EXISTS(SELECT 1 FROM contact_feedback WHERE link=contact_openings.id)""")
-    db.execute("DELETE FROM contact_people WHERE NOT EXISTS(SELECT 1 FROM contact_openings WHERE person=contact_people.id)")
-
 STAGES = ("interested", "applied", "recruiter screen", "interview", "rejected", "withdrawn", "offer", "accepted")
 TERMINAL = {"rejected", "withdrawn", "accepted"}
 
@@ -203,7 +200,7 @@ def reminders(db, now, *, include_future=False):
     """A durable inbox item, not a send attempt. Refreshes cannot append duplicate notices."""
     until = 2**62 if include_future else int(now.timestamp())
     result, shown = [], set()
-    for row in db.execute("""SELECT o.id,o.job_id,o.person,o.version,o.due,j.company,j.title,p.profile
+    for row in db.execute("""SELECT o.id,o.job_id,o.person,o.version,o.due,j.company,j.title,p.profile,json_extract(o.card,'$.name')
         FROM contact_openings o JOIN jobs j ON j.id=o.job_id JOIN contact_people p ON p.id=o.person
         LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
         WHERE o.state='contacted' AND o.due<=? AND coalesce(a.status,'')!='closed'
@@ -212,11 +209,12 @@ def reminders(db, now, *, include_future=False):
         AND NOT EXISTS(SELECT 1 FROM contact_openings other WHERE other.person=o.person
                        AND other.state IN ('replied','positive reply','conversation scheduled','referred','declined','closed'))
         ORDER BY o.due,o.id""", (until, int(now.timestamp()))):
-        ident, job, person, version, due, company, title, profile = row
+        ident, job, person, version, due, company, title, profile, name = row
         if person in shown or terminal(db, job):
             continue
         shown.add(person)
-        result.append(dict(id=ident, job=job, version=version, due=due, company=company, title=title, profile=profile))
+        result.append(dict(id=ident, job=job, version=version, due=due, company=company, title=title,
+                           name=name, profile=profile if profile.startswith("https://") else ""))
     return result
 
 
