@@ -264,9 +264,12 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/board" and self._local():
             return self._send(302, {})
-        if not self._local() or self.path not in self.server.assets:
+        path = self.path
+        if re.fullmatch(r"/(?:applied|archive)\?job=[1-9][0-9]{0,18}", path):
+            path = path.partition("?")[0]
+        if not self._local() or path not in self.server.assets:
             return self._send(404, {})
-        self._send(200, *self.server.assets[self.path])
+        self._send(200, *self.server.assets[path])
 
     def do_POST(self):
         if self.path not in self.server.actions:

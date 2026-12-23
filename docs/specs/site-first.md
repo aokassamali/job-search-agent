@@ -26,7 +26,7 @@ A normal morning:
 | LinkedIn inbox | Never opened by the agent. LinkedIn notification emails are read through Gmail. |
 | Apollo | No API. Its free tier requires a work email. |
 | Email lookup | Optional Hunter button, only if Hunter accepts the owner's Gmail sign-up. |
-| Scoring | Unchanged. Same model, cutoffs, sources and three-pick limit. |
+| Scoring | Same model, cutoffs, sources and three-pick limit. Milestone 4c corrects two rules that wrongly held jobs at fit 7. |
 
 ## Out of scope
 
@@ -74,6 +74,35 @@ The delivery time on the pick determines when a job counts as shown. Older Disco
 The cards at the top of Today show company, title, location, pay, posting age and both scores. A job shows its title, company, location, pay, posting age, both scores, why it was picked, known gaps and the full saved description split into sections. The description loads when the job is opened. The apply link uses the verified employer page when there is one, otherwise the posting. Actions are **I applied**, **Later** and **Skip** with the existing reasons.
 
 Posting text, names and email content are always inserted as plain text, never as HTML.
+
+### Wide windows
+
+The first release was checked at 1440 and 1100 pixels. In a window 2560 pixels wide it used less than half the width, and a long posting took about 6,000 pixels of scrolling.
+
+From about 1700 pixels, Today, Applied and Archive use three panes across the full width:
+
+- **List on the left.** Today's jobs, then earlier undecided ones. On Applied, the existing groups with their buttons. It stays in view and scrolls on its own. The selected job is marked, and the first one opens by itself.
+- **Job in the middle.** Matches and warnings side by side, then the description in two columns.
+- **Actions on the right.** Apply, status and the contact card stay in view.
+
+People and Outcomes also use the full width. Smaller windows keep the current layout. The color picker never covers a button at any size. Leftover label and value lines at the end of a posting are joined or dropped.
+
+### Fair warnings
+
+A warning means the scorer checked a requirement and found a gap. It never means the check didn't happen.
+
+- **What matches** pairs a requirement with the resume line that supports it.
+- **Worth checking** lists at most three real gaps, required ones first, with the closest resume line when there is one. Keep each one short.
+- Requirements the scorer never finished go in one closed line, "5 requirements weren't fully checked", which opens to show each with its closest resume line.
+- Everyday tools such as Git, code review participation, Office and Jira are never warnings.
+- The list shows only "Close match", without a gap sentence.
+
+Two scoring rules change with this:
+
+- A mention of code review no longer counts as something the owner must have led.
+- The pipeline rule covers data, ETL and model pipelines the person in the role runs. Sales, acquisition and corporate development pipelines, and work another team does, don't count.
+
+Both rules capped fit at 7 and stopped the remaining checks. After the change, open jobs held back by them are checked again in full with the same model and cutoffs. A job becomes a pick only if it reaches the normal cutoff.
 
 ### Contact card
 
@@ -150,6 +179,8 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 3b | Owner's theme: the six color sets, Alegreya, logo, optional local artwork and color picker | `pytest tests/test_site_theme.py` covers contrast, saved choices, local assets and missing artwork. Compare every page with the mock-up in a browser |
 | 4 | Applied, People, Archive, Outcomes, follow-ups and the void | `pytest tests/test_followups.py` covers both reminders, weekends, the 07:00 count, snooze, one item per job, the void, automatic rejection, late replies, older applications, undo, reopening and counts. Click through the demo from pick to archive |
 | | **Go live.** Back up the database, merge, restart, test the Discord link | One real morning with one message and working pages |
+| 4b | Layout for wide windows | Browser checks at 2560, 1920, 1440 and 1100 pixels on every page: no empty half, no sideways scroll, nothing covered by the color picker, keyboard order and focus kept. The owner checks it on their monitor |
+| 4c | Fair warnings and the two rule corrections | `pytest tests/test_site_today.py tests/test_triage.py` covers unfinished checks, the three-warning limit, everyday tools, code review, both kinds of pipeline, another team's work and real ownership gaps that must still count. Compare the affected jobs before and after |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

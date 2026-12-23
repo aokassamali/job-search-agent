@@ -9,12 +9,12 @@ import sqlite3
 
 import pytest
 
-from jobagent import applications, contact_cards, followups, outreach, service, today, tracking
+from jobagent import applications, contact_cards, demo, followups, outreach, service, today, tracking
 from jobagent.db import connect_db, initialize_db, save_discord_feedback
 from jobagent.pipeline.filters import load_filter_policy
 from test_delivery import BOT_ID, SETTINGS, DailyChannel, deliver_daily, legacy_database, morning
 from test_reviews import config
-from test_site import TODAY, TRACKER, client
+from test_site import TODAY, TRACKER, client, site_script
 
 ZONE = outreach.ZONE
 START = datetime(2026, 3, 6, 17, tzinfo=ZONE)  # Friday, before daylight saving
@@ -56,6 +56,121 @@ def contact(path, policy, now, action="contacted", receipt="message-1", who=0):
     lead = sorted(track(path, policy, now)["contacts"], key=lambda c: c["id"])[who]
     return track(path, policy, now, "outreach", value=action, receipt=receipt, id=lead["id"],
                  version=lead["version"], channel="email")
+
+
+def test_wide_applied_opens_first_visible_job_and_follows_it_between_groups(database):
+    policy = load_filter_policy(demo.seed(database, now=DUE))
+    before = track(database, policy, DUE)
+    details = {ref: track(database, policy, DUE, "detail", ref=ref) for ref in ("6", "16", "15")}
+    after = change(database, policy, DUE, ref="16", value="interview")
+    moved = track(database, policy, DUE, "detail", ref="16")
+    site_script("applied", """
+        site.request = async q => {
+          if (q.action === "detail") return details[q.ref];
+          assert.equal(q.action, "stage");
+          assert.equal(q.ref, "16");
+          assert.equal(q.version, details["16"].version);
+          details["16"] = moved;
+          return after;
+        };
+        await loadTracking(before);
+        assert.equal(openRef, "6");
+        assert.equal(get("open-job").parentElement, nodes.board);
+        const chosen = openings.find(o => o.job.ref==="16");
+        assert.equal(chosen.job.group, "fresh");
+        nodes.lane.scrollTop = 120;
+        await chosen.button.onclick();
+        assert.equal(get("open-job").scrolled, true);
+        assert.equal(chosen.button["aria-expanded"], "true");
+        assert.equal(nodes.lane.scrollTop, 120);
+        await stageAction(chosen.job, "interview");
+        assert.equal(openRef, "16");
+        assert.equal(selectedOpening().job.group, "talking");
+        assert.equal(selectedOpening().button["aria-expanded"], "true");
+        assert.equal(detail.version, moved.version);
+        assert.match(textContent(get("open-job")), /Lake Thread/);
+        nodes.search.value = "noor";
+        await nodes.search.oninput();
+        assert.equal(openRef, "15");
+        assert.doesNotMatch(textContent(get("open-job")), /Lake Thread/);
+        assert.match(textContent(get("open-job")), /Cedar Finch/);
+        const panel = get("open-job");
+        screen.matches = false;
+        screen.change();
+        assert.equal(panel.parentElement.className, "entry");
+        screen.matches = true;
+        screen.change();
+        assert.equal(panel.parentElement, nodes.board);
+        assert.equal(nodes.search.value, "noor");
+        window.scrollY = 80;
+        await loadTracking(after, undefined, true);
+        assert.equal(window.scrollY, 80);
+        assert.equal(openRef, "15");
+        nodes.search.value = "unmatched";
+        await nodes.search.oninput();
+        assert.equal(openRef, null);
+        assert.equal(get("open-job"), undefined);
+        assert.match(textContent(nodes.groups), /No matching applications/);
+    """, wide=True, before=before, after=after, details=details, moved=moved)
+
+
+def test_idle_applied_refocuses_same_action_on_same_job(database):
+    policy = load_filter_policy(demo.seed(database, now=DUE))
+    listing = track(database, policy, DUE)
+    detail = track(database, policy, DUE, "detail", ref="6")
+    site_script("applied", """
+        site.request = async q => initial;
+        await loadTracking(fixture);
+        const copies = () => findAll(nodes.groups, "button").filter(b=>b.textContent==="Copy email");
+        assert.equal(copies().length, 2);
+        copies()[1].focus();
+        nodes.lane.scrollTop = 90;
+        await loadTracking(fixture, undefined, true);
+        assert.equal(document.activeElement, copies()[1]);
+        assert.deepEqual(document.activeElement.focusOptions, {preventScroll:true});
+        const changed = structuredClone(fixture);
+        changed.jobs.find(j=>j.ref==="6").group = "fresh";
+        await loadTracking(changed, undefined, true);
+        assert.equal(openRef, "6");
+        assert.equal(copies().length, 1);
+        assert.equal(document.activeElement, copies()[0]);
+        assert.equal(nodes.lane.scrollTop, 90);
+        await loadTracking(fixture, undefined, true);
+        assert.equal(document.activeElement, copies()[1]);
+        changed.jobs.find(j=>j.ref==="6").group = "due";
+        changed.jobs.find(j=>j.ref==="15").group = "fresh";
+        await loadTracking(changed, undefined, true);
+        assert.equal(copies().length, 1);
+        assert.equal(document.activeElement, nodes.lane);
+        const nav = element("a");
+        document.body.append(nav);
+        nav.focus();
+        await loadTracking(fixture, undefined, true);
+        assert.equal(document.activeElement, nav);
+    """, wide=True, fixture=listing, initial=detail)
+
+
+@pytest.mark.parametrize("query", ["", "?job=21", "?job=123456"])
+def test_wide_archive_first_or_linked_job(database, query):
+    policy = load_filter_policy(demo.seed(database, now=DUE))
+    data = track(database, policy, DUE)
+    archive = [j for j in data["jobs"] if j["group"] == "archive"]
+    first = max(archive, key=lambda j: j["ended"])["ref"]
+    details = {ref: track(database, policy, DUE, "detail", ref=ref) for ref in (first, "21")}
+    site_script("archive", """
+        site.request = async q => details[q.ref];
+        await loadTracking(fixture);
+        assert.equal(openRef, expected);
+        assert.equal(selectedOpening().button["aria-expanded"], "true");
+        assert.equal(get("open-job").parentElement, nodes.board);
+        assert.match(textContent(nodes.groups), /Skipped, Pay/);
+        nodes.search.value="Willow";
+        await nodes.search.oninput();
+        assert.equal(openRef, "21");
+        assert.match(textContent(get("open-job")), /Willow Metric/);
+        await loadTracking({...fixture, jobs:[], contacts:[], undo:null});
+        assert.equal(get("open-job"), undefined);
+    """, wide=True, search=query, fixture=data, details=details, expected="21" if query == "?job=21" else first)
 
 
 @pytest.mark.parametrize("void,reject", [(7, 30), (90, 365), (14, 0), (15, 39)])

@@ -27,13 +27,25 @@ svg {
 }
 .notice:hover { border-color: var(--accent); }
 .notice span:last-child { margin-left: auto; }
+/* On pages where rows can pass the picker, keep a clear strip for its tile. */
+body:not([data-page=practice]) main { padding-right: 60px; }
+.today { display: grid; grid-template-columns: minmax(0, 1fr); reading-flow: grid-rows; }
+.today .lane { display: contents; }
+.today-title { display: none; }
+#earlier, #previous { order: 1; }
 .picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
 .pick {
   text-align: left; font-weight: 400; padding: 15px 17px;
   border-color: var(--line); display: flex; flex-direction: column; gap: 2px;
 }
 .pick strong { font-size: 20px; line-height: 1.35; font-weight: 700; }
-.pick[aria-pressed=true] { border-color: var(--strong); box-shadow: inset 0 3px 0 var(--head); }
+.pick[aria-pressed=true], #previous [aria-pressed=true] { border-color: var(--strong); box-shadow: inset 0 3px 0 var(--head); }
+.earlier-job {
+  width: 100%; text-align: left; font-weight: 400; border: 0;
+}
+.earlier-job:hover, .earlier-job[aria-pressed=true] { background: var(--soft); }
+.earlier-job[aria-pressed=true] { box-shadow: inset 3px 0 0 var(--head); }
+.earlier-job .company { display: block; }
 .pick .row { width: 100%; margin-top: auto; padding-top: 10px; justify-content: space-between; }
 .pick .pay { font-weight: 700; color: var(--text); }
 .done { color: var(--accent); font-weight: 600; }
@@ -57,7 +69,11 @@ svg {
 .why svg { margin-top: 3px; width: 16px; height: 16px; color: var(--accent); }
 .why .gap svg { color: var(--due); }
 .why .excerpt { display: block; margin-top: 4px; }
-.rail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; position: sticky; top: 20px; max-height: calc(100dvh - var(--bottom-space) - 20px); overflow: auto; }
+.rail {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px;
+  position: sticky; top: 20px; overflow: auto; scrollbar-width: thin;
+  max-height: max(100px, 100dvh - var(--bottom-space) - var(--inset, 20px));
+}
 .rail .panel { padding: 17px; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .stack > button, .stack > a, .stack > select { width: 100%; text-align: center; }
@@ -88,12 +104,13 @@ svg {
 .addr { user-select: all; }
 .credit { display: block; font-size: 16px; }
 #earlier, #previous { margin-top: 26px; }
-#earlier h3 { margin-bottom: 9px; }
+#earlier h2, .today-title { color: var(--head); font-size: 20px; margin-bottom: 9px; }
 .line {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 410px;
   gap: 18px; align-items: center; padding: 15px 19px; border-top: 1px solid var(--line);
 }
 .line:first-child { border-top: 0; }
+.line.earlier-job { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; }
 .line strong { font-weight: 700; }
 .line button { font-size: 16px; padding: .32rem .62rem; justify-self: end; }
 .empty { padding: 30px; text-align: center; color: var(--muted); grid-column: 1 / -1; white-space: pre-line; }
@@ -111,11 +128,11 @@ dialog input, dialog textarea { width: 100%; margin-top: 4px; }
   .read { padding: 22px; }
 }
 @media (max-width: 900px) {
-  .picks, .detail, .line { grid-template-columns: minmax(0, 1fr); }
+  .picks, .detail, .line, .line.earlier-job { grid-template-columns: minmax(0, 1fr); }
   .line button { justify-self: start; }
   #toast { bottom: var(--bottom-space); width: max-content; max-width: 92%; }
 }
-@media (max-width: 900px), (max-height: 760px) {
+@media (max-width: 900px), (max-width: 1699px) and (max-height: 760px) {
   .rail { position: static; max-height: none; overflow: visible; }
 }
 a.search { display: block; color: var(--text); font-weight: 500; text-decoration: none; border: 1px solid var(--strong); padding: .45rem .8rem; }
@@ -125,3 +142,35 @@ a.search:hover { border-color: var(--accent); }
 .history summary { color: var(--accent); cursor: pointer; font-weight: 600; }
 .history p { margin-top: .35rem; }
 .rail select { max-width: 100%; }
+
+@media (min-width: 1700px) {
+  body:not([data-page=practice]) main:has(.board) { padding-right: 34px; padding-bottom: 20px; }
+  .board {
+    display: grid; grid-template-columns: var(--list-width, 372px) minmax(0, 1fr);
+    align-items: start; gap: 20px;
+  }
+  .board .lane {
+    display: block; position: sticky; top: 20px; overflow: auto; scrollbar-width: thin;
+    max-height: calc(100dvh - 40px);
+  }
+  .board > .opened, .board > #detail { align-self: stretch; }
+  .board .detail { min-height: 100%; }
+  .lane :focus-visible { outline-offset: -3px; }
+  .today-title { display: block; }
+  .today-title:has(+ #picks:empty) { display: none; }
+  #picks:empty + #earlier { margin-top: 0; }
+  .picks { grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 0; }
+  .today .line { grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 11px 16px; }
+  .earlier-job .open-label { display: none; }
+  .today .lane:not(:has(button)) { display: none; }
+  .today:has(#detail:empty) .lane, .today #detail:has(> .empty) { grid-column: 1 / -1; }
+  .detail { grid-template-columns: minmax(0, 1fr) 372px; gap: 20px; }
+  .read { padding: 26px clamp(22px, 1.4vw, 34px) 30px; }
+  .read .why, .description { column-gap: clamp(28px, 2vw, 52px); }
+  .description { column-count: 2; margin-top: 24px; }
+  .description section { margin: 0 0 22px; }
+  .description h3 { break-after: avoid; }
+  .description h3 + ul, .description li:first-child { break-before: avoid; }
+  .description p, .description li { break-inside: avoid; }
+  .read p, .read li { max-width: 80ch; }
+}

@@ -3,7 +3,11 @@
 // Today supplies the detail view, contact controls, clipboard fallback and safe DOM helpers.
 const view = location.pathname.slice(1);
 const titles = {applied: "Applied", people: "People", archive: "Archive", outcomes: "Outcomes"};
-let openRef = null, offset = 0, jobs = new Map(), detail = null;
+const searchable = view === "applied" || view === "archive";
+const split = () => searchable && wide?.matches;
+let openRef = searchable ? new URLSearchParams(location.search).get("job") : null;
+let offset = 0, jobs = new Map(), detail = null, openings = [];
+let pendingOpening;
 
 const note = text => el("p", "muted small", text);
 const actions = (...items) => el("div", "act", ...items);
@@ -50,21 +54,13 @@ function matching(job) {
   const query = $("search").value.trim().toLowerCase();
   return !query || [job.company, job.title, ...job.people.map(p => p.name)].join(" ").toLowerCase().includes(query);
 }
-function toggleDetail(job, person) {
-  run(async () => {
-    openRef = openRef === job.ref && detail?.person === person ? null : job.ref;
-    await loadDetail(person);
-    render();
-    if (openRef) $("open-job")?.scrollIntoView({block: "start"});
-  });
-}
 function jobButton(job, person) {
-  const b = button(job.title, () => toggleDetail(job, person), "opening");
-  b.setAttribute("aria-expanded", String(openRef === job.ref && (view !== "people" || detail?.person === person)));
-  return b;
+  const b = button(job.title, () => run(() => selectOpening(item)), "opening");
+  const item = {job, person, button: b};
+  openings.push(item);
+  return focusScope(b, "opening", job.ref, person);
 }
 function trackedActions(job) {
-  if (!detail.id) return job.talking ? reply(job) : null;
   const controls = el("div", "panel stack");
   if (detail.apply) controls.append(job.applied ? profile(detail.apply.url, "Open posting", "posting") :
     profile(detail.apply.url, detail.apply.label, "apply primary"));
@@ -86,12 +82,11 @@ function externalPage(label, url) {
   link.href = url;
   return link;
 }
-function expanded(job) {
-  if (job.ref !== openRef || detail?.ref !== job.ref || document.getElementById("open-job")) return null;
-  const box = el("section", "opened", button("Close details", () => toggleDetail(job, detail.person), "quiet small"),
-    detailView(detail, detail.person, trackedActions(job)));
+function expanded(job, person = detail.person) {
+  const box = el("section", "opened", button("Close details", closeDetail, "quiet small"),
+    detailView(detail, person, trackedActions(job)));
   box.id = "open-job";
-  return box;
+  return focusScope(box, "opened", job.ref);
 }
 function group(title, rows, empty) {
   return el("section", "group", heading(title, rows.length), el("div", "panel",
@@ -137,14 +132,17 @@ function applicationRow(job) {
     description = job.sent ? "You messaged " + (message?.name || "them") + " on " + dayOf(job.sent) : "Nobody contacted yet";
     controls = actions(stages(job));
   }
-  return el("div", "entry", el("div", "line",
+  const entry = el("div", "entry", el("div", "line",
     el("div", "", jobButton(job), note(job.company + (job.applied ? ". Applied " + localDate(job.applied) : ""))),
-    el("div", "", el("p", job.group === "due" ? "ask" : "", title), note(description), address), controls), expanded(job));
+    el("div", "", el("p", job.group === "due" ? "ask" : "", title), note(description), address), controls));
+  return focusScope(entry, "entry", job.ref);
 }
 function appliedPage() {
   const rows = [...jobs.values()].filter(j => j.group !== "archive" && (j.applied || j.group === "due"));
   const count = rows.filter(j => j.applied).length;
   $("subheading").textContent = count + (count === 1 ? " open application" : " open applications");
+  if ($("search").value && !rows.some(matching)) return [el("p", "panel empty", "No matching applications.")];
+  if (!rows.length) return [el("p", "panel empty", "Open applications and follow-ups will appear here.")];
   return [
     ["Needs you", "due", "Nothing needs you right now."],
     ["In conversation", "talking", "Replies and interviews show up here."],
@@ -187,12 +185,11 @@ function personRow(links) {
     return el("div", "role", jobButton(opening, person.id), links.length > 1 && note(opening.company),
       personUpdate(opening, person), corrections(person, {...opening, feedback: listing.feedback}));
   });
-  const shown = links.find(c => String(c.job_id) === openRef);
-  return el("div", "entry", el("div", "line people",
+  const entry = el("div", "entry", el("div", "line people",
     el("div", "", el("strong", "", p.name || "Former contact"), note([p.role, job.company].filter(Boolean).join(", "))),
     el("div", "", roles), el("div", "", el("p", pending?.dueNow ? "ask" : "", next), note(description)),
-    actions(linkedIn(p), email(p), p.x && profile("https://x.com/" + p.x, "X"))),
-    shown && detail?.person === shown.id && expanded(jobs.get(openRef)));
+    actions(linkedIn(p), email(p), p.x && profile("https://x.com/" + p.x, "X"))));
+  return focusScope(entry, "person", job.ref, p.id);
 }
 function peoplePage() {
   $("subheading").textContent = "Everyone you've contacted, or who wrote to you first";
@@ -207,20 +204,29 @@ function peoplePage() {
 function archivePage() {
   $("subheading").textContent = "Finished and skipped jobs. Reopen one if something changes.";
   const all = [...jobs.values()].filter(j => j.group === "archive" && matching(j)).sort((a,b) => b.ended - a.ended);
+  const selected = all.findIndex(j => j.ref === openRef);
+  if (selected >= 0) offset = Math.floor(selected / 50) * 50;
   if (offset >= all.length) offset = Math.max(0, Math.floor((all.length-1)/50)*50);
   const rows = all.slice(offset, offset + 50).map(job => {
     const result = job.skipped ? ["Skipped", job.reason].filter(Boolean).join(", ") :
       job.history.at(-1).label || statusName(job.state);
-    return el("div", "entry", el("div", "line",
+    const entry = el("div", "entry", el("div", "line",
       el("div", "", jobButton(job), note(job.company)), el("div", "", el("p", "", result), note(dayOf(job.ended))),
-      actions(...archiveActions(job))), expanded(job));
+      actions(...archiveActions(job))));
+    return focusScope(entry, "entry", job.ref);
   });
-  const page = by => {offset += by; openRef = null; render(); window.scrollTo(0,0);};
+  const page = by => run(async () => {
+    offset += by;
+    openRef = null;
+    await render();
+    $("lane").scrollTop = 0;
+    window.scrollTo(0, 0);
+  });
   return [el("section", "panel", rows.length ? rows : el("p", "empty", $("search").value ?
     "No matching entries." : "Finished and skipped jobs will appear here.")),
-    all.length > 50 && actions(offset > 0 && button("Previous", () => page(-50)),
+    all.length > 50 && focusScope(actions(offset > 0 && button("Previous", () => page(-50)),
       el("span", "small", (offset+1) + "–" + Math.min(offset+50, all.length) + " of " + all.length),
-      offset+50 < all.length && button("Next", () => page(50)))];
+      offset+50 < all.length && button("Next", () => page(50))), "pagination")];
 }
 const captions = {
   "Shown by tier": "Match type", "Shown by family": "Kind of work", "Shown by source": "Posting source",
@@ -255,47 +261,83 @@ function outcomesPage() {
     el("tbody", "", rates.map(row => el("tr", "",
       [caption(row.section), caption(row.label), caption(row.measure), row.count + " of " + row.total,
         row.total ? (100*row.count/row.total).toFixed(1) + "%" : "—"].map(t => el("td", "", t))))));
-  return [cards, el("section", "group", heading("Applications by week"),
+  const summary = el("div", "", cards, el("section", "group", heading("Applications by week"),
       series.length ? bars : el("div", "panel empty", "Weekly totals will appear after your first application."),
       earlierApplications > 0 && note(earlierApplications + (earlierApplications === 1 ?
         " application came earlier." : " applications came earlier."))),
     el("section", "group", heading("All counts"), el("div", "panel totals",
-      Object.entries(totals).filter(([name]) => !(name in first)).map(([name,n]) => tile(caption(name), n)))),
-    el("section", "group", heading("Rates"), el("div", "panel rates",
+      Object.entries(totals).filter(([name]) => !(name in first)).map(([name,n]) => tile(caption(name), n)))));
+  return [summary, el("section", "group", heading("Rates"), el("div", "panel rates",
       note("Counts use distinct jobs or people. Shared backgrounds can overlap. Recent applications have had less time for replies."), table))];
 }
 
-function render() {
-  $("groups").replaceChildren();
+function selectedOpening() {
+  return openings.find(item => item.job.ref === openRef && (view !== "people" || item.person === detail?.person));
+}
+function showDetail(item, person) {
+  $("open-job")?.remove();
+  for (const row of openings) row.button.setAttribute("aria-expanded", String(row === item));
+  if (item) {
+    const parent = split() ? $("board") : item.button.closest(".entry");
+    parent.append(expanded(item.job, person));
+  }
+  fitRail();
+}
+function closeDetail() {
+  const item = selectedOpening();
+  pendingOpening = openRef = detail = null;
+  showDetail(null);
+  item?.button.focus({preventScroll: true});
+}
+async function selectOpening(item, automatic = false) {
+  if (!automatic && item === selectedOpening() && !split()) return closeDetail();
+  pendingOpening = item;
+  const data = await trackingRequest({action: "detail", ref: item.job.ref});
+  // A newer search or row selection can finish before this request.
+  if (pendingOpening !== item) return;
+  pendingOpening = null;
+  openRef = item.job.ref;
+  detail = {...data, person: item.person};
+  showDetail(item);
+  if (!automatic && (!split() || $("open-job").getBoundingClientRect().top < 0)) {
+    $("open-job").scrollIntoView({block: "start"});
+  }
+}
+function render(person) {
+  pendingOpening = null;
+  openings = [];
   const sections = {applied: appliedPage, people: peoplePage, archive: archivePage, outcomes: outcomesPage};
-  $("groups").append(...sections[view]().filter(Boolean));
+  $("groups").replaceChildren(...sections[view]().filter(Boolean));
   $("reverse").replaceChildren();
   if (listing.undo && view !== "outcomes") {
     const job = jobs.get(listing.undo.ref);
     const receipt = listing.undo.receipt;
-    $("reverse").append(button("Undo last update for " + job.title + " at " + job.company,
-      () => changeTracking({action: "undo", receipt}), "quiet small"));
+    $("reverse").append(focusScope(button("Undo last update for " + job.title + " at " + job.company,
+      () => changeTracking({action: "undo", receipt}), "quiet small"), "undo", receipt));
   }
-}
-async function loadDetail(person) {
-  if (!openRef) { detail = null; return; }
-  const data = await trackingRequest({action: "detail", ref: openRef});
-  detail = {...data, person};
+  const item = selectedOpening();
+  if (item && detail?.ref === openRef) return showDetail(item, person);
+  openRef = detail = null;
+  showDetail(null);
+  const first = item || (split() && openings[0]);
+  if (first) return selectOpening(first, true);
 }
 async function loadTracking(data, person, idle = false) {
   const fresh = data || await trackingRequest({action: "list"});
   if (idle && !site.idle()) return;
   const next = new Map(fresh.jobs.map(j => [j.ref, {...j, people: []}]));
   for (const p of fresh.contacts) next.get(String(p.job_id)).people.push(p);
-  if (!next.has(openRef)) openRef = null;
-  if (openRef && (!idle || detail?.version !== next.get(openRef).version)) {
-    await loadDetail(person === null ? undefined : person || detail?.person);
+  let updated = detail;
+  if (detail && next.has(openRef) && (!idle || detail.version !== next.get(openRef).version)) {
+    const loaded = await trackingRequest({action: "detail", ref: openRef});
+    updated = {...loaded, person: person === null ? undefined : person || detail?.person};
   }
   if (idle && !site.idle()) return;
   listing = fresh;
   jobs = next;
+  detail = updated;
   site.badge(listing.due);
-  render();
+  return idle ? preserveView(() => render(currentContact)) : render();
 }
 function changeTracking(payload, person) {
   const receipt = payload.receipt || crypto.randomUUID();
@@ -309,8 +351,30 @@ function changeTracking(payload, person) {
   });
 }
 $("heading").textContent = titles[view];
-$("search").hidden = !["applied", "archive"].includes(view);
-$("search").oninput = () => {offset = 0; render();};
+$("groups").className = view;
+$("search").hidden = !searchable;
+if (searchable) {
+  $("board").className = "board";
+  $("lane").className = "lane";
+  $("lane").tabIndex = 0;
+  $("lane").setAttribute("role", "region");
+  $("lane").setAttribute("aria-label", titles[view] + " jobs");
+  $("search").oninput = async () => {
+    offset = 0;
+    try { await render(); }
+    catch (error) { if (site.unlocked) toast(error.message); }
+  };
+  wide?.addEventListener("change", () => {
+    const item = selectedOpening(), box = $("open-job");
+    if (item && box) {
+      // Only the details cross the scroll container boundary. Keep the
+      // existing controls, disclosures and list, including the search field.
+      const parent = split() ? $("board") : item.button.closest(".entry");
+      if (parent.moveBefore) parent.moveBefore(box, null);
+      else parent.append(box);
+    } else if (split() && openings.length) run(() => selectOpening(openings[0], true));
+  });
+}
 $("log").hidden = view !== "applied";
 $("log").onclick = () => {
   const box = el("textarea");

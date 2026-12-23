@@ -3,9 +3,13 @@
     <div><h1 id="heading"></h1><p class="muted" id="subheading"></p></div>
     <button type="button" id="log" hidden>Log an application</button>
   </header>
-  <div class="tools">
-    <input id="search" type="search" aria-label="Search by company, title or person" placeholder="Search by company, title or person" hidden>
-    <div id="reverse"></div>
+  <div id="board">
+    <div id="lane" tabindex="-1">
+      <div class="tools">
+        <input id="search" type="search" aria-label="Search by company, title or person" placeholder="Search by company, title or person" hidden>
+        <div id="reverse"></div>
+      </div>
+      <div id="groups"></div>
+    </div>
   </div>
-  <div id="groups"></div>
 </main>

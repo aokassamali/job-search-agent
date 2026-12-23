@@ -127,8 +127,8 @@ const site = (() => {
     return span;
   }
   function idle() {
-    return !document.hidden && menu.hidden &&
-      !document.querySelector("dialog[open],select:focus,input:focus,textarea:focus,details[open],[contenteditable]:focus");
+    return !document.hidden && menu.hidden && !document.activeElement?.isContentEditable &&
+      !document.querySelector("dialog[open],details[open],input:focus,textarea:focus,select:focus");
   }
   function badge(count) {
     byId("due").hidden = !count;

@@ -8,8 +8,9 @@ const paths = {
   out: "M9 5H5v14h14v-4M14 4h6v6M20 4 11 13", mail: "M3 6h18v13H3zM3 7l9 6.5L21 7",
   x: "M4 4l16 16M20 4 4 20", link: "M4 4h16v16H4zM8 11v5M8 8v.1M12 16v-5M12 13c.5-2.5 4-2.5 4 .5V16"
 };
-let listing, busy = false, timer, currentJob;
+let listing, busy = false, timer, currentJob, currentContact;
 const trackingPage = location.pathname !== "/";
+const wide = globalThis.matchMedia?.("(min-width: 1700px)");
 const trackingRequest = payload => site.request(payload, undefined, "tracker");
 const readable = value => value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
 const statusName = value => ({replied: "Got a reply", "recruiter screen": "Recruiter screen",
@@ -96,13 +97,66 @@ async function run(task) {
 function openChoices(picks) {
   return picks.filter(j => !j.decision).filter(j => !j.closed);
 }
+// Match the same action within the same job, even after rows change order.
+// A job opener has its own identity because its date, scores and title can change.
+const focusScopes = new WeakMap();
+function focusScope(node, ...identity) {
+  focusScopes.set(node, identity);
+  return node;
+}
+function focusKey(control) {
+  for (let node = control; node; node = node.parentElement) {
+    const scope = focusScopes.get(node);
+    if (scope) {
+      const action = node === control ? null : control.getAttribute("aria-label") || control.textContent;
+      return JSON.stringify([...scope, action]);
+    }
+  }
+}
+// Take the snapshot after the last await. A reader can scroll during a request.
+function preserveView(update) {
+  const y = window.scrollY, lane = $("lane").scrollTop;
+  const rail = document.querySelector(".rail")?.scrollTop;
+  const focused = document.activeElement, key = focusKey(focused);
+  const result = update();
+  if (focused && !focused.isConnected) {
+    const controls = document.querySelectorAll("#workspace :is(button,a,summary,[tabindex])");
+    const target = key && Array.from(controls).find(control => focusKey(control) === key);
+    (target || $("lane")).focus({preventScroll: true});
+    // In the narrow Today grid the lane uses display: contents.
+    if (document.activeElement === document.body) $("picks")?.focus({preventScroll: true});
+  }
+  $("lane").scrollTop = lane;
+  const next = document.querySelector(".rail");
+  if (next && rail) next.scrollTop = rail;
+  window.scrollTo(0, y);
+  return result;
+}
 async function refresh({reopen, decided, idle = false} = {}) {
   const fresh = await site.request({action: "list"});
   if (idle && !site.idle()) return;
-  listing = fresh;
-  const {picks, earlier, previous, day, due, empty} = listing;
+  const {picks, earlier, previous, day} = fresh;
   const remaining = openChoices(picks);
-  const count = remaining.length;
+  // A posting may have closed while the previous card was open.
+  const nextEarlier = decided && (decided.reopened || decided.day !== day) && openChoices(earlier)[0];
+  const selected = (reopen && [...picks, ...earlier, previous].find(j => j?.id === reopen)) || nextEarlier || remaining[0]
+    || picks.find(j => j.id === decided?.id) || picks.find(j => !j.closed)
+    || (wide?.matches && earlier[0]);
+  if (idle) {
+    const job = selected && await site.request({action: "detail", id: selected.id});
+    if (site.idle()) preserveView(() => {
+      showList(fresh, remaining.length);
+      showJob(job, currentContact);
+    });
+    return;
+  }
+  showList(fresh, remaining.length);
+  if (selected) await openJob(selected.id);
+  else showJob(null);
+}
+function showList(fresh, count) {
+  listing = fresh;
+  const {picks, earlier, previous, day, due} = listing;
   $("headline").textContent = !picks.length ? "No matches today." : count ?
     count + (count === 1 ? " job" : " jobs") + " to decide on" : "You're done for today";
   $("date").textContent = localDate(day, true);
@@ -110,53 +164,45 @@ async function refresh({reopen, decided, idle = false} = {}) {
   $("due").hidden = $("notice").hidden = !due;
   $("due").textContent = due || "";
   $("needs").textContent = due + (due === 1 ? " application needs" : " applications need") + " you";
+  $("picks").replaceChildren(...picks.map(pickCard));
   $("earlier").hidden = !earlier.length;
   $("rows").replaceChildren(...earlier.map(earlierRow));
   $("previous").hidden = !previous;
-  if (previous) $("previous").replaceChildren(button(
+  $("previous").replaceChildren();
+  if (previous) $("previous").append(focusScope(button(
     "Last decision: " + labels[previous.decision] + ", " + previous.title + " at " + previous.company,
-    () => openEarlier(previous.id)));
-  // A posting may have closed while the previous card was open.
-  const nextEarlier = decided && (decided.reopened || decided.day !== day) && openChoices(earlier)[0];
-  const selected = [...picks, ...earlier].find(j => j.id === reopen) || nextEarlier || remaining[0]
-    || picks.find(j => j.id === decided?.id) || picks.find(j => !j.closed);
-  showCards(selected?.id);
-  if (selected) await openJob(selected.id, null, idle);
-  else {
-    currentJob = null;
-    $("detail").replaceChildren();
-    if (empty.includes("\n")) $("detail").append(el("p", "panel empty", empty.split("\n").slice(1).join("\n")));
-  }
+    () => selectPick(previous.id)), "pick", previous.id));
 }
 function scores(job) {
   if (!job.work || !job.fit) return null;
   return el("span", "scores", "Work ", el("b", "", job.work), " Fit ", el("b", "", job.fit));
 }
-function showCards(id) {
-  $("picks").replaceChildren(...listing.picks.map(job => {
-    const status = labels[job.decision] || (job.closed ? "Closed" : "");
-    const card = button(el("span", "muted small", job.company), () => run(() => openJob(job.id)), "pick");
-    card.setAttribute("aria-pressed", String(job.id === id));
-    card.append(el("strong", "", job.title));
-    if (job.close) card.append(el("span", "close small", ["Close match", job.gap].filter(Boolean).join(", ")));
-    if (job.location) card.append(el("span", "muted small", job.location));
-    card.append(el("span", "pay small" + (job.pay === "Pay not listed" ? " muted" : ""), job.pay),
-      el("span", "row muted small", el("span", "", job.age.replace(/^Posted /, "")),
-        status ? el("span", "done", status) : scores(job)));
-    return card;
-  }));
+function pickCard(job) {
+  const status = labels[job.decision] || (job.closed ? "Closed" : "");
+  const card = button(el("span", "muted small", job.company), () => selectPick(job.id), "pick");
+  card.append(el("strong", "", job.title));
+  if (job.close) card.append(el("span", "close small", "Close match"));
+  if (job.location) card.append(el("span", "muted small", job.location));
+  card.append(el("span", "pay small" + (job.pay === "Pay not listed" ? " muted" : ""), job.pay),
+    el("span", "row muted small", el("span", "", job.age.replace(/^Posted /, "")),
+      status ? el("span", "done", status) : scores(job)));
+  return focusScope(card, "pick", job.id);
 }
 function earlierRow(job) {
   const yesterday = Date.parse(listing.day) - Date.parse(job.day) === 86400000;
   const note = (job.close ? "Close match " : "Picked ") + (yesterday ? "yesterday" : localDate(job.day))
     + (job.decision === "later" ? ". You chose Later." : ". Posting still open.");
-  return el("div", "line", el("div", "", el("strong", "", job.title), el("p", "small muted", job.company)),
-    el("p", "small muted", note), button("Open", () => openEarlier(job.id)));
+  const row = button(el("span", "", el("strong", "", job.title), el("span", "company small muted", job.company)),
+    () => selectPick(job.id), "line earlier-job");
+  row.append(el("span", "small muted", note), el("span", "open-label small", "Open"));
+  return focusScope(row, "pick", job.id);
 }
-function openEarlier(id) {
-  run(async () => {
+function selectPick(id) {
+  return run(async () => {
     await openJob(id);
-    $("detail").scrollIntoView({block: "start"});
+    if (wide?.matches ? $("detail").getBoundingClientRect().top < 0 : !listing.picks.some(j => j.id === id)) {
+      $("detail").scrollIntoView({block: "start"});
+    }
   });
 }
 function reasons(title, lines, gap) {
@@ -172,6 +218,98 @@ function jobHistory(job) {
     ...job.history.map(event => el("p", "", stampDate(event.stamp, job.zone) + ": " +
       (event.label || statusName(event.state)))));
 }
+// City and state, optionally with a street, ZIP and country. A short line
+// alone isn't enough evidence to discard another value after Locations.
+const placeLine = /^(?:\d{1,6}\s+[^,]{1,60},\s*)?\p{Lu}[\p{L} .’'-]{1,45},\s*[A-Z]{2}(?:,?\s+\d{5}(?:-\d{4})?)?(?:,\s*(?:US|USA|United States(?: of America)?))?$/u;
+
+// Some boards append a table as individual lines. The section splitter can
+// recognize a label as a heading, so check the whole suffix in reading order.
+function footerStart(lines) {
+  const label = /^(?:job (?:category|schedule|function|type|family|shift)|business unit|posting date|apply before|locations?|full time or part time|workplace type):?$/i;
+  const info = /^job info(?:rmation)?:?$/i;
+  const id = /^(?:job (?:identification|id)|requisition (?:id|number)):?$/i;
+  const start = lines.findLastIndex((line, i) => info.test(line) || (id.test(line) && !info.test(lines[i - 1])));
+  if (start < 0) return lines.length;
+  let labels = 0;
+  let i = info.test(lines[start]) ? start + 1 : start;
+  while (i < lines.length) {
+    const key = lines[i++], value = lines[i++];
+    if (id.test(key)) {
+      if (!value || value.length > 40 || !/^[\w-]+$/.test(value) || !/\d/.test(value)) return lines.length;
+    } else if (/^locations?:?$/i.test(key)) {
+      if (!placeLine.test(value)) return lines.length;
+      while (i < lines.length && placeLine.test(lines[i])) i++;
+    } else {
+      if (!label.test(key)) return lines.length;
+      if (value && (value.length > 72 || /[.!?]$/.test(value) || label.test(value) || id.test(value))) return lines.length;
+    }
+    labels++;
+  }
+  return labels >= 2 ? start : lines.length;
+}
+function joinPlaces(lines) {
+  const place = /^[A-Z][\p{L} .’'-]{1,40}, [A-Z]{2}$/u;
+  const result = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], start = line.lastIndexOf("(");
+    if (start >= 0 && place.test(line.slice(start + 1))) {
+      let end = i + 1;
+      while (end < lines.length && place.test(lines[end])) end++;
+      const last = lines[end];
+      if (last?.endsWith(")") && place.test(last.slice(0, -1))) {
+        result.push(lines.slice(i, end + 1).join(", "));
+        i = end;
+        continue;
+      }
+    }
+    result.push(line);
+  }
+  return result;
+}
+function displaySections(sections) {
+  let left = footerStart(sections.flatMap(s => s.heading ? [s.heading, ...s.lines] : s.lines));
+  const result = [];
+  for (const section of sections) {
+    if (!left) break;
+    if (section.heading) left--;
+    const lines = section.lines.slice(0, left);
+    left -= lines.length;
+    if (lines.length || !section.lines.length) result.push({...section, lines: joinPlaces(lines)});
+  }
+  return result;
+}
+const sentences = new Intl.Segmenter("en", {granularity: "sentence"});
+const proseHeading = /^(?:locations?|addresses|compensation|salary|pay range|legal|disclaimers?|eeo|equal (?:employment )?opportunity|privacy)\b/i;
+const legalText = /\b(?:eeo|equal (?:employment )?opportunity|affirmative action|reasonable accommodations?|protected (?:class|status|characteristic)s?|without regard to|discriminat(?:e|ion)|applicable laws?|qualified applicants|privacy (?:policy|notice))\b/i;
+const payText = /[$£€]\s*\d|\b(?:USD|salary range|pay range|base pay|base salary)\b|\d{2,3}(?:,\d{3}|k)\s*(?:to|[-–—])\s*\d/i;
+function paragraphOnly(line) {
+  return line.endsWith(":") || legalText.test(line) || payText.test(line) || placeLine.test(line)
+    || /^\d+\s+[\p{L}\d .’'-]+ (?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln)\b/iu.test(line)
+    || /^\(.+, [A-Z]{2}\)$/.test(line);
+}
+function descriptionSection({heading, lines}) {
+  const section = el("section", "", heading && el("h3", "", heading));
+  // Judge the section as a whole. Keep an occasional longer duty in its
+  // list, but never fold an introduction, pay range or address into it.
+  const candidates = lines.filter(line => !paragraphOnly(line));
+  const brief = line => line.length <= 240 && Array.from(sentences.segment(line)).length === 1;
+  const list = lines.length >= 3 && !proseHeading.test(heading) && candidates.length >= 2
+    && candidates.filter(brief).length > candidates.length / 2;
+  let bullets;
+  for (const line of lines) {
+    if (list && !paragraphOnly(line)) {
+      if (!bullets) {
+        bullets = el("ul");
+        section.append(bullets);
+      }
+      bullets.append(el("li", "", line));
+    } else {
+      bullets = null;
+      section.append(el("p", "", line));
+    }
+  }
+  return section;
+}
 function article(job) {
   const text = el("article", "panel read", el("p", "muted", job.company), el("h2", "", job.title),
     el("div", "facts", ...[job.location, job.pay, job.age].filter(Boolean).map(v => el("span", "", v)),
@@ -181,28 +319,58 @@ function article(job) {
     text.append(el("section", "why", reasons("Why it was picked", job.why),
       reasons("Check before applying", job.gaps, true)));
   }
-  for (const {kind, heading, lines} of job.sections) {
-    const bullets = ["required", "preferred", "duty"].includes(kind) && lines.length > 1;
-    text.append(el("section", "", heading && el("h3", "", heading),
-      bullets ? el("ul", "", lines.map(t => el("li", "", t))) : lines.map(t => el("p", "", t))));
-  }
+  const description = el("div", "description");
+  description.append(...displaySections(job.sections).map(descriptionSection));
+  text.append(description);
   return text;
 }
 function detailView(job, person, actions) {
-  if (!job.id) return el("article", "panel read", external(job.url, job.url), jobHistory(job), actions);
-  const rail = el("aside", "rail", actions);
-  if (!job.undoOnly && ((!job.final && job.decision !== "skip") || job.people.length)) {
+  const rail = focusScope(el("aside", "rail", actions), "rail", job.ref);
+  rail.tabIndex = 0;
+  rail.setAttribute("aria-label", "Job actions");
+  currentContact = undefined;
+  if (job.id && !job.undoOnly && ((!job.final && job.decision !== "skip") || job.people.length)) {
     const index = Math.max(0, job.people.findIndex(p => p.id === person));
     rail.append(contact(job, index));
   }
-  return el("div", "detail", article(job), rail);
+  const body = job.id ? article(job) : el("article", "panel read", external(job.url, job.url), jobHistory(job));
+  return focusScope(el("div", "detail", body, rail), "detail", job.ref);
 }
-async function openJob(id, person, idle = false) {
+async function openJob(id, person) {
   const job = await site.request({action: "detail", id});
-  if (idle && !site.idle()) return;
-  currentJob = id;
-  showCards(id);
-  $("detail").replaceChildren(detailView(job, person, decisions(job)));
+  showJob(job, person);
+}
+function showJob(job, person) {
+  currentJob = job?.id ?? null;
+  for (const [id, rows] of [["picks", listing.picks], ["rows", listing.earlier]]) {
+    rows.forEach((row, i) => $(id).children[i].setAttribute("aria-pressed", String(row.id === currentJob)));
+  }
+  if (listing.previous) $("previous").children[0].setAttribute("aria-pressed", String(listing.previous.id === currentJob));
+  if (job) $("detail").replaceChildren(detailView(job, person, decisions(job)));
+  else {
+    const message = listing.empty.split("\n").slice(1).join("\n");
+    $("detail").replaceChildren();
+    if (message) $("detail").append(el("p", "panel empty", message));
+  }
+  fitRail();
+}
+
+// Until the rail sticks, the heading, notice or cards take up part of the
+// viewport. On full-width rows keep the picker in the gutter until page end.
+function fitRail() {
+  if (!site.unlocked) return;
+  const rail = document.querySelector(".rail");
+  const bounds = rail?.parentElement.getBoundingClientRect();
+  if (rail) rail.style.setProperty("--inset", Math.ceil(Math.max(20, bounds.top)) + "px");
+  const besideJob = bounds && bounds.top < innerHeight - 200 && bounds.bottom >= innerHeight
+    && getComputedStyle(rail).position === "sticky";
+  const atEnd = Math.ceil(window.scrollY) + innerHeight >= document.documentElement.scrollHeight;
+  $("colors").classList.toggle("compact", !atEnd && !besideJob && !(wide.matches && document.querySelector(".board")));
+}
+if (site.unlocked) {
+  window.addEventListener("scroll", fitRail, {passive: true});
+  window.addEventListener("resize", fitRail);
+  new ResizeObserver(fitRail).observe($("workspace"));
 }
 
 function modal(title, fields, submit) {
@@ -396,6 +564,7 @@ function contactField(job, person, key) {
 }
 function contact(job, index) {
   const person = job.people[index];
+  currentContact = person?.id;
   const add = () => modal("Add someone", [field("Name", "name", "", true), field("Role (optional)", "role"),
     field("LinkedIn URL (optional)", "profile"), field("Email (optional)", "email"),
     field("X handle or profile URL (optional)", "x")], data => saveContact(job, null, "add", data));
@@ -436,7 +605,7 @@ function contact(job, index) {
       canEdit(job) && findContact(job),
       canEdit(job) && person.state === "suggested" && button("Reviewed", () => updatePerson(job, person, "reviewed"), "quiet small"),
       canEdit(job) && corrections(person, job)));
-  return panel;
+  return focusScope(panel, "contact", job.ref, person.id);
 }
 
 if (site.unlocked && !trackingPage) {
