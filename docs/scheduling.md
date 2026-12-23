@@ -4,7 +4,7 @@ At 02:00 Pacific the Ubuntu service screens the local inventory and previously f
 
 If fewer than three first-day picks qualify, the service checks its rotating eight employer boards, resumes Himalayas pages and runs HiringCafe searches. [Connecting Next Play](../README.md#connect-next-play) adds optional startup searches at this stage. The service reads the local grant at fetch time. A failed Next Play fetch still allows delivery from other sources. At 07:00 Pacific it delivers up to three picks meeting résumé fit 8/10 and the market work threshold of 6/10 for core markets and US remote or 8/10 for secondary markets. It saves delivery locally, waits up to 60 seconds for contact preparation and sends [one daily notice](discord.md#morning-delivery), even on an empty day. Additional eligible jobs carry over for later nights within the age and score-retention windows.
 
-The shipped configuration enables this behavior in `discovery_fallback`. Setting `enabled` to false restores the original scheduled sources and keeps the manual comparison available. `requests_per_source_per_night` accepts 2–60. The monthly Headcount ceiling is fixed. An existing WSL installation picks up the update with `git pull --ff-only && uv sync --locked && systemctl --user restart jobagent.service`.
+The shipped configuration enables this behavior in `discovery_fallback`. Setting `enabled` to false restores the original scheduled sources and keeps the manual comparison available. `requests_per_source_per_night` accepts 2–60. The monthly Headcount ceiling is fixed. For an existing installation, follow [Upgrade an installed service](#upgrade-an-installed-service).
 
 ## Install once
 
@@ -47,6 +47,78 @@ After a scheduled run, `jobagent status` shows elapsed seconds in completed scor
 The installer enables a systemd service for your Linux user and registers a Windows task named `Job Search Agent (<distribution>)` for your Windows sign-in. The task holds a foreground WSL client open after terminal windows close. The service checks for due work as soon as it starts. Sleep and power-off pause execution. On a reboot the Windows task runs at sign-in. The installation uses the existing user accounts. [Microsoft WSL systemd guide](https://learn.microsoft.com/en-us/windows/wsl/systemd) · [WSL instance lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/)
 
 If the installer reports that the user service manager is unavailable, check `systemctl --user status` in Ubuntu. For a distribution with systemd disabled, add `systemd=true` under `[boot]` in `/etc/wsl.conf`. Save any work in other WSL sessions, run `wsl --shutdown` in Windows PowerShell, reopen Ubuntu, and rerun the installer. [Microsoft setup instructions](https://learn.microsoft.com/en-us/windows/wsl/systemd)
+
+## Upgrade an installed service
+
+Schedule a quiet interval outside search and delivery. Close other database clients and let any active stage finish. Before updating the installed checkout, run `git rev-parse --verify HEAD` there and save the full commit ID of the working release for rollback. If the checkout has already changed, use `git reflog` to identify that commit. Keep it separate from the upgrade commit.
+
+Once the rollout is approved, update the checkout to the clean release. Before running any jobagent command or restarting, run this from its root.
+
+```sh
+python3 ops/upgrade-wsl.py
+```
+
+The script accepts schemas 24 through the checked-out version (currently 29). It stops the service, verifies a private SQLite backup and checks that no tracked table lost rows and the count of distinct applied jobs stayed the same. It starts the scheduler and checks for HTTP 200 on the saved loopback port without sending the access key. Keep the backup directory private. Its `release` file records the **upgrade commit**. New installations accept exit status 143 after SIGTERM. The upgrade also handles older units that report this exit as failed with no remaining main process.
+
+## Upgrade recovery
+
+Keep the service stopped and close all other clients. If the script could not confirm a stop, check `systemctl --user status jobagent.service` first. If the backup was never verified, migration did not start. Resolve the stop or backup problem and rerun the upgrade. Never restore an incomplete backup.
+
+If only the site check failed, resolve the port or startup problem and rerun the script. Keep the original backup even if the retry makes a new one. For a count mismatch, leave the service stopped and investigate before retrying. A retry compares against a new snapshot and cannot detect an earlier loss.
+
+For a **manual rollback**, save these commands before switching commits. Restoring the snapshot excludes any later actions. The commands keep the upgraded database and SQLite sidecars in `upgraded/` for reconciliation. Run them from the installed checkout in Bash. Replace the two values with the printed path to the verified `previous.db` and the full commit ID of the working release saved **before** the update. Stop on any error.
+
+```bash
+(
+    set -eu
+    umask 077
+    backup="$HOME/jobagent-backup.REPLACE_ME/previous.db"
+    old_release=REPLACE_WITH_PRE_UPGRADE_COMMIT
+    backup_dir="$(dirname "$backup")"
+    release="$(cat "$backup_dir/release")"
+    test "$(git rev-parse --verify HEAD)" = "$release"
+    test "$(git rev-parse --verify "$old_release^{commit}")" = "$old_release"
+    changes="$(git status --porcelain --untracked-files=all -- src/jobagent pyproject.toml uv.lock)"
+    test -z "$changes"
+    test -f "$backup"
+    test -f data/agent.db
+    systemctl --user stop jobagent.service || true
+    if test "$(systemctl --user show jobagent.service --property=ActiveState --value)" = failed
+    then
+        test "$(systemctl --user show jobagent.service --property=MainPID --value)" = 0
+        test "$(systemctl --user show jobagent.service --property=ExecMainStatus --value)" = 143
+        systemctl --user reset-failed jobagent.service
+    fi
+    test "$(systemctl --user show jobagent.service --property=ActiveState --value)" = inactive
+    python3 - "$backup" "$old_release" <<'PY'
+from pathlib import Path
+import re, sqlite3, subprocess, sys
+source = subprocess.check_output(["git", "show", sys.argv[2] + ":src/jobagent/db.py"], text=True)
+version = re.search(r"^SCHEMA_VERSION = ([0-9]+)$", source, re.MULTILINE)
+db = sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True)
+if not version or db.execute("PRAGMA user_version").fetchone() != (int(version[1]),):
+    sys.exit("The earlier commit does not match the backup schema.")
+if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+    sys.exit("Backup integrity check failed.")
+db.close()
+PY
+    git switch --detach "$old_release"
+    uv sync --locked
+    mkdir -m 700 "$backup_dir/upgraded"
+    for file in data/agent.db data/agent.db-wal data/agent.db-shm data/agent.db-journal
+    do
+        if test -f "$file"
+        then
+            mv "$file" "$backup_dir/upgraded/"
+        fi
+    done
+    install -m 600 "$backup" data/agent.db
+    systemctl --user start jobagent.service
+    systemctl --user is-active jobagent.service
+)
+```
+
+The checkout now runs the earlier commit in detached HEAD mode. Keep both database copies until you have verified the history privately. Returning to the newer code will migrate the database again at startup.
 
 ## Local site
 

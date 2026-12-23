@@ -478,6 +478,9 @@ def test_installer_pins_discovered_build_for_a_service_with_a_clean_path(
         monkeypatch.setenv("JOBAGENT_MODEL_PATH", str(model))
     runpy.run_path(str(ops / "install-wsl.py"))["install"](model if model_source == "flag" else None, None)
     assert f"Using llama-server at {server}" in capsys.readouterr().out
+    unit = (tmp_path / "config/systemd/user/jobagent.service").read_bytes()
+    assert unit == (ops / "jobagent.service").read_bytes()
+    assert b"SuccessExitStatus=143" in unit.splitlines()
     start = tmp_path / ".local/share/jobagent/start"
     result = subprocess.run([str(start)], env={"PATH": "/nonexistent"}, check=True, text=True, capture_output=True)
     assert result.stdout.strip() == "fixture server started"

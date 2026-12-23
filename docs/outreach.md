@@ -108,6 +108,8 @@ The suite used the clean tracked baseline plus the release edits. Unpublished re
 
 ## Deployment and recovery
 
+For the current site release, use the [WSL upgrade](scheduling.md#upgrade-an-installed-service) and [manual recovery commands](scheduling.md#upgrade-recovery).
+
 These deployment and rollback steps describe the schema 26 outreach release only. The [site-first plan](specs/site-first.md#milestones) defers rollout of schema 29 until after the fourth milestone. This checkout already has the release changes. Any normal database-opening command may migrate it. Plan a quiet interval outside the nightly search and morning delivery. Let any active run finish and close other clients. Check the service log privately before stopping it. On another installation, update its checkout only after saving unrelated edits and taking the database backup.
 
 Run in the repository root. Keep the backup path and release commit. The backup uses SQLite's online backup API and refuses to replace an existing file. The read-only source must already exist.
