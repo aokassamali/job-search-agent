@@ -277,6 +277,11 @@ def test_default_age_is_30_days_and_legacy_radius_still_works(policy):
 
 
 @pytest.mark.parametrize(("description", "eligible"), [
+    ("Requirements\n5+ years of experience.", True),
+    ("Requirements\n5-8 years of experience.", True),
+    ("Requirements\n7+ years of experience.", False),
+    ("Requirements\n8+ years of experience.", False),
+    ("7+ years preferred", True),
     ("Qualifications\n5–7 years of experience in analytics.", True),
     ("Requirements: six or more years of relevant work experience.", False),
     ("Bachelor’s degree and 6 years of relevant experience.", False),

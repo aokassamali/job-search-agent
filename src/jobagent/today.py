@@ -13,7 +13,7 @@ from jobagent.pipeline import availability, notes
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.gaps import GAPS, brief_requirement, posting_quote, unfinished_check, warnings
 from jobagent.pipeline.matching import fact_excerpt, terms
-from jobagent.pipeline.note_evidence import passage
+from jobagent.pipeline.note_evidence import passage, skills
 from jobagent.pipeline.professional import opening
 from jobagent.pipeline.qualifications import selection_block
 from jobagent.pipeline.review_sections import sections
@@ -85,6 +85,19 @@ def _age(row, now, zone):
     return f"Posted {value} {unit}{'s' if value != 1 else ''} ago"
 
 
+def _model_warnings(assessment, body, quiet_tools):
+    # Applied jobs are outside the nightly refresh. Hide stale tool notes before the three-note cap.
+    def quiet(check):
+        if check.get("gap") != "tool":
+            return False
+        target = check.get("note") or check.get("requirement") or ""
+        return skills(target.removeprefix("Not on your resume: ")) & quiet_tools
+
+    if quiet_tools:
+        assessment = dict(assessment, checks=[c for c in assessment.get("checks", []) if not quiet(c)])
+    return warnings(assessment, body)
+
+
 def _card(row, policy, now):
     assessment = json.loads(row["assessment"] or "{}") if row["close"] else {}
     close = bool(row["close"] and (row["original_score"] or not selection_block(row["raw_text"], assessment)))
@@ -100,7 +113,7 @@ def _card(row, policy, now):
         _, pay = policy.salary(row["salary_bands"], row["raw_text"], row["location"], short=True)
         gap = None
         if close and row["assessment"] and policy.notes == "model":
-            first = next(warnings(assessment, " ".join(row["raw_text"].split())), None)
+            first = next(_model_warnings(assessment, " ".join(row["raw_text"].split()), policy.quiet_tools), None)
             if first:
                 gap = brief_requirement(first[0])
         card.update(pay=pay, age=_age(row, now, policy.timezone),
@@ -109,7 +122,7 @@ def _card(row, policy, now):
     return card
 
 
-def _reasons(row, resume_path):
+def _reasons(row, resume_path, quiet_tools=frozenset()):
     """Show only verified posting quotes and facts cited for that requirement."""
     if not row["assessment"]:
         return [], [], []
@@ -152,7 +165,7 @@ def _reasons(row, resume_path):
                 unfinished[line] = None
 
     gaps = []
-    for line, check in warnings(assessment, body):
+    for line, check in _model_warnings(assessment, body, quiet_tools):
         status = "Partial evidence of" if check["support"] == "partial" else "No clear evidence of"
         gaps.append(dict(line=brief_requirement(line), note=check.get("note") or f"{status} {GAPS[check['gap']].lower()}.",
                          excerpt=excerpt(check, line)))
@@ -193,10 +206,10 @@ def _detail(db, row, policy, now, resume_path):
         except (OSError, ValueError):
             profile = None
             missing_profile = True
-        why, gaps = notes.rules(row["raw_text"], profile)
+        why, gaps = notes.rules(row["raw_text"], profile, policy.quiet_tools)
         unfinished = []
     else:
-        why, gaps, unfinished = _reasons(row, resume_path)
+        why, gaps, unfinished = _reasons(row, resume_path, policy.quiet_tools)
     employer = policy.excluded.check(row["company"], row["title"], row["raw_text"])
     reminders = []
     if policy.scope == "us" and (city := resolve_us(row["location"], row["raw_text"]).remote_city):

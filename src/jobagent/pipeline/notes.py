@@ -171,12 +171,12 @@ _OWNERSHIP = {
 }
 
 
-def _missing_tool(line, known):
+def _missing_tool(line, known, quiet_tools=frozenset()):
     if re.search(r"\b(?:similar|equivalent|such as|e\.g\.|like|for example|including)\b", line, re.I):
         return None
     groups = _groups(line)
     for group in groups:
-        if group <= _TOOLS and not group & known:
+        if group <= _TOOLS and not group & known and not group & quiet_tools:
             names = list(dict.fromkeys(line[start:end] for name, start, end in _mentions(line) if name in group))
             if len(names) == 1 and re.search(r"\bor\b", line, re.I) and not any(len(g) > 1 for g in groups):
                 continue  # An unrecognized alternative may be acceptable.
@@ -185,7 +185,11 @@ def _missing_tool(line, known):
             return "Not on your resume: " + " or ".join(names) + "."
 
 
-def _rule_checks(lines, profile, posting, required_lines):
+def _known_tools(profile):
+    return set().union(*(skills(fact) for fact in profile.facts.values()))
+
+
+def _rule_checks(lines, profile, posting, required_lines, known, quiet_tools):
     facts = [(v, profile.origins.get(k, "")) for k, v in profile.facts.items()]
     text = posting or "\n".join(required_lines)
     if degree := degree_warning(text, documented_degree(profile.facts.values())):
@@ -196,13 +200,12 @@ def _rule_checks(lines, profile, posting, required_lines):
     years = profile.professional_experience_years
     if years is None:
         years = documented_years(facts) or None
-    known = set().union(*(skills(fact) for fact, _ in facts))
     for line, required in lines:
         gap = None
         if required and years is not None and (duration := experience_requirement(line)) and years < duration[0]:
             gap, priority = "tenure", 1
             note = f"Asks for {duration[0]:g}+ years. Your resume lists {years:g}."
-        elif required and (note := _missing_tool(line, known)):
+        elif required and (note := _missing_tool(line, known, quiet_tools)):
             gap, priority = "tool", 2
         elif ownership := missing_ownership([line], facts):
             gap, priority, note = "ownership", 3, _OWNERSHIP[next(iter(ownership))]
@@ -212,7 +215,7 @@ def _rule_checks(lines, profile, posting, required_lines):
             yield line, (gap, priority, note)
 
 
-def rules(text, profile):
+def rules(text, profile, quiet_tools=frozenset()):
     """Quote required lines, falling back to duties. Never infer a résumé match."""
     plan = Requirements.extract(text)
     lines = _lines(text, plan)
@@ -224,12 +227,13 @@ def rules(text, profile):
             warnings.append(dict(line=check[1], note=check[0]))
         warnings.append(dict(line="Your resume file couldn't be read, so years, tools and degrees weren't compared."))
     else:
-        checks = sorted(_rule_checks(lines, profile, text, plan.required), key=lambda pair: pair[1][1])
+        checks = sorted(_rule_checks(lines, profile, text, plan.required, _known_tools(profile), quiet_tools),
+                        key=lambda pair: pair[1][1])
         warnings = [dict(line=line, note=note) for line, (_, _, note) in checks[:3]]
     return [dict(line=line) for line in main[:6]], warnings
 
 
-def assess(model, lines, profile, *, timeout=300, posting="", required_lines=None):
+def assess(model, lines, profile, *, timeout=300, posting="", required_lines=None, quiet_tools=frozenset()):
     evidence = Evidence(profile)
     answers = []
     lines = lines[:10]
@@ -240,7 +244,8 @@ def assess(model, lines, profile, *, timeout=300, posting="", required_lines=Non
         answers.extend(_batch(model, lines[i:i+6], evidence, remaining))
     if required_lines is None:
         required_lines = [line for line, required in lines if required]
-    proofs = dict(_rule_checks(lines, profile, posting, required_lines))
+    known = _known_tools(profile)
+    proofs = dict(_rule_checks(lines, profile, posting, required_lines, known, quiet_tools))
     matches, warnings, unchecked = [], [], []
     ordered = sorted(zip(lines, answers, strict=True), key=lambda pair: specificity(pair[0][0]), reverse=True)
     for (line, required), answer in ordered:
@@ -251,6 +256,9 @@ def assess(model, lines, profile, *, timeout=300, posting="", required_lines=Non
         if line in proofs:
             gap, priority, note = proofs[line]
             covered = "some" if priority == 4 else "none"
+        elif required and quiet_tools and _missing_tool(line, known):
+            # A silenced gap supplies no evidence for a match or a generic model warning.
+            continue
         elif required and covered in ("some", "none"):
             gap, priority = "other", 4
             part = _grounded(answer.missing_part, line)
@@ -338,7 +346,10 @@ def prepare(path, config, profile_path, clock, deadline):
             left = sum(1 for _ in _pending(path, config, clock(), day, ""))
             reason = "resume unavailable"
             return
-        resume = digest(asdict(profile))
+        inputs = asdict(profile)
+        if policy.quiet_tools:
+            inputs["quiet_tools"] = sorted(policy.quiet_tools)
+        resume = digest(inputs)
         pending = list(_pending(path, config, clock(), day, resume))
         left = len(pending)
         if not left:
@@ -383,6 +394,7 @@ def prepare(path, config, profile_path, clock, deadline):
                         model = LocalModel.connect(client, settings.base_url, settings.model)
                     try:
                         checks = assess(model, lines, profile, posting=row["raw_text"], required_lines=plan.required,
+                                        quiet_tools=policy.quiet_tools,
                                         timeout=lambda: min(300, remaining()))
                     except (ValueError, LocalModelError, httpx.HTTPError):
                         reason = "Qwen request failed"

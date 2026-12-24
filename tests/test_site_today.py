@@ -294,6 +294,38 @@ def test_delivered_cards_lazy_description_pay_and_evidence(database, act, monkey
         assert not item["why"] and not item["gaps"] and not item["unfinished"] and "Unverified" not in str(item)
 
 
+def test_today_and_application_read_saved_pay_and_quiet_tools(database, sample_data):
+    config = demo.seed(database, now=NOW)
+    assert not load_filter_policy(config).quiet_tools
+    policy = load_filter_policy(sample_data.parent / "config.yaml")
+    assert policy.quiet_tools == {"excel", "tableau"}
+    database.with_name("master_resume.yaml").write_text(json.dumps({
+        "bullets": [{"id": "one", "text": "Used SQL to analyze harvests."}]}))
+    text = """The salary range is between $70,000 and $120,000 per year.
+Required
+Proficiency in spreadsheets.
+Experience with Tableau or Power BI.
+Experience with Power BI.
+Build and maintain data pipelines with Excel.
+A CPA license and Tableau would be helpful."""
+    saved = '[[70000,70000,"",false],[120000,120000,"",false]]'
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=?,salary_bands=? WHERE id=1", (text, saved))
+    listing = today.respond(database, policy, dict(action="list"), now=NOW)
+    assert listing["picks"][0]["pay"] == "$70,000 to $120,000"
+    for detail in (today.respond(database, policy, dict(action="detail", id=1), now=NOW),
+                   tracking.respond(database, policy, dict(action="detail", ref="1"), now=NOW)):
+        assert detail["pay"] == "$70,000 to $120,000"
+        assert {"line": "Experience with Tableau or Power BI."} in detail["why"]
+        assert [gap["note"] for gap in detail["gaps"]] == [
+            "Power BI isn't on your resume.",
+            "Asks for building or running pipelines. Your resume doesn't show this.",
+            "Check whether this is required.",
+        ]
+    with connect_db(database) as db:
+        assert db.execute("SELECT salary_bands FROM jobs WHERE id=1").fetchone()[0] == saved
+
+
 def test_resume_excerpt_uses_database_directory_and_only_cited_facts(database):
     config = demo.seed(database)
     settings = json.loads(config.read_text())
@@ -1058,6 +1090,23 @@ def _replace_checks(database, checks, *, job=1, version=CRITERIA_VERSION, **extr
         db.execute("UPDATE jobs SET raw_text=? WHERE id=?", (body, job))
         db.execute("UPDATE job_scores SET assessment=? WHERE job_id=?", (raw, job))
     return dict(raw_text=body, assessment=raw)
+
+
+def test_saved_model_tool_notes_before_refresh_and_after_applying(database, sample_data):
+    demo.seed(database, now=NOW)
+    policy = replace(load_filter_policy(sample_data.parent / "config.yaml"), notes="model")
+    checks = [
+        dict(requirement="Tableau or Power BI.", support="missing", gap="tool",
+             note="Not on your resume: Tableau or Power BI."),
+        dict(requirement="Excel and Power BI.", support="missing", gap="tool", note="Power BI isn't on your resume."),
+    ]
+    _replace_checks(database, checks, notes_version=3)
+    detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
+    today.respond(database, policy, dict(action="applied", id=1, receipt="applied-quiet"), now=NOW)
+    tracked = tracking.respond(database, policy, dict(action="detail", ref="1"), now=NOW)
+    for job in (detail, tracked):
+        assert not job["why"]
+        assert [gap["note"] for gap in job["gaps"]] == ["Power BI isn't on your resume."]
 
 
 def test_required_warnings_first_brief_and_only_cited(database, act):
