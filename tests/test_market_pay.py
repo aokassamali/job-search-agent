@@ -12,7 +12,7 @@ from jobagent.pipeline.filters import filter_database, load_filter_policy
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.markets import SEARCH_LOCATIONS
 from jobagent.pipeline.normalize import Job, normalize_posting
-from jobagent.pipeline.pay import Band, annual_band, assess_salary, encode_bands
+from jobagent.pipeline.pay import Band, _region, _single_region, annual_band, assess_salary, encode_bands, text_bands
 from jobagent.pipeline.selection import read_daily_picks, select_daily
 from jobagent.sources import ashby, greenhouse, himalayas, lever
 from jobagent.sources.boards import Board
@@ -68,6 +68,231 @@ def test_statewide_or_outside_locations_do_not_qualify(cfg, location):
 def test_floor_uses_base_pay_and_labels_uncertainty(cfg, description, reason, label):
     status, display = assess_salary(None, description, 80_000, load_filter_policy(cfg).markets, "Austin, TX")
     assert status == reason and label in display
+
+
+@pytest.mark.parametrize("text,low,high", [
+    ("The base pay for this role is expected to be between $80,000.00 and $120,000.00.", 80000, 120000),
+    ("The salary range is between $70,000 and $120,000 per year.", 70000, 120000),
+    ("Base pay between $70k and $120k", 70000, 120000),
+    ("Base salary: from $70,000 up to $120,000", 70000, 120000),
+    ("Pay ranges from $70,000 to $120,000", 70000, 120000),
+    ("Base pay $70,000 per year up to $120,000", 70000, 120000),
+    ("will begin at $213,000 and up to $295,000", 213000, 295000),
+    ("between $61721.00 and $111584.75", 61721, 111584.75),
+    ("between $155,600 and $230,300 per year", 155600, 230300),
+    ("between $114,100 and $211,900 USD annually", 114100, 211900),
+    ("between $79,000.00 and $119,000.00 per year. However, bonuses vary.", 79000, 119000),
+    ("between USD 90,000 and USD 110,000", 90000, 110000),
+])
+def test_pay_ranges_in_words(text, low, high):
+    assert text_bands(text) == (Band(low, high),)
+    assert assess_salary(None, text, 80000, ())[0] == "eligible"
+    assert assess_salary(None, text, high + 1, ())[0] == "salary_below_floor"
+
+
+@pytest.mark.parametrize("words,dash", [
+    ("between $35 per hour and $45", "$35–$45 per hour"),
+    ("between $35 per hour and $45 per hour", "$35–$45 per hour"),
+    ("between $35 and $45/hr for 20 hours/week", "$35–$45/hr for 20 hours/week"),
+    ("from $5,500 up to $7,000 monthly", "$5,500–$7,000 monthly"),
+    ("between $70 and 120k", "$70–120k"),
+    ("is between $70k and $120k", "$70k–$120k"),
+    ("between CAD $70k and $120k per year", "CAD $70k–$120k per year"),
+    ("between $70k CAD and $120k per year", "$70k CAD–$120k per year"),
+    ("between $70k and CAD $120k", "$70k–CAD $120k"),
+    ("between $70k and $120k AUD", "$70k–$120k AUD"),
+])
+def test_word_ranges_keep_units_currency_and_region(words, dash):
+    assert text_bands("Base pay in Oregon: " + words) == text_bands("Base pay in Oregon: " + dash)
+
+
+@pytest.mark.parametrize("text,amount", [
+    ("Base salary of $90,000 and a bonus of $20,000", 90000),
+    ("Base salary between $150,000 and equity of $40,000", 150000),
+    ("Base pay $100,000 and up to $20,000 in bonus", 100000),
+    ("Base pay $100,000 and up to $120,000 in commission", 100000),
+    ("$100,000 and up to $120,000 in commission", 100000),
+    ("Base salary between $70,000 and $120,000 in equity", 70000),
+    ("Salary $70,000 and $120,000", 70000),
+    ("Salary between $70,000 and possibly $120,000", 70000),
+    ("Salary between $90,000 and $70,000", 90000),
+])
+def test_word_ranges_keep_separate_amounts(text, amount):
+    assert [(b.low, b.high) for b in text_bands(text)] == [(amount, amount)]
+
+
+def test_word_ranges_require_pay_context_and_consistent_units():
+    benefit = ("Education Assistance: Northwind contributes $100 monthly up to $10,000 lifetime maximum "
+               "directly to the loan provider")
+    assert text_bands(benefit) == (Band(1200, 1200), Band(None, 120000))
+    assert text_bands("Base pay varies; Northwind contributes $100 monthly up to $200 monthly") == (
+        Band(1200, 1200), Band(None, 2400))
+    for unit in ("lifetime maximum", "quarterly", "per day"):
+        assert text_bands(f"Base pay $100 monthly up to $200 {unit}") == (Band(1200, 1200), Band(None, 2400))
+    assert text_bands("Base pay $100 monthly up to $200 per year") == (Band(1200, 1200), Band(None, 200))
+    assert text_bands("Base pay $100 monthly up to $200 per month") == (Band(1200, 2400),)
+    assert text_bands("from $70k up to $120k") == (Band(70000, 120000),)
+    assert text_bands("$70k up to $120k") == ()
+
+
+@pytest.mark.parametrize("wording,first,second", [
+    ("is between $20k and", Band(20000, 20000), Band(100001, 100001)),
+    ("$20k and up to", Band(20000, 20000), Band(None, 100001)),
+    ("$20k up to", Band(20000, 20000), Band(None, 100001)),
+    ("from $20k up to", Band(20000, None), Band(None, 100001)),
+])
+def test_only_worded_ranges_stop_at_five_times_the_low(wording, first, second):
+    assert text_bands(f"Base pay {wording} $100,000 per year") == (Band(20000, 100000),)
+    assert text_bands(f"Base pay {wording} $100,001 per year") == (first, second)
+
+
+def test_five_times_hourly_rate_with_cents():
+    assert text_bands("Base pay between $20.04 per hour and $100.20 hourly") == (
+        Band(41683.20, 208416, hourly=True),)
+
+
+@pytest.mark.parametrize("link", ["-", "to"])
+def test_dash_and_to_ranges_keep_large_spreads(link):
+    assert text_bands(f"$20k {link} $100,001") == (Band(20000, 100001),)
+
+
+def test_ohio_pay_with_a_city_without_a_state_and_saved_singles():
+    sentence = ("The base salary range for this position in Ohio (US-OH) at the start of employment is "
+                "expected to be between $79,000.00 and $119,000.00 per year. However, the base salary "
+                "offered is based on local factors")
+    saved = '[[79000,79000,"",false],[119000,119000,"",false]]'
+    for text in (sentence, sentence.replace("between $79,000.00 and", "$79,000.00 -")):
+        assert text_bands(text) == (Band(79000, 119000, "Ohio"),)
+        for location in ("Barberton, US", "Barberton", "Columbus, OH"):
+            for encoded in (None, saved):
+                assert assess_salary(encoded, text, 80000, (), location, scope="us", short=True) == (
+                    "eligible", "$79,000 to $119,000")
+        assert assess_salary(None, text, 80000, (), "Portland, OR", scope="us", short=True) == (
+            "eligible", "Pay not listed")
+        assert assess_salary(saved, text, 80000, (), "Portland, OR", scope="us", short=True) == (
+            "eligible", "$119,000")
+        assert assess_salary(saved, text, 130000, (), "Portland, OR; Columbus, OH", scope="us", short=True) == (
+            "salary_below_floor", "$119,000")
+        scoped = encode_bands([Band(79000, 79000, "Ohio"), Band(119000, 119000, "Ohio")])
+        assert assess_salary(scoped, text, 80000, (), "Portland, OR", scope="us", short=True)[1] == "Pay not listed"
+
+
+@pytest.mark.parametrize("tail,foreign_label", [
+    ("at the commencement of employment will be", "this role {} at commencement of employment will be"),
+    ("is", "this role {}"),
+    ("is expected to range", "this role {} is expected to"),
+])
+def test_regional_pay_still_excludes_other_states_and_foreign_offices(tail, foreign_label):
+    for place in ("California", "Toronto", "Canada"):
+        text = f"The base salary for this role in {place} {tail} between $79,000 and $119,000."
+        region = place if place == "California" else foreign_label.format(place)
+        assert text_bands(text) == (Band(79000, 119000, region),)
+        assert assess_salary(None, text, 80000, (), "Columbus, OH", scope="us", short=True)[1] == "Pay not listed"
+
+
+@pytest.mark.parametrize("state,location", [("Virginia", "Richmond, VA"), ("North Carolina", "Raleigh, NC")])
+@pytest.mark.parametrize("amount,expected", [
+    ("$95,000 - $120,000", ("eligible", "$95,000 to $120,000")),
+    ("$60,000 - $75,000", ("salary_below_floor", "$60,000 to $75,000")),
+])
+def test_position_based_in_a_state_keeps_text_pay(state, location, amount, expected):
+    text = f"The base pay range for this position based in {state} is {amount} per year."
+    assert assess_salary(None, text, 80000, (), location, scope="us", short=True) == expected
+
+
+def test_primary_location_keeps_text_pay():
+    text = ("The base pay range for the primary location of South San Francisco, CA "
+            "is $110,000 - $150,000 per year.")
+    assert assess_salary(None, text, 80000, (), "South San Francisco, CA", scope="us", short=True) == (
+        "eligible", "$110,000 to $150,000")
+
+
+@pytest.mark.parametrize("location", ["New York, NY", "Remote, United States"])
+def test_saved_state_lists_keep_the_pre_4h_label_and_floor(location):
+    east = "Washington, DC, Massachusetts, New York, New Jersey, or Washington"
+    central = ("Iowa, Kansas, Kentucky, Maine, Mississippi, Missouri, Nebraska, North Carolina, Ohio, "
+               "South Carolina, South Dakota, Tennessee, Utah, or Wisconsin")
+    text = ("The base pay for this role in California is: $244,850 - $321,366 per year.\n"
+            f"The base pay for this role in {east} is: $233,720 - $306,758 per year.\n"
+            f"The base pay for this role in {central} is: $200,332 - $262,935 per year.")
+    saved = encode_bands([Band(244850, 321366), Band(233720, 306758, f"this role {east} is"),
+                          Band(200332, 262935, f"{central} is")])
+    assert [b.region for b in text_bands(text)[1:]] == [f"this role {east} is", f"{central} is"]
+    # 6d32a0a left the first band unscoped. Pin both sides of its maximum.
+    assert assess_salary(saved, text, 80000, (), location, scope="us", short=True) == (
+        "eligible", "$244,850 to $321,366")
+    assert assess_salary(saved, text, 310000, (), location, scope="us") == (
+        "eligible", "$244,850–$321,366 USD annual base · range crosses your floor")
+    assert assess_salary(saved, text, 321367, (), location, scope="us", short=True) == (
+        "salary_below_floor", "$244,850 to $321,366")
+
+
+@pytest.mark.parametrize("location,link", [
+    ("New York, NY", "and"), ("Miami, FL", "and"), ("New York, NY", "or"),
+    ("New York, NY", "plus"), ("New York, NY", "with"),
+])
+@pytest.mark.parametrize("amount", ["$85,000 - $110,000", "between $85,000 and $110,000"])
+def test_last_state_in_a_list_does_not_claim_the_whole_pay_range(location, link, amount):
+    text = ("The base pay for this role in the states of California, Connecticut, New Jersey, New York, "
+            f"{link} Washington is: {amount} per year. The base pay for this role in all other "
+            "locations is: $70,000 - $78,000 per year.")
+    for saved in (None, '[[85000,110000,"",false],[70000,78000,"",false]]'):
+        assert assess_salary(saved, text, 80000, (), location, scope="us", short=True) == (
+            "eligible", "$85,000 to $110,000")
+
+
+@pytest.mark.parametrize("label", [
+    "Travel and lodging. The base pay for this role in Colorado is: ",
+    "The base pay for this role in Colorado is:\n",
+])
+def test_complete_pay_region_still_gets_sentence_cleanup(label):
+    assert text_bands(label + "$85,000 - $110,000") == (Band(85000, 110000, "Colorado"),)
+
+
+@pytest.mark.parametrize("place", ["Colorado", "Washington, DC", "New York, NY", "Portland, OR"])
+def test_only_a_single_state_loses_sentence_words(place):
+    label = f"this role in {place} is"
+    assert _single_region(label) == place
+    assert _region(label) == (place if place == "Colorado" else f"this role {place} is")
+
+
+@pytest.mark.parametrize("places", [
+    "Iowa, Kansas", "California or Oregon", "New York, NY, and Boston, MA", "Ohio (US-OH), KS",
+])
+def test_multiple_pay_regions_keep_sentence_words(places):
+    assert _region(f"The base pay for this role in {places} is:") == f"this role {places} is"
+
+
+@pytest.mark.parametrize("saved", [[70000], [70000, 120000], [120000, 70000]])
+def test_saved_singles_give_way_to_a_matching_text_range(saved):
+    text = "The salary range is between $70,000 and $120,000 per year."
+    encoded = encode_bands([Band(n, n) for n in saved])
+    assert assess_salary(encoded, text, 80000, ()) == (
+        "eligible", "$70,000–$120,000 USD annual base · range crosses your floor")
+    assert assess_salary(encoded, text, 120001, ())[0] == "salary_below_floor"
+
+
+def test_saved_pay_needs_a_matching_lower_end_and_region():
+    text = "Base salary in Oregon: between $70,000 and $120,000"
+    for band in (Band(60000, 70000), Band(69000, 69000), Band(120000, 120000),
+                 Band(70000, 70000, "California"), Band(70000, None)):
+        encoded = encode_bands([band])
+        assert assess_salary(encoded, text, 80000, ()) == assess_salary(encoded, "", 80000, ())
+    saved = encode_bands([Band(70000, 70000, "Oregon"), Band(120000, 120000),
+                          Band(55000, 65000, "California")])
+    assert assess_salary(saved, text, 80000, (), "Portland, OR", short=True, scope="us") == (
+        "eligible", "$70,000 to $120,000")
+    assert assess_salary(saved, text, 80000, (), "Sacramento, CA", scope="us")[0] == "salary_below_floor"
+    assert assess_salary(saved, "Salary $70,000", 80000, (), short=True) == ("eligible", "$120,000")
+
+
+def test_saved_singles_keep_their_region_and_hourly_basis():
+    for region in ("OR", "Oregon: between", "between"):
+        saved = encode_bands([Band(72800, 72800, region, True)])
+        text = "Base pay in Oregon is between $35 per hour and $45."
+        assert assess_salary(saved, text, 80000, (), "Portland, OR", scope="us", short=True) == (
+            "eligible", "$72,800 to $93,600 annualized")
+        assert assess_salary(saved, "Salary between $72,800 and $90,000", 80000, ())[0] == "salary_below_floor"
 
 
 def test_pay_and_location_must_match_the_same_option(cfg):

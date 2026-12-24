@@ -15,6 +15,7 @@ from jobagent.pipeline import exclusions
 from jobagent.pipeline.descriptions import (
     exceeds_experience_limit, matches_duties, normalized_duties, operations_research_title,
 )
+from jobagent.pipeline.fit import _mentions, _TOOLS
 from jobagent.pipeline.identity import Effort, application_effort
 from jobagent.pipeline.locations import LocationStatus, classify_location
 from jobagent.pipeline.us_locations import resolve_us
@@ -56,6 +57,7 @@ class FilterPolicy:
     scope: Literal["us", "markets"] = "markets"
 
     excluded: exclusions.Exclusions = exclusions.EMPTY
+    quiet_tools: frozenset[str] = frozenset()
 
     def for_database(self, path):
         return replace(self, excluded=exclusions.load(path))
@@ -121,6 +123,19 @@ def detail_priority(title, location, mode, years, policy):
     if re.search(r"\b(?:sr|senior|lead|manager|head|principal|director|staff)\b", title):
         return 3
     return 0 if any(t.name in {"da", "ds"} for t in matching) else 1
+
+
+def _quiet_tools(values):
+    if not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values):
+        raise ValueError("selection.quiet_tools must be a list of non-empty strings.")
+    tools = set()
+    for value in values:
+        name = value.strip().upper()
+        tool = next((key for key, start, end in _mentions(name) if start == 0 and end == len(name)), None)
+        if tool not in _TOOLS:
+            raise ValueError(f"selection.quiet_tools contains an unknown tool: {value!r}.")
+        tools.add(tool)
+    return frozenset(tools)
 
 
 def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
@@ -197,7 +212,8 @@ def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
     return FilterPolicy(age, tuple(rules), radius, schedule_timezone(config), experience_ceiling(config),
                         tuple(dict.fromkeys(markets)), floor, tuple(core), secondary, quiet, reject,
                         *score_cutoffs(config["selection"]), notes, gigs, scope,
-                        exclusions.load(db_path) if db_path else exclusions.EMPTY)
+                        exclusions.load(db_path) if db_path else exclusions.EMPTY,
+                        quiet_tools=_quiet_tools(config["selection"].get("quiet_tools", [])))
 
 
 def integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:

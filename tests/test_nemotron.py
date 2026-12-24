@@ -1103,6 +1103,46 @@ def test_five_most_specific_matches_even_with_uncited_retrieval():
     assert all(c["ids"] and c["support"] == "meets" for c in checks)
 
 
+@pytest.mark.parametrize("covered", ["all", "none"])
+def test_quiet_tools_cannot_create_model_matches_or_hide_other_checks(covered):
+    profile = triage.CandidateProfile({"k": "Used SQL for crop forecasts."}, (), 2)
+    lines = [(line, True) for line in (
+        "Use SQL and Tableau.", "Tableau or Power BI.", "Excel and Power BI.",
+        "Build and maintain data pipelines with Excel.", "A CPA license and Tableau would be helpful.",
+    )]
+    model = _grader(lambda _: (["k"], covered, "Tableau"))
+    checks = notes.assess(model, lines, profile, quiet_tools={"excel", "tableau"})
+    assert [c["gap"] for c in checks] == ["tool", "ownership", "credential"]
+    assert checks[0]["note"] == "Power BI isn't on your resume."
+
+
+def test_model_notes_refresh_only_when_quiet_groups_change(database, live, monkeypatch):
+    live.add(1, text="Required\nExperience with Tableau.")
+    assert live.run().scored == 1
+    with connect_db(database) as db:
+        db.execute("INSERT INTO picks VALUES(1,?,'da',1,NULL,6,?)", (str(live.day), live.at(1).isoformat()))
+    calls = []
+    model = _grader(lambda _: ([], "none", "Tableau"), calls)
+    monkeypatch.setattr(notes, "model_server", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(notes.LocalModel, "connect", lambda *a: model)
+
+    def prepare(day, quiet):
+        config = live.pipe.config
+        settings = json.loads(config.read_text())
+        settings["selection"]["quiet_tools"] = quiet
+        config.write_text(json.dumps(settings))
+        offset = timedelta(days=day)
+        notes.prepare(database, config, live.pipe.profile, lambda: live.at(3)+offset, live.at(6, 45)+offset)
+        with connect_db(database) as db:
+            return json.loads(db.execute("SELECT assessment FROM job_scores").fetchone()[0])["checks"]
+
+    assert prepare(0, [])[0]["gap"] == "tool"
+    assert prepare(1, ["tAbLeAu", "spreadsheet"]) == []
+    assert prepare(2, ["Excel", "Tableau"]) == []
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert prepare(3, [])[0]["gap"] == "tool"
+
+
 def test_warning_order_named_tools_and_ownership_before_model_opinions():
     profile = triage.CandidateProfile({"k": "Used Python to automate orders."}, (), 2)
     model = _grader(lambda _: (["k"], "some", "causal inference"))
@@ -1278,7 +1318,10 @@ def test_flat_posting_uses_own_sentences_and_only_proven_warnings():
     assert all("Not clear" not in item["note"] for item in checks)
 
 
-@pytest.mark.parametrize("key,value", [("notes","auto"), ("notes",None), ("include_freelance_gigs",1),
+@pytest.mark.parametrize("key,value", [("quiet_tools", "Tableau"), ("quiet_tools", [None]),
+                                       ("quiet_tools", [" "]), ("quiet_tools", ["unknown SQL tool"]),
+                                       ("quiet_tools", ["statistics"]),
+                                       ("notes","auto"), ("notes",None), ("include_freelance_gigs",1),
                                        ("include_freelance_gigs","false")])
 def test_invalid_new_selection_settings(live, key, value):
     from jobagent.pipeline.filters import load_filter_policy

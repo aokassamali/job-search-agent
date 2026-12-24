@@ -944,3 +944,38 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 - Tested both detail pages through `SiteServer` with separate folders and a valid, missing or malformed fictional profile. Stored scores stayed unchanged. The display fixes leave selection and eligibility alone.
 - All 817 affected tests passed, followed by all 2,093 tests in one full run under `nice -n 19 ionice -c3`. The same four deprecation warnings appeared. `git diff --check` passed.
 - The sandbox blocked TCP, so the fake HTTP servers and event loop used temporary local pipes. The live site, private profile, browser rendering and real TCP connections remain unchecked. No deployment or live rescore ran.
+
+## Site 4h
+
+**Pay ranges in words and quiet tool notes, 2026-12-24.** A posting with base pay between $70,000 and $120,000 now clears the $80,000 floor and shows both amounts on Today and in the application.
+
+- Read “between”, “up to” and “and up to” as ranges when the amounts and units agree with the rules below. Keep bonuses, commission and equity separate. On read, use the posting range for a matching saved lower amount and any matching upper amount in the same region. Leave stored rows and open-ended bands alone.
+- Added [quiet tools](setup.md#requirements-and-freelance-work) for both notes modes. Excel, spreadsheets and Tableau give no missing-tool warning. Separate Power BI requirements, ownership and uncertain credentials still get checked. Changing the tool groups refreshes eligible model notes under the existing nightly limits.
+- Before review, compared 240 fictional ranges with their dash equivalents, including units on both amounts, regional labels and foreign currencies. All agreed. Extended the existing experience tests to pin the five-year limit. Schema 29, scoring, prompts and selection order are unchanged.
+- All 954 affected tests passed, followed by all 2,144 tests in one full run under `nice -n 19 ionice -c3`. Four existing deprecation warnings covered Discord's `audioop` import and three scheduler restart tests using `fork()`. `git diff --check` passed.
+- The sandbox blocked TCP, so fake HTTP traffic and event loop wakeups used temporary local pipes. Private data, real TCP, live models and browser rendering were not checked. No deployment ran.
+
+**Review round 1, 2026-12-24.** The owner's comparison found 42 changed pay labels and no changed floor decisions. Of 39 distinct joined sentences, 38 were correct.
+
+- Keep the monthly education contribution separate from the lifetime cap. Bare “up to” needs “from” or pay wording in the same clause. Worded ranges require compatible periods and a higher second amount no more than five times the first. Dash and “to” ranges keep their existing rules.
+- Strip the surrounding sentence from pay regions. Both worded and dashed Ohio ranges show $79,000 to $119,000 for Barberton, US. An Oregon job excludes the Ohio range. When a repair would hide previously listed pay, apply the regional checks to the original saved amounts instead.
+- Compared 27 rejected joins with the pre-4h reader on fictional examples. All returned the same bands.
+- All 513 affected tests passed, followed by all 2,156 tests in one full run under `nice -n 19 ionice -c3`. The same four deprecation warnings appeared. The sandbox still required temporary local pipes. `git diff --check` passed.
+
+**Review round 2, 2026-12-24.** The owner confirmed both round 1 fixes and found 12 saved postings with incorrect or missing pay after the region cleanup.
+
+- Clean sentence wording only for a single place. Keep the earlier wording for groups of places and use the earlier region reader when recovering missing labels beside those groups. State lists in regional pay are still not interpreted.
+- Checked all 50 state names individually and all 2,450 ordered pairs of distinct states separated by a comma. Single states kept the cleanup. Every pair kept its pre-4h wording.
+- Checked the three-line example against `6d32a0a`. The New York and US-remote jobs both kept $244,850 to $321,366. Short and full labels and floor decisions agreed in all 40 comparisons across four location spellings and five floors.
+- All 523 affected tests passed, followed by all 2,166 tests in one full run under `nice -n 19 ionice -c3`. The same four deprecation warnings appeared. `git diff --check` passed. The sandbox used temporary local pipes for the HTTP fixtures and event loop. The 12 private postings remain unchecked after this fix.
+
+**Pay region follow-up, 2026-12-24.** When a clause starts just after “and”, “plus” or “with”, use the earlier region reader so the last state in a list doesn't get the whole range. The previous line already reaches the reader intact. State lists are still not interpreted.
+
+- In the “and Washington” example, New York and Miami both keep $85,000 to $110,000 and clear the $80,000 floor with or without saved bands. Across four conjunctions and three floors, all 192 comparisons of short and full labels and floor decisions for dashed and worded ranges matched the dashed form at `6d32a0a`.
+- All 535 affected tests passed, followed by all 2,178 tests in one full run under `nice -n 19 ionice -c3`. The same four deprecation warnings appeared. `git diff --check` passed. The sandbox used temporary local pipes for HTTP fixtures and the event loop. Private postings and real TCP remain unchecked.
+
+**Pay from posting text, 2026-12-24.** Use the cleaned pay label only when it resolves to a state. Keep the earlier wording for cities and longer phrases so “position based in Virginia” cannot become a fictitious town.
+
+- With no saved bands, Richmond and Raleigh show $95,000 to $120,000 and clear the $80,000 floor. Both show $60,000 to $75,000 and fall below the floor for the lower range. South San Francisco shows $110,000 to $150,000. All five results matched `6d32a0a` for both short and full labels.
+- Updated city and foreign label expectations. The tests still check that California, Toronto and Canada pay stays off an Ohio job. Saved bands still use the city and state checks to distinguish one place from a list.
+- All 540 affected tests passed, followed by all 2,183 tests in one full run under `nice -n 19 ionice -c3`. The same four deprecation warnings appeared. `git diff --check` passed. The sandbox used temporary local pipes for HTTP fixtures and the event loop. The 14 private postings and real TCP remain unchecked here.

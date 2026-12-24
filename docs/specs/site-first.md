@@ -256,6 +256,21 @@ A reply, screen, interview or offer moves the job to **In conversation**.
 
 **Check** with `tests/test_nemotron.py`, the delivery tests and the upgrade tests. Exercise both detail pages through `SiteServer` in `tests/test_site_today.py` with separate config and database folders. Then run the quick check through systemd on the owner's PC and confirm it fails on the previous release and passes on this one.
 
+### Pay ranges in words and quiet tool notes
+
+**Goal** (Site 4h, approved 2026-12-24). Read "between $80,000 and $120,000" as one range. The reader took the first amount alone, so a posting could show the wrong pay or fall under the pay floor by mistake. The owner also asked for no notes about Excel or Tableau.
+
+- Read "between X and Y", "X and up to Y", "X up to Y" and "from X up to Y" as one range when both ends are US dollar amounts and the second is higher. Keep separate amounts separate, such as base pay followed by a bonus, commission or equity.
+- Saved jobs can hold the first amount, or both ends as two separate amounts. When the posting text now gives a range with those ends, use the range for the pay label and the floor. Apply this on reading. Leave saved rows alone.
+- `selection.quiet_tools` lists tools that never get an "isn't on your resume" note. The owner's list is Excel, spreadsheets and Tableau. A choice such as "Tableau or Power BI" is quiet too. A separate Power BI requirement still gets its note. The setting never says that the resume shows a tool, and it leaves scores and selection alone.
+- The five-year limit stays. A posting that asks for 5+ years can fill a normal seat or the stretch and keeps its years note. A posting that firmly asks for six or more is left out.
+
+**Out of scope** includes rewriting saved pay, changing the pay floor, schema changes, prompts and scores.
+
+**Files** include `pipeline/pay.py`, `pipeline/notes.py`, `today.py`, `config.yaml` and [setup](../setup.md).
+
+**Check** with `tests/test_market_pay.py` for the wordings, saved rows and the floor, and `tests/test_site_today.py` for the pay label and notes on both detail pages. Then compare the pay label and the floor result for every saved posting on the owner's PC before and after the change.
+
 ## Milestones
 
 Work happens on a branch in a separate worktree, because the live service runs directly from the main checkout. The worktree has no `data/` or `.env`. Tests use temporary databases and fake Discord and Gmail servers. Each milestone also updates the affected guide and `docs/progress.md`. The first one adds these milestones to `DESIGN.md`.
@@ -274,6 +289,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4e | Anywhere in the US | `tests/test_us_locations.py` checks US and foreign options, remote restrictions, uncertain evidence, cached imports, site pay, Today and unchanged search counts. Check legacy metro rotation too. |
 | 4f | Excluded employers | `tests/test_exclusions.py` checks the private file, text and employer rules, saved candidates, preserved history, skipped requests and aggregate counts. |
 | 4g | When scoring can't start | `tests/test_nemotron.py` finds the GPU tool outside the search path. Delivery tests cover the mention, reason and link. A manual catch-up clears the failure. The quick check runs through systemd on the owner's PC. |
+| 4h | Pay ranges in words and quiet tool notes | `tests/test_market_pay.py` covers the range wordings, separate bonuses, saved single amounts and the floor. `tests/test_site_today.py` covers the pay label and quiet tools. Compare every saved posting before and after on the owner's PC. |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

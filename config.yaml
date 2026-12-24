@@ -7,6 +7,7 @@
   "followups": {"void_after_days": 14, "reject_after_days": 90},
   "selection": {
     "notes": "rules",
+    "quiet_tools": ["Excel", "spreadsheets", "Tableau"],
     "include_freelance_gigs": false,
     "posting_max_age_days": 30,
     "unshown_retention_days": 14,
