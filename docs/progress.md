@@ -1002,4 +1002,6 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 - Checked 11 fictional 20,000-character postings with repeated near matches. None triggered a note. Each averaged under 4 ms across ten runs here.
 - All 348 tests in `tests/test_site_today.py` and `tests/test_live_feedback.py` passed under `nice -n 19 ionice -c3` with one existing Discord `audioop` warning. Local HTTP fixtures used temporary pipes. `git diff --check` passed.
 
-**Reviewed, 2026-12-25.** All 2,302 tests passed with real local sockets. A private replay of the last two nights changed two of three seats each night, from matches of 57% to 72% to unconfirmed ones of 87% to 97%. The confirmed first pick stayed in place both nights. All 39 recruiter notes across the saved postings were read and correct. Both notes were checked on the real page in a browser.
+**Reviewed, 2026-12-25.** All 2,302 tests passed with real local sockets. In a private replay of the last two nights, unconfirmed matches of 87% to 97% took two of the three seats each night. They replaced confirmed matches of 62% to 72% and one seat that would have been empty. The confirmed first pick stayed in place both nights. All 39 recruiter notes across the saved postings were read and correct. Both notes were checked on the real page in a browser.
+
+**Live, 2026-12-25 15:25 PST.** Commit `5313ca8` runs in the service on schema 29 with every record count unchanged. Every live page opened without errors. No live pick has used the new rule yet. The 02:00 run on 2026-12-26 is the first that can.
