@@ -10,8 +10,10 @@ import pytest
 
 from jobagent.cli import main
 from jobagent.db import SCORE_REVISION, connect_db, database_counts, read_stored_jobs, save_job_score, save_jobs
+from jobagent.pipeline import availability
+from jobagent.pipeline.filters import load_filter_policy
 from jobagent.pipeline.normalize import Job
-from jobagent.pipeline.selection import read_daily_picks, select_daily
+from jobagent.pipeline.selection import delivery_picks, read_daily_picks, save_delivery, select_daily
 from jobagent.providers import shortlist
 from jobagent.scheduler import Pipeline, read_stages
 
@@ -31,7 +33,7 @@ def add_score(database, postings):
 
     def add(
         name, *, track="da", fit=8, alignment=7, ats="greenhouse", company="Example Company",
-        posted="2026-12-06T00:00:00Z", scored=NOW, location="San Francisco, CA",
+        posted="2026-12-06T00:00:00Z", scored=NOW, location="San Francisco, CA", match=None,
     ):
         job = replace(
             posting, title=name, raw_text="Responsibilities\nAnalyze activation funnels and product metrics.", url=f"https://example.com/jobs/{name.replace(' ', '-')}",
@@ -40,17 +42,17 @@ def add_score(database, postings):
         assert save_jobs(database, [job]) == 1
         with connect_db(database) as connection:
             job_id, = connection.execute("SELECT id FROM jobs WHERE dedupe_key = ?", (name,)).fetchone()
-        _score(database, job_id, "fixture-model", track, fit, scored, alignment=alignment)
+        _score(database, job_id, "fixture-model", track, fit, scored, alignment=alignment, match=match)
         return job_id
 
     return add
 
 
-def _score(database, job_id, model, track, fit, date, *, alignment=7):
+def _score(database, job_id, model, track, fit, date, *, alignment=7, match=None):
     assert save_job_score(database, job_id, model, {
         "fit": fit, "work_alignment": alignment, "track": track, "years_required": None, "work_mode": "hybrid",
         "reason": "The job involves product experimentation.", "evidence": ["Design controlled experiments"],
-        "flags": [],
+        "flags": [], "assessment": {} if match is None else {"match": match},
     })
     with connect_db(database) as connection:
         connection.execute(
@@ -784,3 +786,172 @@ def test_one_independent_stretch_with_probability_threshold(database, sample_dat
     cards = today.respond(database, load_filter_policy(cfg), {"action": "list"}, now=NOW)["picks"]
     assert [c["id"] for c in cards if c["stretch"]] == [seats + 1]
     assert not delivery_picks(database, cfg, now=NOW, live_at=NOW)[0].stretches
+
+
+@pytest.mark.parametrize("posted,source,match,allowed", [
+    (71, "freehire", .75, True), (72, "freehire", .75, True), (73, "freehire", .99, False),
+    (1, "freehire", .74, False), (1, "freehire", None, False),
+    (None, "freehire", .96, False), (-1, "freehire", .96, False),
+    ("2026-12-09", "freehire", .75, True), ("2026-12-09", "himalayas", .75, True),
+    (1, "himalayas", .96, False),
+])
+def test_unconfirmed_freshness_and_odds(database, sample_data, add_score, monkeypatch, posted, source, match, allowed):
+    if isinstance(posted, int):
+        posted = (NOW - timedelta(hours=posted)).isoformat()
+    add_score("Data Analyst", posted=posted, match=match)
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET source=?,first_seen_at=?", (source, NOW.isoformat()))
+    monkeypatch.setattr(availability, "probe", lambda url, *a: availability.Availability("unverified", "HTTP 403", url))
+    result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
+    assert bool(result.picks) is allowed
+    assert result.shortfall.unverified == int(not allowed)
+
+
+@pytest.mark.parametrize("reason", [
+    "Himalayas posting changed", "Himalayas listing unconfirmed", "Ashby posting unconfirmed",
+    "no unique employer application destination", "ATS record unconfirmed", "unexpected ATS response",
+    "HTTP 404", "HTTP 410", "destination could not be verified", "unknown",
+])
+def test_unconfirmed_rejects_other_failures(database, sample_data, add_score, monkeypatch, reason):
+    add_score("Data Analyst", posted=NOW.isoformat(), match=.95)
+    monkeypatch.setattr(availability, "probe", lambda url, *a: availability.Availability("unverified", reason, url))
+    assert not select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW).picks
+
+
+@pytest.mark.parametrize("options,allowed", [
+    (None, False), ({}, True), ({"max_age_hours": 12}, False), ({"minimum_match": .9}, False),
+])
+def test_unconfirmed_settings(database, sample_data, add_score, monkeypatch, options, allowed):
+    cfg = json.loads((sample_data.parent / "config.yaml").read_text())
+    if options is None:
+        del cfg["selection"]["unconfirmed"]
+    else:
+        cfg["selection"]["unconfirmed"] = options
+    config = database.with_name("config.yaml")
+    config.write_text(json.dumps(cfg))
+    add_score("Data Analyst", posted=(NOW - timedelta(hours=15)).isoformat(), match=.8)
+    monkeypatch.setattr(availability, "probe", lambda url, *a: availability.Availability("unverified", "HTTP 429", url))
+    assert bool(select_daily(database, config, set(), now=NOW).picks) is allowed
+
+
+@pytest.mark.parametrize("options", [True, {"max_age_hours": 0}, {"max_age_hours": True}, {"minimum_match": 75},
+                                      {"minimum_match": False}, {"unknown": 1}])
+def test_invalid_unconfirmed_settings(sample_data, tmp_path, options):
+    cfg = json.loads((sample_data.parent / "config.yaml").read_text())
+    cfg["selection"]["unconfirmed"] = options
+    config = tmp_path / "config.yaml"
+    config.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="selection.unconfirmed"):
+        load_filter_policy(config)
+
+
+def test_preview_and_ranking_keep_odds_but_prefer_confirmed_copy(database, sample_data, add_score, monkeypatch, capsys):
+    now = datetime.now(UTC)
+    cfg = sample_data.parent / "config.yaml"
+    preferred = add_score("Data Analyst", posted=(now - timedelta(hours=4)).isoformat(), match=.99, scored=now)
+    copy = add_score("DATA Analyst", posted=now.isoformat(), match=.8, company="Example Staffing", scored=now)
+    strong = add_score("Data Analyst Fields", posted=now.isoformat(), match=.9, scored=now)
+    older = add_score("Data Analyst Orchard", posted=(now - timedelta(hours=30)).isoformat(), match=.98, scored=now)
+    calls = []
+
+    def check(url, title, stamp):
+        calls.append(title)
+        if title == "DATA Analyst":
+            return availability.Availability("active", "fixture", url)
+        return availability.Availability("unverified", "HTTP 429", url)
+
+    monkeypatch.setattr(availability, "probe", check)
+    assert main(["--data-dir", str(database.parent), "verify-matches", "--config", str(cfg)]) == 0
+    report = capsys.readouterr().out
+    assert "3 jobs (2 unconfirmed)" in report and report.count("Opening unconfirmed") == 2
+    assert "excluded" not in report and f"#{preferred} ·" not in report
+    assert report.index(f"#{strong} ·") < report.index(f"#{copy} ·") < report.index(f"#{older} ·")
+    assert [p.job_id for p in select_daily(database, cfg, set(), now=now).picks] == [strong, copy, older]
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("status,reason,dest,keep", [
+    ("unverified", "HTTP 403", "/details/42", True),
+    ("active", "matching posting with application control", "/open/42", True),
+    ("closed", "job destination HTTP 410", "/closed/42", False),
+    ("unverified", "redirect or link to general careers page", "/careers", False),
+    ("unverified", "HTTP 403", "/jobs", False),
+    ("unverified", "access challenge", "/en-US/careers/jobs/", False),
+])
+def test_unconfirmed_morning_recheck_and_refill(database, sample_data, add_score, monkeypatch, status, reason, dest, keep):
+    from jobagent import today
+
+    cfg = sample_data.parent / "config.yaml"
+    night = NOW.replace(hour=10)  # 02:00 Pacific
+    morning = night + timedelta(hours=5)
+    first = add_score("Data Analyst", posted=(night - timedelta(hours=71)).isoformat(), match=.95)
+    others = [add_score(f"Data Analyst {i}", posted=(night - timedelta(hours=40)).isoformat(), match=.9-i*.05)
+              for i in range(3)]
+    calls = []
+
+    def check(url, title, stamp):
+        calls.append((title, stamp))
+        if title != "Data Analyst":
+            return availability.Availability("active", "fixture", url)
+        if stamp == night.timestamp():
+            return availability.Availability("unverified", "HTTP 429", "https://www.linkedin.com/jobs/view/42")
+        return availability.Availability(status, reason, "https://careers.example" + dest)
+
+    monkeypatch.setattr(availability, "probe", check)
+    initial = select_daily(database, cfg, set(), now=night)
+    assert [p.job_id for p in initial.picks] == [first, *others[:2]]
+    assert read_daily_picks(database, cfg, now=night)[0].picks == initial.picks
+    assert select_daily(database, cfg, set(), now=night + timedelta(minutes=59)).picks == initial.picks
+    selected, _ = delivery_picks(database, cfg, now=night, live_at=morning)
+    expected = [first if keep else others[-1], *others[:2]]
+    assert [p.job_id for p in selected.picks] == expected
+    assert [stamp for title, stamp in calls if title == "Data Analyst"] == [night.timestamp(), morning.timestamp()]
+    assert len(calls) == 6 + int(not keep)
+    assert save_delivery(database, selected, morning) == {"picks": 3, "stretches": 0}
+    policy = load_filter_policy(cfg)
+    cards = today.respond(database, policy, dict(action="list"), now=morning)["picks"]
+    assert [c["id"] for c in cards] == expected
+    assert cards[0]["unconfirmed"] == (keep and status == "unverified")
+    later = morning + timedelta(days=5)
+    saved, receipts = read_daily_picks(database, cfg, now=night, live_at=later)
+    assert [p.job_id for p in saved.picks] == expected and set(receipts) == set(expected)
+    earlier = today.respond(database, policy, dict(action="list"), now=later)["earlier"]
+    assert [c["id"] for c in earlier] == expected
+
+
+def test_first_block_at_delivery_uses_each_reservation_time(database, sample_data, add_score, monkeypatch):
+    cfg = sample_data.parent / "config.yaml"
+    night = NOW.replace(hour=10)
+    posted = (night - timedelta(hours=71)).isoformat()
+    early = add_score("Data Analyst", posted=posted, match=.8)
+    assert [p.job_id for p in select_daily(database, cfg, set(), now=night).picks] == [early]
+    late = add_score("Data Analyst Fields", posted=posted, match=.9)
+    both = select_daily(database, cfg, set(), now=night + timedelta(hours=2))
+    assert [p.job_id for p in both.picks] == [early, late]
+    monkeypatch.setattr(availability, "probe", lambda url, *a: availability.Availability("unverified", "HTTP 403", url))
+    selected, _ = delivery_picks(database, cfg, now=night, live_at=night + timedelta(hours=5))
+    assert [p.job_id for p in selected.picks] == [early]
+
+
+def test_unconfirmed_never_supplies_stretch_or_second_look(database, sample_data, add_score, monkeypatch):
+    from jobagent.release import release_undecided
+
+    cfg = sample_data.parent / "config.yaml"
+    old = add_score("Data Analyst", posted=NOW.isoformat(), match=.95)
+    stretch = add_score("Data Analyst Fields", posted=NOW.isoformat(), alignment=8, fit=6)
+    _record_review_gap(database)
+    with connect_db(database) as db:
+        db.execute("UPDATE job_scores SET assessment=json_set(assessment,'$.match',0.9) WHERE job_id=?", (stretch,))
+        db.execute("INSERT INTO picks VALUES(?,'2026-12-08','da',1,NULL,5,'2026-12-08')", (old,))
+    assert release_undecided(database, yes=True) == 1
+    monkeypatch.setattr(availability, "probe", lambda url, *a: availability.Availability("unverified", "HTTP 403", url))
+    result, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert not result.picks and not result.stretches
+    with connect_db(database) as db:
+        db.execute("UPDATE job_availability SET status='active'")
+    confirmed, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert [p.job_id for p in confirmed.picks] == [old]
+    assert [p.job_id for p in confirmed.stretches] == [stretch]
+    with connect_db(database) as db:
+        db.execute("UPDATE job_availability SET status='unverified'")
+    assert not select_daily(database, cfg, set(), now=NOW).picks

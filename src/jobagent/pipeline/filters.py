@@ -37,6 +37,26 @@ class TrackRule:
 
 
 @dataclass(frozen=True)
+class UnconfirmedRule:
+    max_age_hours: int = 72
+    minimum_match: float = .75
+
+    @classmethod
+    def load(cls, settings):
+        if "unconfirmed" not in settings:
+            return None
+        options = settings["unconfirmed"]
+        if not isinstance(options, dict) or options.keys() - {"max_age_hours", "minimum_match"}:
+            raise ValueError("Invalid selection.unconfirmed settings.")
+        rule = cls(**options)
+        if type(rule.max_age_hours) is not int or rule.max_age_hours < 1:
+            raise ValueError("selection.unconfirmed.max_age_hours must be a positive integer.")
+        if type(rule.minimum_match) not in (int, float) or not 0 <= rule.minimum_match <= 1:
+            raise ValueError("selection.unconfirmed.minimum_match must be between zero and one.")
+        return rule
+
+
+@dataclass(frozen=True)
 class FilterPolicy:
     max_age_days: int
     tracks: tuple[TrackRule, ...]
@@ -58,6 +78,7 @@ class FilterPolicy:
 
     excluded: exclusions.Exclusions = exclusions.EMPTY
     quiet_tools: frozenset[str] = frozenset()
+    unconfirmed: UnconfirmedRule | None = None
 
     def for_database(self, path):
         return replace(self, excluded=exclusions.load(path))
@@ -213,7 +234,8 @@ def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
                         tuple(dict.fromkeys(markets)), floor, tuple(core), secondary, quiet, reject,
                         *score_cutoffs(config["selection"]), notes, gigs, scope,
                         exclusions.load(db_path) if db_path else exclusions.EMPTY,
-                        quiet_tools=_quiet_tools(config["selection"].get("quiet_tools", [])))
+                        quiet_tools=_quiet_tools(config["selection"].get("quiet_tools", [])),
+                        unconfirmed=UnconfirmedRule.load(config["selection"]))
 
 
 def integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:

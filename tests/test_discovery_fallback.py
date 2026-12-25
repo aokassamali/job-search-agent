@@ -428,3 +428,26 @@ def test_older_inventory_does_not_cancel_fresh_search_and_fills_remaining_slots(
     with connect_db(pipe.db) as db:
         picks = db.execute("SELECT company FROM jobs JOIN picks ON jobs.id=picks.job_id ORDER BY rank").fetchall()
     assert len(picks) == 3 and picks[0] == ("today",)
+
+
+def test_unconfirmed_seats_stop_discovery_and_respect_retry_after(agent, monkeypatch):
+    from jobagent.pipeline import availability
+
+    pipe, events = agent
+    for name in ("Cedar", "Spruce", "Fir"):
+        add_local(pipe, name, scored=True)
+    with connect_db(pipe.db) as db:
+        db.execute("""UPDATE job_scores SET assessment='{"match":0.8}'""")
+
+    def check(url, title, stamp):
+        events.append(title)
+        return availability.Availability("unverified", "HTTP 429", url, stamp + 6 * 3600)
+
+    monkeypatch.setattr(availability, "probe", check)
+    monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *a: pytest.fail("extra search"))
+    assert tick(pipe)
+    assert tick(pipe, NOW + timedelta(hours=5))
+    assert events == ["Data Analyst Cedar", "Data Analyst Spruce", "Data Analyst Fir"]
+    stages = read_stages(pipe.db, DAY)
+    assert stages["local"].counts["shortlist_full"] and not {"fallback", "fetch"} & stages.keys()
+    assert stages["select"].counts["picks"] == stages["post"].counts["picks"] == 3

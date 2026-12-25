@@ -106,6 +106,8 @@ class Openings:
         def preference(row):
             age = row_age(row, now, zone)
             board = board_listing(row["source"], row["url"])
-            return board, age.tier == 4, age.stamp, row["id"]
+            # Try other copies before settling for a blocked destination.
+            unconfirmed = row["availability_status"] == "unverified" and availability.current_check(row, now)
+            return unconfirmed, board, age.tier == 4, age.stamp, row["id"]
 
         return [row for row in sorted(rows, key=preference) if self.add(row)]

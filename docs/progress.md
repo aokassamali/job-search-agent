@@ -985,3 +985,21 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 ## Final scoring check
 
 **One pass over the sealed jobs, 2026-12-25.** The live Nemotron scorer rated the 88 held-out jobs once, after a rehearsal on the 39 development jobs. The plan and scripts were fixed first. Of 24 approvals 15 were good, and it found 15 of 31 good jobs. See the [full table](scoring-research.md#final-check-on-held-out-employers). No scorer, setting or database changed. This check should have run before Nemotron went live on 2026-12-22. The 88 jobs can no longer serve as an unseen test.
+
+## Site 4i
+
+**Openings we can't confirm and recruiter posts, 2026-12-25.** The [link rules](setup.md#save-the-daily-shortlist) let a regular pick fill a seat after a blocked or unclear check. The supplied settings require a known posting date within 72 hours of reservation and at least 75% match odds. Omit `selection.unconfirmed` to require confirmation for every seat.
+
+- Selection, preview, discovery and delivery use the same eligibility rule as earlier picks on Today and the notes queue. Store each reservation time in the existing nightly inference checkpoint. A second block at 07:00 keeps the seat. A closure or general careers redirect frees it for a replacement. Confirmed copies win, and stretches and second looks still need confirmation.
+- Both notes modes show the unconfirmed opening first and the recruiter reminder next, with room for three requirement checks. Quote the posting sentence when available. A staffing or recruitment company name can trigger the reminder alone. The normal 14-day Today window, link check waits, scores, prompts, Discord notice and schema 29 are unchanged.
+- Replayed two fictional nights in temporary databases. With the setting omitted each delivered one pick. With it enabled both reserved three and delivered three and two respectively after one morning closure. Checked all three recruiter reminders five days later. One quoted the client sentence and two came from the agency name alone. The ordinary mention of clients gave no warning.
+- All 1,327 tests in 19 affected files passed, followed by all 2,267 tests in one full run under `nice -n 19 ionice -c3`. Four existing deprecation warnings covered Discord's `audioop` import and three scheduler restart tests using `fork()`. `git diff --check` passed.
+- The sandbox blocked sockets, so fake HTTP traffic and event loop wakeups used temporary local pipes. Tests exercised the site renderer with a simulated DOM. Real TCP and browser rendering were left to review.
+
+**Review round 1, 2026-12-25.** Review confirmed the link rules on a private replay of recent nights. The recruiter notes that appeared were correct, but some hiring language was missed. This round leaves the link rules unchanged.
+
+- Recognize more client hiring, partnership and recruiting phrases. Prefer one sentence about the client or employer over the posting company's own agency description. A name ending in “Resourcing” also qualifies without a quote. Keep the note text, order and three requirement checks.
+- Checked 11 fictional 20,000-character postings with repeated near matches. None triggered a note. Each averaged under 4 ms across ten runs here.
+- All 348 tests in `tests/test_site_today.py` and `tests/test_live_feedback.py` passed under `nice -n 19 ionice -c3` with one existing Discord `audioop` warning. Local HTTP fixtures used temporary pipes. `git diff --check` passed.
+
+**Reviewed, 2026-12-25.** All 2,302 tests passed with real local sockets. A private replay of the last two nights changed two of three seats each night, from matches of 57% to 72% to unconfirmed ones of 87% to 97%. The confirmed first pick stayed in place both nights. All 39 recruiter notes across the saved postings were read and correct. Both notes were checked on the real page in a browser.

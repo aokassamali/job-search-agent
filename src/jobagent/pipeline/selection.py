@@ -5,7 +5,8 @@ from pathlib import Path
 import sqlite3
 
 from jobagent.db import (
-    PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, no_decision, serialized_stage,
+    PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, no_decision, reservation_time,
+    serialized_stage,
 )
 from jobagent.pipeline import availability, exclusions
 from jobagent.pipeline.discovery import import_cached
@@ -34,7 +35,7 @@ _SCORED_JOBS = f"""
         FROM job_scores
         WHERE work_alignment IS NOT NULL AND score_revision = :revision
     )
-    SELECT jobs.*, released.first_shown, score.track, score.fit, score.work_alignment,
+    SELECT jobs.*, released.first_shown, NULL AS reserved_at, score.track, score.fit, score.work_alignment,
            score.work_mode, score.reason, score.evidence, score.assessment, score.years_required, score.scored_at,
            av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
            EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
@@ -43,8 +44,9 @@ _SCORED_JOBS = f"""
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
     LEFT JOIN {RELEASED} released ON released.job_id=jobs.id
 """
-_SAVED_PICKS = """
-    SELECT jobs.*, picks.track, score.track AS latest_track, picks.rank, picks.delivered_at,
+_SAVED_PICKS = f"""
+    SELECT jobs.*, released.first_shown, picks.track, score.track AS latest_track, picks.rank, picks.delivered_at,
+           {reservation_time("picks")},
            picks.job_id IN (SELECT value FROM json_each((
                SELECT verify_ids FROM shortlist_reviews r
                WHERE r.pick_date=picks.pick_date AND r.score_revision=picks.score_revision
@@ -56,6 +58,7 @@ _SAVED_PICKS = """
            EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
     FROM picks
     JOIN jobs ON jobs.id = picks.job_id
+    LEFT JOIN {RELEASED} released ON released.job_id=jobs.id
     LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
     JOIN job_scores AS score ON score.rowid = (
         SELECT candidate.rowid
@@ -223,7 +226,7 @@ def selection_pool(
             if selection_block(row["raw_text"], json.loads(row["assessment"])):
                 continue
             low_work, low_fit = row["work_alignment"] < _work_floor(row, policy, rules), row["fit"] < rules.fit
-            if _blocked(row, now):
+            if availability.current_check(row, now) and not _link_ok(row, policy, now, stretch=low_fit):
                 if not low_work and not low_fit:
                     closed += row["availability_status"] == "closed"
                     unverified += row["availability_status"] == "unverified"
@@ -261,30 +264,29 @@ def selection_pool(
     return available, qualified, shortfall, release
 
 
-def _can_show(row, policy, rules, now):
-    return (_reserved_eligible(row, policy, rules, now) and row["availability_status"] == "active"
-            and row["retry_after"] > now.timestamp())
-
-
 def _work_floor(row, policy, rules):
     return policy.alignment_floor(row["location"], row["raw_text"], row["salary_bands"], rules.alignment)
 
 
-def _blocked(row, now):
-    return (row["availability_status"] in ("closed", "unverified") and row["retry_after"] > now.timestamp()
-            and not availability.obsolete_page_check(
-                row["url"], row["availability_status"], row["link_reason"], row["destination"]
-            ))
+def _link_ok(row, policy, now, *, stretch=False):
+    return row["availability_status"] == "active" or availability.unconfirmed_pick(row, policy, now, stretch=stretch)
 
 
-def _reserved_eligible(row, policy, rules, now):
+def _reserved_eligible(row, policy, rules, now, *, pending=True):
+    # Only an undelivered reservation needs a current check. Leave it in
+    # the pool while verify_finalists refreshes missing or expired evidence.
+    if (row["delivered_at"] and policy.unconfirmed) or availability.current_check(row, now):
+        if not _link_ok(row, policy, now):
+            return False
+    elif not pending:
+        return False
     if row["delivered_at"]:
         policy = replace(policy, excluded=exclusions.EMPTY)
     scored_at = datetime.fromisoformat(row["scored_at"])
     if scored_at.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC.
         scored_at = scored_at.replace(tzinfo=UTC)
     return (not row["acted"] and (row["delivered_at"] or not selection_block(row["raw_text"], json.loads(row["assessment"])))
-            and not _blocked(row, now) and row["work_alignment"] is not None and row["fit"] >= rules.fit
+            and row["work_alignment"] is not None and row["fit"] >= rules.fit
             and row["work_alignment"] >= _work_floor(row, policy, rules)
             and row["latest_track"] in {t.name for t in policy.tracks}
             and scored_at >= now - timedelta(days=rules.keep_days)
@@ -345,8 +347,7 @@ def select_daily(
         connection.row_factory = sqlite3.Row
         def finalists():
             available, qualified, shortfall, release = selection_pool(connection, policy, rules, current, pick_date=pick_date)
-            qualified = [row for row in qualified if row["availability_status"] == "active"
-                         and row["retry_after"] > current.timestamp()]
+            qualified = [row for row in qualified if availability.current_check(row, current)]
             qualified.sort(key=lambda item: _rank_key(item, target_names, current, policy.timezone))
             return available, qualified[:len(available)], shortfall, release
 
@@ -390,20 +391,28 @@ def select_daily(
                 """,
                 (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
             )
+        if rows and policy.unconfirmed:
+            # A confirmed pick can become blocked too. Keep each new seat's time
+            # with the nightly tier checkpoint, without moving it on retries.
+            stamps = {row["id"]: current.isoformat() for row in rows}
+            connection.execute("""INSERT INTO runs(kind,run_date,status,counts)
+                VALUES('inference',?,'succeeded',?) ON CONFLICT(kind,run_date)
+                DO UPDATE SET counts=json_patch(counts,excluded.counts)""",
+                (pick_date, json.dumps(dict(reserved_at=stamps))))
 
         picks = tuple(_as_pick(row, policy, rules, current) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False))
-                      if _can_show(row, policy, rules, current))
+                      if _reserved_eligible(row, policy, rules, current, pending=False))
         return DailySelection(pick_date, picks, shortfall, ranking_note(connection, pick_date))
 
 
 def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
-    """Read currently verified openings without reserving a rank, invoking a reviewer or contacting a source."""
+    """Preview eligible checked openings without reserving a rank or making any calls."""
     now = datetime.now(UTC)
     policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     with connect_db(db_path, read_only=True) as conn:
         ranks, rows, _, _ = selection_pool(conn, policy, rules, now, blocked_links=blocked_links)
-        active = [row for row in rows if row["availability_status"] == "active" and row["retry_after"] > now.timestamp()]
-        return sorted(active, key=lambda r: _rank_key(r, set(), now, policy.timezone))[:len(ranks)]
+        checked = [row for row in rows if availability.current_check(row, now)]
+        return sorted(checked, key=lambda r: _rank_key(r, set(), now, policy.timezone))[:len(ranks)]
 
 
 def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
@@ -460,7 +469,8 @@ def read_daily_picks(
         check_schema(connection)
         connection.row_factory = sqlite3.Row
         rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
-        picks = tuple(_as_pick(row, policy, rules, current) for row in rows if _can_show(row, policy, rules, current))
+        picks = tuple(_as_pick(row, policy, rules, current) for row in rows
+                      if _reserved_eligible(row, policy, rules, current, pending=False))
         delivered = {row["id"]: row["delivered_at"] for row in rows if row["delivered_at"] is not None}
         return DailySelection(pick_date, picks, ranking=ranking_note(connection, pick_date)), delivered
 
@@ -493,7 +503,7 @@ def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_compa
 
 
 def save_delivery(db_path: Path, selection: DailySelection, now: datetime) -> dict:
-    """Publish verified picks together. Replays preserve the original delivery times."""
+    """Publish picks together. Replays preserve the original delivery times."""
     stamp = now.astimezone(UTC).isoformat()
     day = selection.date
     with connect_db(db_path) as db:

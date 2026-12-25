@@ -13,7 +13,7 @@ import pytest
 from contact_scenarios import Replay, case, person
 from jobagent import applications, contact_cards, db as storage, demo, discord_bot, outreach, tracking, today
 from jobagent.db import SCORE_REVISION, connect_db, initialize_db
-from jobagent.pipeline import contacts, review_desk, reviews
+from jobagent.pipeline import contacts, notes, review_desk, reviews
 from jobagent.pipeline.contact_fields import handle
 from jobagent.pipeline.contact_rank import Contact, research
 from jobagent.pipeline.filters import load_filter_policy
@@ -1280,3 +1280,149 @@ def test_default_rules_hide_saved_model_notes_and_decode_legacy_labels(database)
         assert.deepEqual(findAll(panel, "h3").map(h=>h.textContent), ["Main requirements","Check first"]);
         assert.doesNotMatch(body.textContent, /Your resume:|Notes aren't ready|What matches|Worth checking/);
     """, job=detail)
+
+
+UNCONFIRMED = "We couldn't confirm this is still open"
+RECRUITER = "Posted by a recruiter. Ask who the employer is before you apply."
+
+
+@pytest.mark.parametrize("mode", ["rules", "model"])
+def test_posting_notes_precede_three_requirement_checks(database, sample_data, mode):
+    demo.seed(database, now=NOW)
+    policy = replace(load_filter_policy(sample_data.parent / "config.yaml"), notes=mode)
+    quote = "Our client is looking for a data analyst."
+    lines = ["Experience with Power BI.", "Knowledge of Snowflake.", "Proficiency in Looker."]
+    text = "\n".join([f"Join the team. {quote} Read on.", "Requirements", *lines])
+    checks = [dict(requirement=line, type="required", support="missing", gap="tool") for line in lines]
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=1", (text,))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=1", (json.dumps(dict(match=.85, checks=checks)),))
+        db.execute("""UPDATE job_availability SET status='unverified',reason='HTTP 429',
+                      destination='https://www.linkedin.com/jobs/view/42' WHERE job_id=1""")
+
+    detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
+    assert detail["apply"] == dict(url="https://example.com/jobs/1", label="Open posting")
+    assert detail["gaps"][:2] == [dict(line=UNCONFIRMED), dict(line=RECRUITER, note=f"“{quote}”")]
+    assert sorted(item["line"] for item in detail["gaps"][2:]) == sorted(lines)
+    site_script("", """
+        const panel = article(job).children.find(e => e.className === "why");
+        const gap = panel.children.find(e => e.className === "gap");
+        assert.equal(findAll(gap, "h3")[0].textContent, "Check first");
+        assert.deepEqual(findAll(gap, "li").map(e => e.textContent.trim().replace(/ +/g, " ")),
+            job.gaps.map(g => [g.line, g.note].filter(Boolean).join(" ")));
+    """, job=detail)
+    with connect_db(database) as db:
+        db.execute("UPDATE job_availability SET status='active' WHERE job_id=1")
+    confirmed = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
+    assert confirmed["gaps"] == detail["gaps"][1:]
+
+
+@pytest.mark.parametrize("sentence", [
+    "Our client is hiring an analyst.",
+    "We are searching on behalf of our client.",
+    "We're partnering with a software company to find an analyst.",
+    "We’re partnering with an engineering firm.",
+    "We are hiring for our client.",
+    "We're recruiting for a client.",
+    "We're partnered with an established technology company building software for retailers.",
+    "We are partnered with a fast-growing regional logistics business.",
+    "Our client, a Fortune 100 retailer, needs a Senior Pricing Analyst for its stores.",
+    "Our client, a national broadcast organization, is seeking a data analyst.",
+    "Our client, an independent publisher, seeks a marketing analyst.",
+    "Our client, a small startup, is hiring a team lead.",
+    "Our client, a local firm, is looking for a statistician.",
+    "Example Search is partnering with our client to hire a Senior Data Scientist.",
+    "We are recruiting for a Lead Data Analyst on behalf of an enterprise healthcare company.",
+    "We're working with a large financial services firm, seeking an Analyst to join their team.",
+    "We're working with a regional business, seeking a Pricing Lead to join the team.",
+    "My client is looking for a data analyst.",
+    "My client needs a senior data scientist.",
+])
+def test_recruiter_quotes_just_the_sentence(sentence):
+    text = f"Overview\nThis is a remote job. {sentence} Apply today."
+    assert notes.posting_notes("Example", text, False) == [dict(line=RECRUITER, note=f"“{sentence}”")]
+
+
+@pytest.mark.parametrize("company", [
+    "Example Staffing", "Example Recruitment", "Example Recruiting, LLC", "Example IT Resourcing",
+])
+def test_agency_name_alone_has_no_quote(company):
+    assert notes.posting_notes(company, "We hire analysts.", False) == [dict(line=RECRUITER)]
+
+
+@pytest.mark.parametrize("description", [
+    "a specialist AI recruitment and staffing agency in New York",
+    "an executive search firm", "a recruiting company", "a specialist recruitment consultancy",
+])
+def test_agency_description_must_be_about_the_posting_company(description):
+    sentence = f"People Example is {description}."
+    assert notes.posting_notes("People Example", sentence, False) == [dict(line=RECRUITER, note=f"“{sentence}”")]
+    assert not notes.posting_notes("Example", sentence, False)
+    assert not notes.posting_notes("People Example", f"Our partner {sentence}", False)
+
+
+def test_recruiter_prefers_one_client_quote_over_agency_description_and_name():
+    agency = "Example Staffing is a recruitment agency."
+    client = "My client, a local publisher, is hiring an analyst."
+    text = f"{agency} {client} We are recruiting for our client."
+    assert notes.posting_notes("Example Staffing", text, True) == [
+        dict(line=UNCONFIRMED), dict(line=RECRUITER, note=f"“{client}”"),
+    ]
+
+
+@pytest.mark.parametrize("text", [
+    "Deliver results for our clients.", "Contact your recruiting partner.", "Agencies are not our client.",
+    "Our talent acquisition team will reach out.", "We don't accept unsolicited resumes from staffing agencies.",
+    "Analyze operations on behalf of our clients.", "Our client is not a staffing agency.",
+    "We're partnering with our sales team.", "Work with a software company.",
+    "Our client, a well-known brand, is building an internal system.",
+    "My client is a software company.", "We work with a large bank.",
+    "We're working with a large financial services firm. Seeking an Analyst to join our team.",
+    "We're working with a large financial services firm, seeking better rates.",
+    "We're working with a large financial services firm, seeking a better way to manage expenses.",
+    "My client needs help with their data.", "My client is looking for a better system.",
+    "You'll join as the recruiting partner for our finance teams.", "We are hiring for a Data Scientist.",
+    "If contacted by a recruiting agency, please tell us.",
+    "Beware of recruiting agencies who identify themselves as working on behalf of Example.",
+    "We partner with a diverse range of organizations.", "Agents acting on behalf of users.",
+    "Example Talent Acquisition Team is a client of a staffing agency.",
+])
+def test_in_house_and_agency_mentions_are_not_recruiter_posts(text):
+    assert not notes.posting_notes("Example Talent Acquisition Team", text, False)
+
+
+def test_recruiter_does_not_scan_across_a_long_description():
+    text = "Our client, " + "a " * 10000 + ", is hiring an analyst."
+    assert not notes.posting_notes("Example", text, False)
+
+
+def test_unconfirmed_later_days_follow_last_check_and_decision(database, sample_data):
+    demo.seed(database, now=NOW)
+    policy = load_filter_policy(sample_data.parent / "config.yaml")
+    later = NOW + timedelta(days=6)
+    day = policy.pick_date(later)
+    with connect_db(database) as db:
+        db.execute("UPDATE job_scores SET assessment=json_set(assessment,'$.match',0.9) WHERE job_id IN (1,2,3,5)")
+        db.execute("UPDATE job_availability SET status='unverified',reason='HTTP 403' WHERE job_id IN (1,2,3,5)")
+        db.execute("UPDATE job_availability SET reason='Himalayas posting changed' WHERE job_id=2")
+
+    def earlier():
+        listing = today.respond(database, policy, dict(action="list"), now=later)
+        ids = [job["id"] for job in listing["earlier"]]
+        with connect_db(database) as db:
+            assert [j.id for j, _ in storage.visible_jobs(db, day, later, unscored=False, policy=policy)] == ids
+        return ids
+
+    assert earlier() == [1, 3, 4]
+    job = today.respond(database, policy, dict(action="detail", id=1), now=later)
+    assert job["gaps"][0] == dict(line=UNCONFIRMED)
+    site_script("", """
+        listing = {day};
+        assert.match(earlierRow(job).textContent, /Opening unconfirmed/);
+        assert.doesNotMatch(earlierRow(job).textContent, /still open/);
+    """, job=job, day=day)
+    today.respond(database, policy, dict(action="skip", id=3, reason="company", receipt="skip-unconfirmed"), now=later)
+    assert earlier() == [1, 4]
+    with connect_db(database) as db:
+        db.execute("UPDATE job_availability SET status='closed' WHERE job_id=1")
+    assert earlier() == [4]

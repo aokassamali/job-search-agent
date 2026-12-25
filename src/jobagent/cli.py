@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     triage_parser.add_argument("--rescore", action="store_true", help="Refresh eligible, unshown scores")
     triage_parser.add_argument("--all", action="store_true", help="Continue into older tiers for evaluation, up to the nightly cap")
     triage_parser.add_argument("--recheck-misses", action="store_true",
-                               help="Upgrade undecided deliveries to Nemotron, then preview verified jobs")
+                               help="Upgrade undecided deliveries to Nemotron, then preview eligible jobs")
     audit = commands.add_parser("audit-picks", help="Inspect a saved digest and optionally replay it locally")
     audit.add_argument("--date", type=date.fromisoformat, required=True)
     audit.add_argument("--config", type=Path, default=Path("config.yaml"))
@@ -499,7 +499,9 @@ def _preview_matches(db_path, config, day=None, *, near_misses=False):
     for row in blocked:
         print(f"#{row['id']} · excluded · {link_summary(row['availability_status'], row['link_reason'])}")
     label = "job" if len(rows) == 1 else "jobs"
-    print(f"{len(rows)} verified {label} available for open slots. Preview only. No reservations or Discord messages.")
+    unconfirmed = sum(row["availability_status"] == "unverified" for row in rows)
+    summary = f"{len(rows)} {label} ({unconfirmed} unconfirmed)" if unconfirmed else f"{len(rows)} verified {label}"
+    print(f"{summary} available for open slots. Preview only. No reservations or Discord messages.")
     stretches = []
     if near_misses:
         skipped = []
@@ -513,6 +515,8 @@ def _preview_matches(db_path, config, day=None, *, near_misses=False):
                 f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
         if "match" in (assessment := json.loads(row["assessment"])):
             text += f" · match {assessment['match']:.1%}"
+        if row["availability_status"] == "unverified":
+            text += " · Opening unconfirmed"
         if row in stretches:
             gap = gap_description(row) if policy.notes == "model" else None
             text += " · Stretch · " + (gap or "Fit is one point below the cutoff.")

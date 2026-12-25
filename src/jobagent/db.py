@@ -600,17 +600,29 @@ def today_since(day: date) -> str:
     return str(day - timedelta(days=14))
 
 
-def visible_jobs(connection, pick_date: str, now: datetime, job_id: int | None = None, *, unscored=True):
+def reservation_time(pick):
+    """Older receipts have only a delivery time. A link check can be much later."""
+    return f"""coalesce((SELECT json_extract(counts,'$.reserved_at.' || {pick}.job_id)
+                         FROM runs WHERE kind='inference' AND run_date={pick}.pick_date),
+                        {pick}.delivered_at) AS reserved_at"""
+
+
+def visible_jobs(connection, pick_date: str, now: datetime, job_id: int | None = None, *, unscored=True, policy=None):
     """Undecided deliveries still on Today. Repeat under the write lock before upgrading a score."""
+    from jobagent.pipeline.availability import unconfirmed_pick
+
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
     rows = cursor.execute(f"""
         WITH shown AS (
-            SELECT job_id,pick_date,rank,track,0 AS close FROM picks WHERE delivered_at IS NOT NULL
+            SELECT job_id,pick_date,rank,track,0 AS close,delivered_at FROM picks WHERE delivered_at IS NOT NULL
             UNION ALL
-            SELECT job_id,pick_date,rank,NULL,1 FROM stretch_picks WHERE delivered_at IS NOT NULL
+            SELECT job_id,pick_date,rank,NULL,1,delivered_at FROM stretch_picks WHERE delivered_at IS NOT NULL
         )
-        SELECT j.*,coalesce(sp.track,s.track) track FROM shown sp JOIN jobs j ON j.id=sp.job_id
+        SELECT j.*,coalesce(sp.track,s.track) track,sp.pick_date,sp.close,s.assessment,r.first_shown,
+               a.status AS availability_status,a.reason AS link_reason,a.destination,{reservation_time("sp")}
+        FROM shown sp JOIN jobs j ON j.id=sp.job_id
+        LEFT JOIN {RELEASED} r ON r.job_id=j.id
         LEFT JOIN job_scores s ON s.rowid=(
             SELECT rowid FROM job_scores WHERE job_id=j.id
             ORDER BY score_revision DESC,julianday(scored_at) DESC,rowid DESC LIMIT 1
@@ -620,13 +632,15 @@ def visible_jobs(connection, pick_date: str, now: datetime, job_id: int | None =
           AND sp.pick_date BETWEEN :since AND :day
           AND (NOT :unscored OR NOT EXISTS (SELECT 1 FROM job_scores WHERE job_id=j.id AND score_revision=:revision))
           AND (j.expires_at IS NULL OR j.expires_at>:now) AND a.status IS NOT 'closed'
-          AND (sp.pick_date=:day OR a.status IS NOT 'unverified')
           AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=j.id AND action IN ('applied','skip'))
           AND {untracked_job("j.id")}
         ORDER BY sp.pick_date DESC,sp.close,sp.rank
     """, dict(job=job_id, day=pick_date, since=today_since(date.fromisoformat(pick_date)), now=now.timestamp(),
               unscored=unscored, revision=SCORE_REVISION))
     for row in rows:
+        if row["pick_date"] != pick_date and row["availability_status"] == "unverified" and not unconfirmed_pick(
+                row, policy, now, stretch=row["close"]):
+            continue
         posting = Job(**{f.name: row[f.name] for f in fields(Job)})
         yield StoredJob(row["id"], posting, row["first_seen_at"], True), row["track"]
 

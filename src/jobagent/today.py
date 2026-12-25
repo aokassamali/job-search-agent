@@ -8,7 +8,7 @@ import sqlite3
 from urllib.parse import urlsplit
 
 from jobagent import applications, contact_cards, outreach, followups
-from jobagent.db import SCORE_REVISION, SKIP_REASONS, connect_db, save_feedback, today_since
+from jobagent.db import SCORE_REVISION, SKIP_REASONS, connect_db, reservation_time, save_feedback, today_since
 from jobagent.pipeline import availability, notes
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.gaps import GAPS, brief_requirement, posting_quote, unfinished_check, warnings
@@ -39,7 +39,8 @@ _JOBS = f"""
             AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id=:job AND delivered_at IS NOT NULL)
     )
     SELECT j.id,display_label(j.company) company,display_label(j.title) title,j.location,j.posted_at,j.source,j.first_seen_at,j.url,
-           j.expires_at,j.salary_bands,d.pick_date,d.close,d.rank,a.status,a.destination,
+           j.expires_at,j.salary_bands,d.pick_date,d.close,d.rank,{reservation_time("d")},
+           a.status AS availability_status,a.reason AS link_reason,a.destination,
            j.raw_text, s.work_mode, (:job OR d.pick_date=:day OR d.close) AS summary,
            s.fit,s.work_alignment,s.assessment,s.evidence,s.track,s.score_revision AS scored_revision,
            julianday(s.scored_at) <= julianday(d.delivered_at) AS original_score,
@@ -60,15 +61,19 @@ _JOBS = f"""
 """
 
 
-def _jobs(db, now, day, job=None, *, recover=None, tracked=False):
+def _jobs(db, now, day, job=None, *, policy=None, recover=None, tracked=False):
     args = dict(revision=SCORE_REVISION, since=today_since(day), day=str(day), job=job, recover=job if tracked else recover, tracked=tracked)
     for record in db.execute(_JOBS, args):
         row = dict(record)
-        row["closed"] = row["status"] == "closed" or (
+        row["closed"] = row["availability_status"] == "closed" or (
             row["expires_at"] is not None and row["expires_at"] <= now.timestamp())
-        if not tracked and row["id"] != recover and (row["pick_date"] != str(day) or row["reopened"]) and (
-                row["closed"] or (row["status"] == "unverified" and not row["reopened"]) or row["decision"] in ("applied", "skip")):
-            continue
+        row["unconfirmed"] = not row["closed"] and row["availability_status"] == "unverified"
+        if not tracked and row["id"] != recover and (row["pick_date"] != str(day) or row["reopened"]):
+            if row["closed"] or row["decision"] in ("applied", "skip"):
+                continue
+            if row["unconfirmed"] and not row["reopened"] and not availability.unconfirmed_pick(
+                    row, policy, now, stretch=row["close"]):
+                continue
         yield row
 
 
@@ -107,7 +112,7 @@ def _card(row, policy, now):
     card = dict(id=row["id"], company=row["company"], title=row["title"], day=row["pick_date"],
                 secondLook=row["first_shown"] if row["pick_date"] and not row["close"] else None,
                 close=close, stretch=bool(close and row["original_score"] and assessment.get("distributions")),
-                reopened=bool(row["reopened"]), decision=row["decision"], closed=row["closed"])
+                reopened=bool(row["reopened"]), decision=row["decision"], closed=row["closed"], unconfirmed=row["unconfirmed"])
     card["location"] = policy.display_location(row["location"], row["raw_text"], row["work_mode"])
     if row["summary"]:
         _, pay = policy.salary(row["salary_bands"], row["raw_text"], row["location"], short=True)
@@ -179,7 +184,7 @@ def _reasons(row, resume_path, quiet_tools=frozenset()):
 def _apply(row):
     if row["closed"]:
         return None
-    dest = applications.public_link(row["destination"]) if row["status"] == "active" else None
+    dest = applications.public_link(row["destination"]) if row["availability_status"] == "active" else None
     if (dest and not availability.review_board(dest) and not availability._general_destination(dest)
             and not (urlsplit(dest).hostname or "").endswith("himalayas.app")):
         return dict(url=dest, label="Apply on company site")
@@ -218,6 +223,7 @@ def _detail(db, row, policy, now, resume_path):
         reminders.append(dict(line=f"This posting mentions {employer.mention}. Check whether the work is in an industry you exclude."))
     # Keep the clearance and unreadable-profile notices even when both reminders apply.
     gaps = (gaps + reminders)[:3] if missing_profile else gaps[:3 - len(reminders)] + reminders
+    gaps = notes.posting_notes(row["company"], row["raw_text"], row["unconfirmed"]) + gaps
     fields = ("id", "evidence", "version", "profile", "name", "role", "note", "shared", "email", "x",
               "emailAdded", "xAdded", "state", "available")
     events = outreach.histories(db, row["id"])
@@ -364,7 +370,7 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
         db.execute("BEGIN" if reading else "BEGIN IMMEDIATE")
         if action == "list":
             picks, earlier = [], []
-            for row in _jobs(db, now, day):
+            for row in _jobs(db, now, day, policy=policy):
                 card = _card(row, policy, now)
                 card["version"] = followups.revision(db, str(row["id"]))
                 (picks if row["pick_date"] == str(day) and not row["reopened"] else earlier).append(card)
@@ -395,7 +401,7 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
                     raise ValueError("This receipt was already used.")
                 return dict(notice="Already undone." if saved["undone"] else "Already saved.",
                             undo=receipt if _undoable(db) == saved else None)
-        row = next(_jobs(db, now, day, job), None)
+        row = next(_jobs(db, now, day, job, policy=policy), None)
         if action == "detail":
             last = _undoable(db)
             undo = last["receipt"] if last and last["job_id"] == job else None

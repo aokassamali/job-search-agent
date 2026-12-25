@@ -10,7 +10,7 @@ The agent saves deliveries locally and sends one Discord notice a day. The priva
 
 For an offline preview, run `uv run --offline --no-sync jobagent site --demo` from the repository root. Open the private link printed in the terminal. The **Demo** label identifies fictional data on port 8793. Contact research and employer checks use fictional results. LinkedIn, X and Apollo controls show a demo notice. Ctrl+C removes the temporary database. The demo ignores `--data-dir`, the private environment file and provider keys.
 
-The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It checks postings from the last 24 hours first. If verified first-day matches leave open seats, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If first-day slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](../sample_data/public_boards.yaml)
+The nightly agent checks the local inventory first, including jobs saved by the FreeHire and Headcount pilot. It checks postings from the last 24 hours first. If qualifying first-day matches leave open seats, it requests a FreeHire page, checks the results, then tries Headcount Labs and alternates while slots and budgets remain. If first-day slots remain, it checks eight of the 16 employer boards, HiringCafe, Himalayas and [Next Play](#connect-next-play) when connected. [Default employer boards](../sample_data/public_boards.yaml)
 
 ## Automate an existing WSL setup
 
@@ -38,7 +38,7 @@ The service uses your existing profile and Discord settings. It checks the inven
 
 ## Posting age and personal outreach
 
-The default daily limit stays at three. A posting must still meet the same work, fit and eligibility rules and pass the availability check. The agent fills the earliest window first. Only openings still within seven days at lookup time are eligible for contact research.
+The default daily limit stays at three. Each pick must meet the work, fit, eligibility and [link rules](#save-the-daily-shortlist). The agent fills the earliest window first. Contact research requires a confirmed opening still within seven days at lookup time.
 
 | Age at review | Use |
 | --- | --- |
@@ -241,7 +241,7 @@ Each freshness group must finish before it fills seats. Inside a group, the prob
 
 ### Requirements and freelance work
 
-Set `selection.notes` in `config.yaml` to `"rules"` (default) or `"model"`. Rules mode uses the current posting and résumé when you open a job. It ignores saved model notes, skips the Qwen worker and has no pending notes. Model notes are off because even validated citations sometimes paired requirements with unrelated résumé lines. Both modes filter boilerplate and look for individual duties and qualifications in postings without headings. In **Check first**, a higher degree comes first. The note distinguishes a request from a preference and compares it with the documented degree. Unclear wording prompts a question. An MSc abbreviation needs academic context to trigger a degree note.
+Set `selection.notes` in `config.yaml` to `"rules"` (default) or `"model"`. Rules mode uses the current posting and résumé when you open a job. It ignores saved model notes, skips the Qwen worker and has no pending notes. Model notes are off because even validated citations sometimes paired requirements with unrelated résumé lines. Both modes filter boilerplate and look for individual duties and qualifications in postings without headings. A higher degree comes first among requirement checks. The note distinguishes a request from a preference and compares it with the documented degree. Unclear wording prompts a question. An MSc abbreviation needs academic context to trigger a degree note.
 
 Use `selection.quiet_tools` in `config.yaml` to silence missing-tool warnings in either notes mode. The supplied list is `["Excel", "spreadsheets", "Tableau"]`. Omit the setting or use `[]` to keep all tool warnings. Each entry must be a non-empty tool name the notes recognize. Matching ignores case and treats Excel and spreadsheets as the same tool. With the supplied list, “Tableau or Power BI” gives no warning. A separate Power BI requirement still does if it's missing from your résumé. The list adds no résumé evidence and leaves scores and selection unchanged.
 
@@ -249,7 +249,7 @@ The screen reads each security clearance field with its value, even across lines
 
 With `selection.include_freelance_gigs` set to `false`, the screen excludes freelance or independent contractor work training AI models or assessing their output. Ordinary employer contracts, consulting and employee evaluation roles remain eligible. Set it to `true` to include these gigs. `jobagent coverage` reports the `freelance_gig` count. Employer names and titles display decoded HTML references while imported job identities stay stable.
 
-To opt in to model notes, configure the Qwen GGUF with the service installer’s `--model PATH` option and set `selection.notes` to `"model"`. **What matches** pairs up to five requirements with résumé excerpts. **Worth checking** lists up to three warnings. After Nemotron exits, Qwen checks up to 20 jobs before 06:45. It receives up to ten substantive requirements and duties per job in batches of six with relevant facts first. Matches need a shared skill or distinctive term. Each résumé fact supports at most two matches. Missing credentials, years, required tools and ownership take precedence over model concerns on required lines. Unchecked claims stay in the closed disclosure. Health reports why notes remain pending.
+To opt in to model notes, configure the Qwen GGUF with the service installer’s `--model PATH` option and set `selection.notes` to `"model"`. **What matches** pairs up to five requirements with résumé excerpts. **Worth checking** lists up to three requirement warnings. After Nemotron exits, Qwen checks up to 20 jobs before 06:45. It receives up to ten substantive requirements and duties per job in batches of six with relevant facts first. Matches need a shared skill or distinctive term. Each résumé fact supports at most two matches. Missing credentials, years, required tools and ownership take precedence over model concerns on required lines. Unchecked claims stay in the closed disclosure. Health reports why notes remain pending.
 
 ### Verify saved matches without running the model
 
@@ -257,7 +257,7 @@ To opt in to model notes, configure the Qwen GGUF with the service installer’s
 uv run --offline --no-sync jobagent verify-matches
 ```
 
-This checks public availability for current, eligible finalists in order until the open slots are covered. It reuses valid checks, prints any exclusions for closed or unverified links, and previews verified matches. It can update the link cache and restore the source application URL. It makes no discovery requests, runs no inference, reserves no picks and sends no Discord messages. The `--offline` flag applies to uv. The agent still needs network access for uncached status checks.
+This checks public availability for current, eligible finalists in order until the open slots are covered. It reuses valid checks, prints link exclusions and labels any unconfirmed openings in the preview. It can update the link cache and restore the source application URL. It makes no discovery requests, runs no inference, reserves no picks and sends no Discord messages. The `--offline` flag applies to uv. The agent still needs network access for uncached status checks.
 
 The preview includes saved match odds. Add `--near-misses` to check the separate stretch even when all three seats are filled.
 
@@ -267,9 +267,19 @@ The preview includes saved match odds. Add `--near-misses` to check the separate
 uv run --locked jobagent select
 ```
 
-`select` saves up to three verified picks overall. Every accepted location uses work and fit thresholds of 7/10. Installations using metro lists can opt into `location.secondary_minimum_work_alignment` with configured core markets. The minimum annual base pay and worksite rules still apply.
+`select` saves up to three regular picks. Every accepted location uses work and fit thresholds of 7/10. Installations using metro lists can opt into `location.secondary_minimum_work_alignment` with configured core markets. The minimum annual base pay and worksite rules still apply.
 
-A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. A blank page, sign-in wall, rate limit or temporary error defers the job. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The nightly pipeline continues in posting-date order until all three slots have verified jobs or its eligible inventory and discovery budget are exhausted.
+A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The agent respects these waits at delivery.
+
+The supplied `selection.unconfirmed` settings in `config.yaml` let a regular pick fill a seat after a blocked or inconclusive check. Set `max_age_hours` (default 72) and `minimum_match` (default 0.75) to adjust the limits. Omit the whole object to require confirmation for every pick. **Stretch** and **Second look** always require confirmation.
+
+- At reservation, the posting must have a known date within the age limit and match odds at or above the minimum. A date alone counts from local midnight. First discovery and a Himalayas feed update cannot establish the posting date.
+- HTTP 401, 403, 429, 999 or 5xx, an access challenge, a timeout or a page without a job-specific signal can qualify. The agent rules out closed or changed postings, passed deadlines, 404 or 410 responses, general careers pages and pages with multiple postings.
+- The usual freshness and odds order applies. At delivery the agent refreshes expired checks. Another block keeps the seat even if the posting has crossed the age limit. A closure or general careers redirect frees the seat for the next candidate.
+
+In both notes modes, **We couldn't confirm this is still open** comes first under **Check first**. Use **Open posting** to check the original link. An undecided pick stays in **Still to decide** during the usual 14-day window unless it closes. A successful check clears the warning.
+
+If the posting describes hiring for a client, Today shows **Posted by a recruiter. Ask who the employer is before you apply.** It quotes the relevant sentence. A staffing or recruitment company name alone triggers the same reminder without a quote. The agent cannot check an unnamed employer against your exclusion list. The reminder leaves scores and ranking unchanged. Both notices leave room for all three requirement checks.
 
 Pending picks are checked again at delivery against current office/remote eligibility, salary, experience, age, scores and feedback. Delivered picks count toward the daily limit even if Discord is offline. The database retains the scores from earlier scoring versions.
 
@@ -368,13 +378,13 @@ Create the bot and set the three local Discord values using the [Discord setup g
 uv run --locked --env-file .env jobagent post
 ```
 
-`post` saves today's verified picks locally, prepares contacts and sends one notice in the daily channel. The notice mentions only the owner when there are matches or follow-ups due. It includes counts and the local link without an access key. An empty day gets a short message without a mention. The command keeps listening for buttons on existing cards until stopped.
+`post` saves today's picks locally, prepares contacts and sends one notice in the daily channel. The notice mentions only the owner when there are matches or follow-ups due. It includes counts and the local link without an access key. An empty day gets a short message without a mention. The command keeps listening for buttons on existing cards until stopped.
 
 ### One additional stretch
 
 `selection.stretch` sets `minimum_work_alignment` to 8, `resume_fit` to 6 and `minimum_fit_probability` to 0.30 for reaching fit 7. Set `max_daily` to 0 to disable or 1 to show one verified **Stretch** alongside zero to three picks. A credential block prevents delivery. Missing notes leave the job visible.
 
-SQLite records each delivery. The agent compares normalized titles, duties, locations and posting text across boards, preferring the direct employer page and then the earlier posting. Copies of prior deliveries, applications and skips stay out of later picks.
+SQLite records each delivery. The agent compares normalized titles, duties, locations and posting text across boards, preferring a confirmed copy, then the direct employer page, then the earlier posting. Copies of prior deliveries, applications and skips stay out of later picks.
 
 Use `--once` to refresh today's local picks and exit without starting another listener. It can retry a failed notice. A saved receipt prevents a second message.
 
@@ -414,7 +424,7 @@ Use `jobagent coverage` to check the **Employer exclusions** count. Nightly heal
 
 ## Discovery and coverage
 
-The agent keeps its inventory and review history in `data/agent.db`. Newest eligible openings reach the local model first. Previously scored, unshown openings can still fill a later shortlist while fresh. Only three verified first-day matches can end discovery early. After the scheduled searches, older matches can fill open slots.
+The agent keeps its inventory and review history in `data/agent.db`. Newest eligible openings reach the local model first. Previously scored, unshown openings can still fill a later shortlist while fresh. Three qualifying first-day matches can end discovery early, including eligible unconfirmed picks. After the scheduled searches, older matches can fill open slots.
 
 | Source | What a successful fetch covers | Nightly behavior |
 | --- | --- | --- |

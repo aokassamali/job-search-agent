@@ -271,6 +271,86 @@ A reply, screen, interview or offer moves the job to **In conversation**.
 
 **Check** with `tests/test_market_pay.py` for the wordings, saved rows and the floor, and `tests/test_site_today.py` for the pay label and notes on both detail pages. Then compare the pay label and the floor result for every saved posting on the owner's PC before and after the change.
 
+### Openings we can't confirm and recruiter posts
+
+**Goal** (Site 4i, approved 2026-12-25). On two nights the scorer approved 21 jobs, and 12 of them lost their seat because the link check was blocked. Most of those links end at a board that refuses automated requests. A fresh strong match should still get a seat, with a plain note. Recruiter posts that hide the employer also get a note, because the employer rules can't be checked.
+
+**Openings we can't confirm**
+
+- A regular pick may use an unverified link when all of these hold. The posting time is known and no more than 72 hours old. Match odds are at least 75%. The last check was blocked or gave no clear answer.
+- Blocked or unclear means HTTP 401, 403, 429, 999 or 5xx, an access challenge, a timeout, or a page with no job-specific signal. A closed posting, a passed deadline, a 404 or 410, a redirect to a general careers page, several postings on one page and a changed listing still lose the seat.
+- Keep the existing order. Freshness comes first and then match odds, and a confirmed copy of the same role still wins over an unconfirmed one. An allowed unconfirmed opening fills a seat, so the nightly search can stop.
+- Check the link again before delivery under the existing rate limits and waits. Never retry sooner, change the User-Agent, or try to get past a block. If the new check shows the job is closed, release the seat.
+- Stretches and second looks still need a confirmed link.
+- Show **We couldn't confirm this is still open** first under Check first, in both notes modes. The job stays in To decide on later days until the owner decides or a check finds it closed. Remove the note once a check confirms the opening.
+- Settings are `selection.unconfirmed.max_age_hours` (72) and `selection.unconfirmed.minimum_match` (0.75). Leaving `unconfirmed` out keeps today's behavior.
+
+**Recruiter posts**
+
+- Show **Posted by a recruiter. Ask who the employer is before you apply.** when the posting clearly says so, for example "our client is", "on behalf of our client" or "we're partnering with a software company". Quote that sentence. A company name such as "Example Staffing" or "Example Recruitment" also counts, without a quote.
+- Ordinary mentions of "our clients", an in-house talent team and warnings about agencies do not count.
+- The note never changes scores, seats or order.
+
+Both notes appear before the requirement notes and don't use up their three places.
+
+**Out of scope** includes finding the employer's own copy of a posting, new sources, schema changes, scores and prompts.
+
+**Files** include `pipeline/availability.py`, `pipeline/selection.py`, `pipeline/notes.py`, `today.py`, `db.py`, `site/today.js`, `config.yaml` and [setup](../setup.md).
+
+**Check** with `tests/test_selection.py`, `tests/test_site_today.py` and the existing link check tests. Then compare the seats each recent night would have had, and read every recruiter note, on a private copy of the owner's data.
+
+### Nights that go wrong
+
+A full read of the code on 2026-12-25 found failures that could cost a morning. Each one below was reproduced before being listed. Results on a normal night must stay identical.
+
+**A scorer that stops answering.**
+
+- A rating request waits at most 60 seconds, down from 300. A normal one takes about a second and a half.
+- After one timeout the run moves on to the next job. A second timeout in the same run counts as an outage. The run stops, the server exits, and the usual retries start a fresh one until 06:30.
+- A job that times out twice in one night waits for the next night, so one bad posting cannot hold up the rest.
+- The existing outage message appears if nothing recovers by 06:30. The day never says "No matches today" because of timeouts. Timeouts are counted as timeouts, not as bad replies.
+
+**A failed source on a day without regular picks.**
+
+- From 07:00, a confirmed stretch or a follow-up that is due goes out even if a source failed. The usual single notice is sent and the health line still names the failed source.
+- A day with nothing at all to show keeps waiting for the failed source, as today.
+
+**A source that changes its format.**
+
+- One bad row is skipped and counted. A bad optional pay field drops the pay, not the job.
+- One bad board is reported as failed and the next source still runs. Database errors still stop the run.
+- A board that returns rows but no usable ones is reported as a problem. Rows already saved count as usable.
+
+**Screening that blocks the site.**
+
+- The screen reads its rows, closes the read, then does the slow checks. Saving on the site during a screen must work.
+- The screen should take at most half the time it does now, with identical decisions and reasons for every posting. On the live inventory the largest costs are the exclusion check (about 30%), the experience parser (25%) and location matching (15%).
+- Checks on unchanged postings are reused through a whole run, including the minute checks on a day without picks. Decisions, expiry, applications and exclusion list changes are always read again.
+
+**Warnings that go missing.**
+
+- A manual scoring run clears the outage warning only if none of its jobs failed.
+- When scoring and the notice both fail, the health line says both.
+- A missing or unreadable profile is handled like an outage, with a fixed message that never includes a path or file contents. Sources are still searched and Today shows the warning.
+
+**An edited posting.** When a waiting job's title or text changes, its saved link check is dropped along with its score.
+
+**Two display bugs.** On an earlier job, the location and "Second look" run together. Give the label its own line. Bold markers left over from a posting (`**` around or after a label) should not show in the description.
+
+**Tests.** The Himalayas test that sleeps for a real second uses a fake clock. The notes test that passes on empty lists must require a line. Remove `has_hiringcafe_job` and `search_ids`, which nothing uses, and keep their malformed input cases by testing the parser directly.
+
+Not in this milestone, with the reason:
+
+| Finding | Why it waits |
+|---|---|
+| Two jobs that differ only after `#/` in the link | None of the 5,983 saved links has this shape |
+| Himalayas edits that hold back a job | No saved job is held back by one |
+| A tier left unfinished at the 400-job cap | Normal nights score 19 to 93 jobs |
+| A pick that closes during the few seconds of the stretch check at 07:00 | Rare, and Today already marks it closed |
+| Practice reviews hiding a score | No unfinished review covers a shown job |
+| A manual `select` followed by a day offline | The nightly service never does this |
+| New text on a card already shown beside its old score | Needs a saved copy of the posting, a separate change |
+
 ## Milestones
 
 Work happens on a branch in a separate worktree, because the live service runs directly from the main checkout. The worktree has no `data/` or `.env`. Tests use temporary databases and fake Discord and Gmail servers. Each milestone also updates the affected guide and `docs/progress.md`. The first one adds these milestones to `DESIGN.md`.
@@ -290,6 +370,8 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4f | Excluded employers | `tests/test_exclusions.py` checks the private file, text and employer rules, saved candidates, preserved history, skipped requests and aggregate counts. |
 | 4g | When scoring can't start | `tests/test_nemotron.py` finds the GPU tool outside the search path. Delivery tests cover the mention, reason and link. A manual catch-up clears the failure. The quick check runs through systemd on the owner's PC. |
 | 4h | Pay ranges in words and quiet tool notes | `tests/test_market_pay.py` covers the range wordings, separate bonuses, saved single amounts and the floor. `tests/test_site_today.py` covers the pay label and quiet tools. Compare every saved posting before and after on the owner's PC. |
+| 4i | Openings we can't confirm and recruiter posts | Selection tests cover each blocked and closed outcome, age, odds, confirmed copies, the recheck before delivery and later days. Site tests cover both notes in both modes. Replay recent nights on a private copy. |
+| 4j | Nights that go wrong | Tests reproduce each failure first: a stalled scorer, a slow single job, a failed source with only a stretch or a follow-up, changed board formats, a save during a screen, hidden warnings and an edited posting. On a private copy, every saved posting gets the same decision and reason as before in at most half the time |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |
