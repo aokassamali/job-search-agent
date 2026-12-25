@@ -75,6 +75,42 @@ def test_public_destination_requires_job_specific_acceptance(reply, status):
     assert PROBE(URL, TITLE, NOW.timestamp(), fetch=get).status == status
 
 
+@pytest.mark.parametrize("response,allowed", [
+    *((code, True) for code in (401, 403, 429, 999, 500, 503, 599)),
+    (httpx.ReadTimeout("timeout"), True), (TimeoutError(), True),
+    ("Verify you are human", True), ("<div>Loading</div>", True),
+    (404, False), (410, False), (400, False), (600, False),
+    ("This job is no longer available.", False),
+    ("Access denied. This job is no longer available.", False),
+    ('<script type="application/ld+json">{"@type":"JobPosting","title":"Data Analyst 1",'
+     '"validThrough":"2026-12-09"}</script>', False),
+    ('<script type="application/ld+json">[{"@type":"JobPosting"},{"@type":"JobPosting"}]</script>', False),
+    ('<script type="application/ld+json">{"@type":"JobPosting","title":"Different Role"}</script>', False),
+    ("<h1>Another title</h1><button>Apply</button>", False),
+    (httpx.ConnectError("unreachable"), False), (ValueError("unsafe"), False),
+])
+def test_only_inconclusive_checks_can_fill_a_regular_seat(
+        database, postings, sample_data, monkeypatch, response, allowed):
+    candidates(database, postings, [("Seattle, WA", 8, 8)])
+    with connect_db(database) as db:
+        db.execute("""UPDATE job_scores SET assessment='{"match":0.75}'""")
+    start = "https://careers.example/jobs/1"
+    target = "https://www.linkedin.com/jobs/view/42" if response == 429 else "https://www.adzuna.com/details/42"
+    reply = response if isinstance(response, Exception) else (
+        (response, {}, "") if isinstance(response, int) else (200, {}, response))
+    get, calls = serve({start: (302, {"location": target}, ""), target: reply})
+    monkeypatch.setattr(av, "probe", lambda *a: PROBE(*a, fetch=get))
+    result = select_daily(database, sample_data.parent / "config.yaml", set(), now=NOW)
+    assert calls == [start, target]
+    assert bool(result.picks) is allowed
+    assert result.shortfall.closed + result.shortfall.unverified == int(not allowed)
+    if allowed:
+        assert result.picks[0].url == start
+        with connect_db(database) as db:
+            assert db.execute("SELECT status,url,destination FROM job_availability").fetchone() == (
+                "unverified", start, target)
+
+
 def test_freehire_reports_open_while_dice_is_gone():
     broker = "https://freehire.me/api/v1/go/sample-opening"
     dice = "https://www.dice.com/job-detail/123"
@@ -139,7 +175,10 @@ def test_oracle_and_ukg_use_specific_requisition_and_status():
             + json.dumps(row)
             + '); opportunityApplyRedirectUrl: "/apply?id=123"</script>'
         )
-        assert PROBE(url, TITLE, NOW.timestamp(), fetch=serve({url: (200, {}, page)})[0]).status == expected
+        result = PROBE(url, TITLE, NOW.timestamp(), fetch=serve({url: (200, {}, page)})[0])
+        assert result.status == expected
+        if key != "123":
+            assert result.reason == "UKG posting changed"
 
 
 @pytest.mark.parametrize(

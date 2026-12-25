@@ -17,6 +17,7 @@
     "maximum_required_experience_years": 5,
     "minimum_annual_base_usd": 80000,
     "max_daily_picks": 3,
+    "unconfirmed": {"max_age_hours": 72, "minimum_match": 0.75},
     "stretch": {
       "minimum_work_alignment": 8,
       "resume_fit": 6,

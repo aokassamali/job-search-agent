@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 import httpx
 
 from jobagent.applications import index_link, public_link
+from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.identity import generic_link, safe_url
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.titles import words
@@ -139,8 +140,10 @@ def _download(client, request, headers, extensions, hostname):
         if response.status_code == 200:
             for chunk in response.iter_bytes(chunk_size=32768):
                 body.extend(chunk)
-                if len(body) > _MAX_BYTES or time.monotonic() > end:
+                if len(body) > _MAX_BYTES:
                     raise ValueError("response exceeded the verification budget")
+                if time.monotonic() > end:
+                    raise TimeoutError
         return response.status_code, response.headers, body.decode("utf-8", errors="replace")
 
 
@@ -231,6 +234,11 @@ def _job_nodes(value):
             yield from _job_nodes(value["@graph"])
 
 
+_CAREERS_INDEX = re.compile(
+    r"(?:/[a-z]{2}(?:-[a-z]{2})?)?/(?:home|index(?:\.html)?|(?:careers/)?(?:jobs|openings)|careers)/?", re.I,
+)
+
+
 def _general_destination(url):
     parts = urlsplit(url)
     return (
@@ -241,13 +249,35 @@ def _general_destination(url):
             )
         )
         or (
-            parts.path.rstrip("/").lower() in {"", "/jobs", "/careers"}
+            (not parts.path.rstrip("/") or _CAREERS_INDEX.fullmatch(parts.path))
             and not any(
                 key.casefold() in {"id", "jobid", "job_id", "gh_jid", "opportunityid", "requisitionid"}
                 for key in parse_qs(parts.query)
             )
         )
     )
+
+
+def unconfirmed_pick(row, policy, now, *, stretch=False):
+    """Only a regular pick can use an inconclusive check. Age gates new reservations."""
+    rule = policy and policy.unconfirmed
+    if not rule or stretch or row["first_shown"] or row["availability_status"] != "unverified":
+        return False
+    reason = row["link_reason"]
+    if reason not in ("access challenge", "timeout", "no job-specific acceptance signal") and not re.fullmatch(
+            r"HTTP (?:401|403|429|999|5[0-9]{2})", reason):
+        return False
+    # On a redirect the check belongs to the original URL, but describes the last page.
+    if not safe_url(row["destination"]) or _general_destination(row["destination"]):
+        return False
+    match = json.loads(row["assessment"] or "{}").get("match")
+    if type(match) not in (int, float) or not rule.minimum_match <= match <= 1:
+        return False
+    at = datetime.fromisoformat(row["reserved_at"]) if row["reserved_at"] else now
+    if at.tzinfo is None:  # Legacy deliveries can have only a local calendar day.
+        at = at.replace(tzinfo=policy.timezone)
+    age = row_age(row, at, policy.timezone)
+    return age.tier != 4 and at.timestamp() - age.stamp <= rule.max_age_hours * 3600
 
 
 def _ashby_posting(body, url, title_key, node, now):
@@ -285,13 +315,12 @@ def _page_status(body, url, title, now, page=None):
         page = _Page()
         page.feed(body)
     visible = " ".join(page.text)
-    if re.search(
-        r"verify (?:that )?you are human|checking your browser|access denied|captcha challenge", visible, re.I
-    ):
-        return Availability("unverified", "access challenge", url)
     parts = urlsplit(url)
     if _general_destination(url):
         return Availability("unverified", "redirect or link to general careers page", url)
+    challenge = re.search(
+        r"verify (?:that )?you are human|checking your browser|access denied|captcha challenge", visible, re.I
+    )
     if (
         parts.hostname
         and parts.hostname.endswith(".ultipro.com")
@@ -301,12 +330,17 @@ def _page_status(body, url, title, now, page=None):
         marker = re.search(r"new US\.Opportunity\.CandidateOpportunityDetail\(\s*", body)
         if marker and key:
             data, _ = json.JSONDecoder().raw_decode(body[marker.end() :])
+            if isinstance(data, dict) and (
+                data.get("Id") and data["Id"] != key or data.get("Title") and words(data["Title"]) != words(title)
+            ):
+                return Availability("unverified", "UKG posting changed", url)
             if isinstance(data, dict) and data.get("Id") == key:
                 if data.get("OpportunityIsClosed") is True:
                     return Availability("closed", "employer marked the requisition closed", url)
                 apply = re.search(r'opportunityApplyRedirectUrl:\s*"([^"]+)"', body)
                 if (
                     data.get("OpportunityIsClosed") is False
+                    and not challenge
                     and data.get("PublishingStatus") == 1
                     and apply
                     and key.lower() in unquote(apply[1]).lower()
@@ -324,19 +358,18 @@ def _page_status(body, url, title, now, page=None):
     ):
         return Availability("closed", "application destination explicitly closed", url)
     title_key = words(title)
-    matches = [
-        job
-        for obj in page.structured
-        for job in _job_nodes(obj)
-        if title_key and words(str(job.get("title", ""))) == title_key
-    ]
+    nodes = [node for obj in page.structured for node in _job_nodes(obj)]
+    matches = [job for job in nodes if title_key and words(str(job.get("title", ""))) == title_key]
     for job in matches:
         until = deadline(job.get("validThrough"))
         if until is not None and until <= now:
             return Availability("closed", "posting deadline passed", url)
-    nodes = [node for obj in page.structured for node in _job_nodes(obj)]
     if len(nodes) > 1:
         return Availability("unverified", "multiple postings on the destination", url)
+    if nodes and nodes[0].get("title") and not matches:
+        return Availability("unverified", "posting title changed", url)
+    if challenge:
+        return Availability("unverified", "access challenge", url)
     if (matches and parts.hostname == "jobs.ashbyhq.com" and parts.scheme == "https"
             and "window.__appData" in body):
         return _ashby_posting(body, url, title_key, matches[0], now)
@@ -352,6 +385,8 @@ def _page_status(body, url, title, now, page=None):
             url,
             valid_until=deadline(matches[0].get("validThrough")) if matches else None,
         )
+    if page.apply and page.headings and not heading_match:
+        return Availability("unverified", "posting title changed", url)
     return Availability("unverified", "no job-specific acceptance signal", url)
 
 
@@ -461,8 +496,7 @@ def review_url(value):
     if p.hostname == "himalayas.app" or p.hostname.endswith(".himalayas.app"):
         # The API confirms its own record and requires its own Apply link.
         return None
-    if re.fullmatch(r"(?:/[a-z]{2}(?:-[a-z]{2})?)?/(?:home|index(?:\.html)?|(?:careers/)?(?:jobs|openings)|careers)",
-                    p.path, re.I) and not any(
+    if _CAREERS_INDEX.fullmatch(p.path) and not any(
             k.casefold() in {"jobid", "job_id", "gh_jid", "requisitionid"} for k in parse_qs(p.query)):
         return None
     if p.path.endswith("/apply") and (_ats_endpoint(url) or p.hostname.endswith(".myworkdayjobs.com")):
@@ -563,6 +597,8 @@ def probe(url: str, title: str, now: float, *, fetch=None, review_company=None) 
                     current = links[0]
                     continue
                 return result
+    except (httpx.TimeoutException, TimeoutError):
+        return Availability("unverified", "timeout", current)
     except (ValueError, TypeError, OSError, httpx.HTTPError, RecursionError, AssertionError):
         pass
     return Availability("unverified", "destination could not be verified", current)
@@ -573,6 +609,11 @@ def obsolete_page_check(url, status, reason, destination):
     # Never retry an API denial, a redirected destination or a rate limit here.
     return (status == "unverified" and reason == "HTTP 403" and url == destination
             and himalayas.listing_guid(url) is not None)
+
+
+def current_check(row, now):
+    return (row["retry_after"] is not None and row["retry_after"] > now.timestamp()
+            and not obsolete_page_check(row["url"], row["availability_status"], row["link_reason"], row["destination"]))
 
 
 def cached_check(connection, row, now):
