@@ -47,7 +47,7 @@ After switching scorers, you can [release undecided Qwen picks](docs/setup.md#re
 
 The project also tests whether personal ratings can improve the scorer. The owner rates postings without seeing the model's scores, and whole employers are held out so a model can't benefit from recognizing a company.
 
-The first Qwen experiments reduced scoring errors but missed good jobs in the daily top three. The owner later approved Nemotron with a private rank-eight layer. [Install and check the scorer](docs/setup.md#install-the-nemotron-scorer) before running live triage. Keep the layer, personal ratings and model files outside version control.
+The first Qwen experiments reduced scoring errors but missed good jobs in the daily top three. The owner later approved Nemotron with a private rank-eight layer. In one final check on 88 jobs from employers it had never seen, 15 of the 24 jobs it approved were good by the owner's own ratings (62.5%, against 35% of all 88). It also missed 16 of the 31 good jobs. [Install and check the scorer](docs/setup.md#install-the-nemotron-scorer) before running live triage. Keep the layer, personal ratings and model files outside version control.
 
 Read the [full results and limits](docs/scoring-research.md), the [fine-tuning setup](docs/qlora.md) and [how ratings are collected](docs/reviews.md).
 
