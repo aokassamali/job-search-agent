@@ -1,10 +1,37 @@
-# Personal scoring research on development data
+# Personal scoring research
 
-**Decision.** Keep the live scorer unchanged. The strongest candidate for a fresh blinded comparison is a frozen Nemotron 3.5 Decision 8B model with separate rank-8 work and fit heads and probability ordering within tiers. It found eight targets in eight recommendations on three development dates. That figure describes the best observed ordering on a repeatedly examined sample. No internally fine-tuned candidate qualified for rollout.
+**Update, 2026-12-25.** The owner approved the frozen Nemotron model with its rank-8 heads for live use on 2026-12-22. The [final check](#final-check-on-held-out-employers) on 88 sealed jobs followed on 2026-12-25. It should have come before the switch. Of the 24 jobs the live scorer approved, 15 (62.5%) were good by the owner's ratings, against 35% of all 88. It found 15 of the 31 good jobs. The sections after the final check describe the earlier development work as it was written.
+
+## Final check on held-out employers
+
+The measures, thresholds and scripts were fixed before anyone read a sealed rating. A rehearsal on the 39 development jobs reproduced the study's eight hits in eight recommendations. The scorer then rated all 88 jobs once, on the owner's PC, with the live model, heads and prompts. No job came from an employer used in training or development. Good means the owner rated both work and fit at least 7, which is also the live approval rule.
+
+| Measure | Development, 39 jobs | Final check, 88 jobs |
+| --- | ---: | ---: |
+| Good jobs in the set | 13 (33%) | 31 (35%) |
+| Approved jobs that were good | 11/16 (69%) | 15/24 (62.5%, 95% interval 43–79%) |
+| Good jobs approved | 11/13 (85%) | 15/31 (48%, 95% interval 32–65%) |
+| Approved jobs the owner gave fit of 4 or less | 2 | 0 |
+| Work MAE | 0.67 | 0.83 |
+| Fit MAE | 1.03 | 1.19 |
+| Chance a good job outranks another job (AUC) | 0.89 | 0.75 |
+| Top three per date under the live rule | 7/8 | 5/6 |
+
+- Approving 24 of these jobs at random would find about eight good ones. The chance of finding 15 or more that way is about 0.1%.
+- All nine wrong approvals had one rating of 6 and the other at least 7, so each missed the cutoff by one point.
+- The scorer missed 16 good jobs. Ten of them fell short by one point on one rating.
+- High odds held up. Of 11 jobs with match odds of at least 75%, 10 were good. Middle odds were too high, with 3 of 8 good at 50–75%. Low odds were too low, with 24% good where the scorer said 7%.
+- The previous untrained Qwen scorer had saved ratings for 87 of these jobs, 30 of them good. Its live rule approved none of the 87. Nemotron approved 14 of the 30. The practice pool leaves out earlier recommendations, so a few Qwen approvals could not appear here. Qwen approved 13 of about 1,180 scored jobs in total.
+
+The result falls between the two thresholds set in advance, 70% for a good result and 50% for one that needs work. It supports using the scorer with the owner still reading every pick. It covers one person's ratings from three rating dates, and the practice pool is not a random sample of nightly jobs. These employers can't serve as an unseen test again. A changed scorer needs new ratings from new employers.
+
+## Development decision before the switch
+
+**Decision at the time.** Keep the live scorer unchanged. The strongest candidate for a fresh blinded comparison is a frozen Nemotron 3.5 Decision 8B model with separate rank-8 work and fit heads and probability ordering within tiers. It found eight targets in eight recommendations on three development dates. That figure describes the best observed ordering on a repeatedly examined sample. No internally fine-tuned candidate qualified for rollout.
 
 ## What the numbers measure
 
-The frozen study used 273 training jobs and 39 development jobs from 33 development employers across three review dates. Work alignment and résumé fit received separate 1–10 ratings. They describe one person's judgments and cannot estimate hiring probability. The final holdout remained sealed.
+The frozen study used 273 training jobs and 39 development jobs from 33 development employers across three review dates. Work alignment and résumé fit received separate 1–10 ratings. They describe one person's judgments and cannot estimate hiring probability. The final holdout stayed sealed throughout this development work.
 
 The original benchmark required fit of at least 8 and the applicable work floor. The revised comparison below counts a target when work meets both 7 and the applicable floor, and fit is at least 7. The floor is 6 or 8 depending on the market. After targets, the shortlist can include one stretch (work at least 9, fit 6) and one backup (work 6, fit at least 8), subject to the same floor. No date can have more than three recommendations.
 

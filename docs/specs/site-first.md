@@ -112,7 +112,7 @@ Save the previous scores and show the latest assessment on the original card. Dr
 
 ### Nemotron chooses the jobs
 
-The owner approved this switch on 2026-12-22. Until now the live agent scored every job with an untrained Qwen 3.5 4B and hand-written limits. On 39 jobs the owner had rated, which neither scorer was trained on, that combination approved none of the 13 good ones. Nemotron 3.5 Decision 8B with the small layer trained on the owner's ratings picked eight, and all eight were good. The sample covers three days, so the live results still need watching.
+The owner approved this switch on 2026-12-22. Until now the live agent scored every job with an untrained Qwen 3.5 4B and hand-written limits. On 39 jobs the owner had rated, which neither scorer was trained on, that combination approved none of the 13 good ones. Nemotron 3.5 Decision 8B with the small layer trained on the owner's ratings picked eight, and all eight were good. Eight was the most any scorer could get with three picks a day, and those 39 jobs had been used to compare many versions. A [later check on 88 unseen jobs](../scoring-research.md#final-check-on-held-out-employers) gives the fairer figure, 15 good jobs in 24 approvals.
 
 **Scoring**
 
