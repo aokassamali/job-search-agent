@@ -1,5 +1,6 @@
 """Extract bounded professional facts. No tools, network, model or page instructions."""
 from dataclasses import dataclass
+from datetime import date
 import json
 import re
 from urllib.parse import urlsplit
@@ -155,7 +156,29 @@ def profile(row):
     return ""
 
 
-def school(item):
+def date_range(item):
+    dates = item.get("dates") if isinstance(item.get("dates"), dict) else {}
+    start = dates.get("start") or dates.get("from") or item.get("startDate") or item.get("start_date")
+    ends = [d[k] for d, k in ((dates, "end"), (dates, "to"), (item, "endDate"), (item, "end_date"))
+            if k in d]
+    return start, next((v for v in ends if v is not None), None), bool(ends)
+
+
+def ended(value, today):
+    # Compare only at the supplied precision. The current year or month counts.
+    raw = str(value).replace("/", "-")
+    if not re.fullmatch(r"(?:19|20)\d{2}(?:-\d{2}){0,2}", raw):
+        return False
+    try:
+        return date.fromisoformat(raw + "-01" * (2 - raw.count("-"))) <= (today or date.today())
+    except ValueError:
+        return False
+
+
+def school(item, today=None):
+    start, end, has_end = date_range(item)
+    if (start or has_end) and not ended(end, today):
+        return ""
     if item.get("completed") is False or item.get("isCurrent") is True or re.search(
             "extension|certificate|course|in progress|expected|visiting|incomplete",
             text(item, "program", "status", "type"), re.I):
@@ -184,25 +207,62 @@ def items(source):
     return [x for x in source[:50] if isinstance(x, dict)] if isinstance(source, list) else []
 
 
-def resume(path):
+def employment_role(role):
+    return role and not re.search("project|advisory|independent|personal", role, re.I)
+
+
+def resume(path, today=None):
     """Only structured degree and employment records count for a shared introduction."""
     try:
         data = json.loads((path.parent / "master_resume.yaml").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
-        return [], []
+        return {}, []
     if not isinstance(data, dict):
-        return [], []
-    shared = {school(x) for x in items(data.get("education"))}
+        return {}, []
+    shared = {}
+    for entry in items(data.get("employment")):
+        org = workplace(clean(entry.get("organization"), 60))
+        aliases = entry.get("aliases", [])
+        if not org or not employment_role(clean(entry.get("role"))) or not isinstance(aliases, list):
+            continue
+        names = [workplace(clean(alias, 60)) for alias in aliases]
+        if all(company(name) for name in [org, *names]):
+            shared.setdefault(org, []).extend(names)
+    for entry in items(data.get("education")):
+        shared[school(entry, today)] = []
     bullets = items(data.get("bullets"))
     for b in bullets:
         org, role = text(b, "organization"), text(b, "role")
         kind = text(b, "provenance", "kind", "section").lower().replace("_", " ")
         if kind == "education":
-            shared.add(school(dict(b, school=org, degree=role)))
+            shared[school(dict(b, school=org, degree=role), today)] = []
         elif (kind in ("employment", "work experience", "professional experience", "experience", "internship")
-              and role and not re.search("project|advisory|independent|personal", role, re.I)):
-            shared.add(workplace(org))
-    return sorted(shared - {""}), bullets
+              and employment_role(role)):
+            shared.setdefault(workplace(org), [])
+    shared.pop("", None)
+    return shared, bullets
+
+
+def affiliation_key(name):
+    return BERKELEY if name == BERKELEY else company(name)
+
+
+def affiliation_names(affiliations):
+    """Direct names take priority. A shared alias alone cannot identify an employer."""
+    if not isinstance(affiliations, dict):
+        affiliations = dict.fromkeys(affiliations, ())
+    names, aliases = {}, {}
+    for org, alternatives in affiliations.items():
+        key = affiliation_key(org)
+        if not key:
+            continue
+        label = names.setdefault(key, org)
+        for alias in alternatives:
+            aliases.setdefault(company(alias), set()).add(label)
+    for key, matches in aliases.items():
+        if len(matches) == 1:
+            names.setdefault(key, next(iter(matches)))
+    return names
 
 
 @dataclass(frozen=True)
@@ -219,7 +279,7 @@ class Position:
     excerpts: tuple = ()
 
 
-def position(row, source):
+def position(row, source, today=None):
     entities = [e for e in items(row.get("entities")) if e.get("type") == "person"]
     person = entities[0].get("properties") if len(entities) == 1 else row
     if not isinstance(person, dict) or len(entities) > 1:
@@ -228,19 +288,23 @@ def position(row, source):
         text(person, "firstName", "first_name") + " " + text(person, "lastName", "last_name")).strip()
     org = text(person, "currentCompany", "current_company", "companyName", "company_name", "company")
     role = text(person, "currentTitle", "current_title", "jobTitle", "job_title", "title", "position", "headline")
+    # Monid search can split a headline at a hyphen within the title.
+    if source == "Monid" and role and role == text(person, "title") and org == text(person, "company"):
+        suffix, _, employer = org.rpartition(" — ")
+        if suffix and employer:
+            role, org = f"{role} - {suffix}", employer
     history = next((person[k] for k in ("workHistory", "work_history", "experience", "experiences", "positions")
                     if person.get(k)), [])
     schools = items(person.get("education") or person.get("educationHistory") or person.get("schools"))
-    excerpts = {school(x): clean(text(x, "school", "institution", "university", "schoolName", "organization")
-                   + " · " + text(x, "degree", "degreeName", "qualification"), 150) for x in schools if school(x)}
+    excerpts = {label: clean(text(x, "school", "institution", "university", "schoolName", "organization")
+                   + " · " + text(x, "degree", "degreeName", "qualification"), 150)
+                for x in schools if (label := school(x, today))}
     active = []
     reason = ""
     for entry in items(history):
         for post in items(entry.get("positions")) or [entry]:
             job = {**entry, **post}
-            dates = job.get("dates") if isinstance(job.get("dates"), dict) else {}
-            end = next((d.get(k) for d, k in ((dates, "end"), (job, "endDate"), (job, "end_date"))
-                        if d.get(k) is not None), None)
+            start, end, has_end = date_range(job)
             flag = job.get("isCurrent", job.get("is_current", job.get("current")))
             employer = text(job, "company", "companyName", "company_name", "organization")
             title = text(job, "title", "position", "jobTitle", "role")
@@ -248,12 +312,11 @@ def position(row, source):
             if flag is False or (end is not None and not present):
                 if (title and employer and flag is not True and not present
                         and not re.search("advisory|advisor|volunteer|client|student", title, re.I)
-                        and (flag is False or re.match(r"^(?:19|20)\d\d(?:[-/]|$)", str(end)))):
+                        and (end is None or ended(end, today))):
                     excerpts[workplace(employer)] = clean(title + " · " + employer, 150)
                 continue
             # A start alone is not evidence of current employment.
-            open_range = ("end" in dates or "end_date" in job or "endDate" in job) and (
-                dates.get("start") or job.get("start_date") or job.get("startDate"))
+            open_range = has_end and start
             if flag is True or present or open_range:
                 active.append((employer, title, text(job, "team", "department", "product")))
     if history and not active:

@@ -191,6 +191,28 @@ The card shows name, role, company, why this person, any shared background, Link
 
 **Retention change.** Contact names are now hidden after a day and deleted after seven, so a five-day follow-up would show "Saved contact #3". Keep the card details once the owner applies to the job, contacts the person or edits the card. Delete them 90 days after the application is archived. Untouched suggestions still expire after seven days.
 
+### Contacts that show up
+
+From 2026-12-23 to 2026-12-26, one of the 12 delivered picks had a suggested person. A live check on 2026-12-26 found three faults behind the empty cards.
+
+- **The wait was too short.** Monid runs took 5.4 and 6.4 seconds against a six-second limit. Allow 20 seconds for a Monid run and its status checks. Keep six seconds for the catalog, inspection and Exa requests. Request caps, free-price checks and the 60-second wait before the morning notice stay as they are. A lookup still running after that wait continues and saves its result.
+- **Exa's dates were not read.** Exa returns work and school entries with `dates: {"from": "2021-09-01", "to": null}`. The reader only knew `start` and `end`, so it found no current job and dropped every person. Read both spellings. A start with an explicit null end is current. A start alone is still not evidence of a current job.
+- **Monid splits some headlines in the wrong place.** For “Manager - Risk Analytics — Example”, it returns the title “Manager” and the company “Risk Analytics — Example”. When the company contains a spaced em dash, the part after the last one is the employer and the rest belongs to the title. Both the row and any matching Exa record then agree on the employer. Leave every other row unchanged.
+- An end date after the day of the lookup is not a finished job or a finished degree. A dated school entry with a null end is not a finished degree. Undated school entries keep the current rules.
+
+**Past employers.** The private profile can list them at the top level, next to `education`:
+
+```json
+"employment": [{"organization": "Lantern Maps", "role": "Analyst", "aliases": ["Lantern Maps Group"]}]
+```
+
+- Only contact matching reads `employment`. The scorer, its prompts and the **Check first** notes give identical results with or without it.
+- `role` is required and follows the existing rule that projects and advisory work do not count. `aliases` is optional.
+- Compare names without case, punctuation or a legal suffix, on the person's side and the profile's side. The card shows the `organization` name. Matching stays exact otherwise. “Lantern Maps Capital” does not match “Lantern Maps”.
+- Keep the Bain, Berkeley and existing bullet rules. A campus job is still not a degree.
+- A malformed entry is ignored and the other entries still count.
+- Nothing about the owner's background is sent to a provider.
+
 ### Follow-ups and outcomes
 
 An application is in one of three stages. The site works out the first two from dates, so the owner never has to answer "How did it end?".
@@ -409,6 +431,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4i | Openings we can't confirm and recruiter posts | Selection tests cover each blocked and closed outcome, age, odds, confirmed copies, the recheck before delivery and later days. Site tests cover both notes in both modes. Replay recent nights on a private copy. |
 | 4j | Nights that go wrong | Tests reproduce each failure first: a stalled scorer, a slow single job, a failed source with only a stretch or a follow-up, changed board formats, a save during a screen, hidden warnings and an edited posting. On a private copy, every saved posting gets the same decision and reason as before, in less time |
 | 4k | Nightly backups | `pytest tests/test_backups.py` covers one copy per day, catching up, interrupted and failed copies, keeping seven, another database, links, a save during a copy, the Today line and a full restore including a missing data folder. On the owner's PC, restore the first real copy to a private folder and compare every table |
+| 4l | Contacts that show up | `pytest tests/test_contacts.py tests/test_contact_contracts.py tests/test_contact_ranking.py` covers a slow run, the unchanged short waits and caps, both date spellings, unfinished jobs and degrees, past employers with aliases, near-miss names, malformed entries and an unchanged scorer input. `tests/contact_scenarios.py` keeps its totals. On the owner's PC, replay one saved search and confirm a suggested person |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

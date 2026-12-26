@@ -1034,3 +1034,13 @@ Simulated three nights with 30 fictional jobs each. A scorer frozen all night wa
 - Rehearsed on a private copy of the live data. A copy took 0.1 seconds. Eight copies made during constant saves all worked and no save waited. After the whole data folder was deleted, the restore brought back all 44 tables and every private file unchanged. Restoring over a working database kept the replaced one.
 
 **Live, 2026-12-25 18:45 PST.** Commit `1710535` runs in the service on schema 29 with every record count unchanged. The service made its first copy within seconds of starting. Restored to a private folder, all 44 tables and 16 private files matched. A restore over the live database was refused while the service ran. Every live page opened without errors. The first copy made on schedule is due after 02:00 on 2026-12-26.
+
+## Site 4l
+
+**Contacts that show up, 2026-12-26.** Monid runs and polls wait up to 20 seconds. Contact matching reads both Exa date formats, excludes unfinished work and degrees from shared history, and uses private employer aliases. The scorer profile stays unchanged.
+
+- Ran `pytest -q tests/test_contacts.py tests/test_contact_contracts.py tests/test_contact_ranking.py` offline. The new cases exposed 24 failures before the fix. All 95 tests passed afterward. `git diff --check` passed.
+- `tests/contact_scenarios.py` produced identical output before and after across 40 jobs and 116 requests. Both runs returned 25 useful contacts, 24 preferred first choices, 16 abstentions and six shared affiliations.
+- Corrected Monid search titles split before the last spaced em dash. All 102 contact tests passed and the 40 scenario totals stayed unchanged.
+
+**Reviewed, 2026-12-26.** All 2,445 tests passed with real local sockets. One real search saved from the owner's PC was replayed through the new code. Exa returned eight people and four became usable. All eight had been rejected before. Two of the ten Monid people had a split headline and now show the right employer. With a past job renamed to one of the owner's employers, each of the four usable people reached the card with that employer listed. A company with a similar name did not match. The scorer reads the same profile with and without the new field.

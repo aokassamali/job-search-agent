@@ -4,7 +4,8 @@ import pytest
 
 from contact_scenarios import ACTIVE, BAIN, BERKELEY, DS, EMPLOYER, LEAD, PEER, RISK, SCHOOL, Replay, case, evaluate, person
 from jobagent.pipeline.contact_rank import research, work_email
-from jobagent.pipeline.professional import opening, resume
+from jobagent.pipeline.professional import opening, position, resume
+from jobagent.pipeline.triage import load_profile
 
 
 def test_fixed_judgments():
@@ -90,3 +91,118 @@ def test_ambiguous_email_and_publication_context():
     result = research(Replay([person(education=SCHOOL)], []), case("degree", [])[1], set())
     university, = [x for x in result.evidence if x["kind"] == "degree"]
     assert university["institution"] == BERKELEY and university["excerpt"].endswith(" · BA")
+
+
+@pytest.mark.parametrize("start,end", [("from", "to"), ("start", "end")])
+def test_only_explicit_open_ranges_establish_current_work(start, end):
+    dates = {start: "2021-09"}
+    reader = Replay([], [person(workHistory=[{"title": LEAD, "company": EMPLOYER, "dates": dates}])])
+    row = case("current", [])[1]
+    assert not research(reader, row, set()).profile
+    dates[end] = None
+    assert research(reader, row, set()).profile
+
+
+@pytest.mark.parametrize("end,finished", [
+    ("2026", True), ("2026-12", True), ("2026-12-01", True), ("2026-12-02", False),
+    ("2027-01", False), ("2027", False), ("invalid", False),
+])
+@pytest.mark.parametrize("field", ["end", "to", "endDate", "end_date"])
+def test_completed_work_and_degree_use_replay_day(field, end, finished):
+    # Replay looks up the person on 2026-12-01.
+    dates = {"dates": {field: end}} if field in ("end", "to") else {field: end}
+    former = {"title": "Analyst", "company": BAIN, "isCurrent": False, **dates}
+    reader = Replay([person(positions=[ACTIVE, former], education=[{**SCHOOL[0], **dates}])], [])
+    lead = research(reader, case("finished", [])[1], set())
+    assert lead.profile and lead.shared == ([BAIN, BERKELEY] if finished else [])
+
+
+@pytest.mark.parametrize("dates", [{"dates": {"from": "2020", "to": None}},
+                                    {"dates": {"start": "2020", "end": None}}, {"endDate": None}])
+def test_unfinished_degree_does_not_count_on_either_side(tmp_path, dates):
+    pending = [{**SCHOOL[0], **dates}]
+    reader = Replay([person(education=pending)], [])
+    row = case("pending", [])[1]
+    assert not research(reader, row, set()).shared
+    (tmp_path / "master_resume.yaml").write_text(json.dumps({"education": pending}))
+    reader = Replay([person(education=SCHOOL)], [])
+    reader.affiliations, _ = resume(tmp_path / "agent.db")
+    assert not research(reader, row, set()).shared
+
+
+def test_employment_does_not_change_scorer_profile(tmp_path, sample_data):
+    path = tmp_path / "master_resume.yaml"
+    data = json.loads((sample_data / path.name).read_text())
+    path.write_text(json.dumps(data))
+    before = load_profile(path)
+    data["employment"] = [{"organization": "Lantern Maps", "role": "Analyst", "aliases": ["Lantern Group"]}]
+    path.write_text(json.dumps(data))
+    assert load_profile(path) == before
+
+
+def shared_employers(tmp_path, entries, *companies):
+    (tmp_path / "master_resume.yaml").write_text(json.dumps({"employment": entries}))
+    past = [{"company": name, "title": "Analyst", "endDate": "2021"} for name in companies]
+    reader = Replay([person(positions=[ACTIVE, *past])], [])
+    reader.affiliations, _ = resume(tmp_path / "agent.db")
+    lead = research(reader, case("employment", [])[1], set())
+    assert lead.profile
+    return lead.shared
+
+
+def test_exact_employers_and_aliases_skip_malformed_entries(tmp_path):
+    entries = [None, {}, {"role": "Analyst", "organization": 3},
+               {"organization": "Lamp"}, {"organization": "Lamp", "role": "Advisory"},
+               {"organization": "Lamp", "role": "Independent project"},
+               {"organization": "Lamp", "role": "Analyst", "aliases": "Lantern"},
+               {"organization": "Lamp", "role": "Analyst", "aliases": [42]},
+               {"organization": "Lantern Maps, Inc.", "role": "Analyst", "aliases": ["Lantern-Group LLC"]},
+               {"organization": "Kite Labs", "role": "Engineer"}]
+    assert shared_employers(tmp_path, entries, "Lamp", "Lantern", "Lantern Maps Capital") == []
+    assert shared_employers(tmp_path, entries, "LANTERN.maps") == ["Lantern Maps, Inc."]
+    assert shared_employers(tmp_path, entries, "lantern group, Ltd.", "Kite-Labs Corp.") == [
+        "Kite Labs", "Lantern Maps, Inc."]
+
+
+def test_ambiguous_alias_is_skipped_and_organization_wins_in_either_order(tmp_path):
+    entries = [{"organization": "Lantern Maps", "role": "Analyst", "aliases": ["Lamp", "Kite-Labs"]},
+               {"organization": "Kite Labs", "role": "Engineer", "aliases": ["Lamp, Inc."]}]
+    for order in (entries, entries[::-1]):
+        assert shared_employers(tmp_path, order, "Lamp") == []
+        assert shared_employers(tmp_path, order, "Kite Labs") == ["Kite Labs"]
+
+
+MONID_ROW = {"name": "Ada Example", "headline": "Manager - Risk Analytics — Example",
+             "title": "Manager", "company": "Risk Analytics — Example", "location": "Oakland",
+             "linkedinUrl": "https://www.linkedin.com/in/ada"}
+
+
+def test_monid_flat_title_uses_last_spaced_em_dash():
+    row = position(MONID_ROW, "Monid")
+    assert (row.employer, row.role) == ("Example", "Manager - Risk Analytics")
+    row = position(dict(MONID_ROW, company="Risk — Analytics — Example"), "Monid")
+    assert (row.employer, row.role) == ("Example", "Manager - Risk — Analytics")
+
+
+@pytest.mark.parametrize("company", ["Lantern - Maps", "Lantern—Maps", " — Example", "Risk — "])
+def test_monid_leaves_other_companies_alone(company):
+    row = position(dict(MONID_ROW, company=company), "Monid")
+    assert (row.employer, row.role) == (company.strip(), "Manager")
+
+
+def test_monid_leaves_dated_roles_alone():
+    job = {"title": "Manager", "company": "Lantern — Maps", "dates": {"from": "2021", "to": None}}
+    current = position({"workHistory": [job]}, "Monid")
+    assert (current.employer, current.role) == ("Lantern — Maps", "Manager")
+
+
+def test_monid_split_headline_agrees_with_exa_only_for_same_employer():
+    opening = dict(case("analytics", [], task="Data Analyst")[1], company="Example")
+    exa = {"url": MONID_ROW["linkedinUrl"], "name": "Ada Example", "workHistory": [
+        {"title": "Risk Analytics Manager", "company": {"name": "Example"}, "dates": {"from": "2025", "to": None}},
+        {"title": "Analyst", "company": {"name": BAIN}, "dates": {"from": "2021", "to": "2024"}}]}
+    lead = research(Replay([MONID_ROW], [exa]), opening, set())
+    assert len(lead.choices()) == 1 and lead.sources == "Monid + Exa" and lead.shared == [BAIN]
+    other = dict(MONID_ROW, company="Risk Analytics — Lantern Maps")
+    rejected = research(Replay([other], [exa]), opening, set())
+    assert not rejected.profile and "employer mismatch" in rejected.diagnostics

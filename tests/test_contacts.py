@@ -289,3 +289,29 @@ def test_prune_personal_fields_while_retaining_contacted_profile(database, deliv
     with connect_db(database) as db:
         assert db.execute("SELECT profile,result,contacted_at FROM contact_cache").fetchall() == [
             (PERSON+"1", '{"note":"Contact recorded."}', 1)]
+
+
+def test_exa_person_with_dated_history_and_private_alias(database, delivered, monkeypatch):
+    monkeypatch.setenv("EXA_API_KEY", "fixture")
+    (database.parent / "master_resume.yaml").write_text(json.dumps({
+        "education": [{"school": "UC Berkeley", "degree": "BA"}],
+        "employment": [{"organization": "Lantern Maps", "role": "Analyst", "aliases": ["Lantern Maps Group"]}],
+    }))
+    properties = {"name": "Ada Example", "location": "Oakland", "workHistory": [
+        {"title": "Manager, Data Science", "company": {"id": "c1", "name": "Example"},
+         "dates": {"from": "2026-01-01", "to": None}},
+        {"title": "Analyst", "company": {"id": "c2", "name": "Lantern Maps Group"},
+         "dates": {"from": "2021-09-01", "to": "2026-03-01"}}],
+        "educationHistory": [{"degree": "BA", "dates": {"from": "2013-01-01", "to": "2017-01-01"},
+                              "institution": {"id": "s1", "name": "University of California, Berkeley"}}]}
+
+    def respond(request):
+        assert "Lantern" not in request.content.decode() and "Berkeley" not in request.content.decode()
+        result = {"url": PERSON, "entities": [{"type": "person", "properties": properties}]}
+        return httpx.Response(200, json={"results": [result]})
+
+    lead, = lookup(database, respond)
+    assert lead.profile == PERSON and lead.role == "Manager, Data Science"
+    assert lead.shared == ["UC Berkeley", "Lantern Maps"]
+    evidence, = [x for x in lead.evidence if x["kind"] == "past employer"]
+    assert evidence["institution"] == "Lantern Maps" and evidence["excerpt"] == "Analyst · Lantern Maps Group"

@@ -218,7 +218,9 @@ Use a GPU with at least 5,000 MiB free. Nemotron runs locally at nice 19 with fo
 
 ### Score eligible jobs
 
-Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Give each accomplishment its own unique ID and describe its scope, including independent project work. The local model sees every resume entry and the full stored posting when assessing qualifications. An optional `provenance` on each bullet identifies employment, an internship, an independent project, education or advisory work. The local reviewer also receives the role and organization metadata. Optional `goals` guide work alignment. You can add private copies of the track rubrics under `data/rubrics/`.
+Place your resume profile in `data/master_resume.yaml` using the JSON-compatible structure in `sample_data/master_resume.yaml`. Give each accomplishment its own unique ID and describe its scope, including independent project work. The local model sees every resume bullet and the full stored posting when assessing qualifications. An optional `provenance` on each bullet identifies employment, an internship, an independent project, education or advisory work. The local reviewer also receives the role and organization metadata. Optional `goals` guide work alignment. You can add private copies of the track rubrics under `data/rubrics/`.
+
+For [contact matching](outreach.md#10b--contact-gates-and-ordering), you can list past employers in a top-level `employment` array with `organization`, `role` and optional `aliases`. This private field leaves scores and **Check first** notes unchanged.
 
 The intake limit in `selection.maximum_required_experience_years` uses the smallest mandatory minimum when a job offers multiple degree paths.
 

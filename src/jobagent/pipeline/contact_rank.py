@@ -5,8 +5,8 @@ import os
 import re
 
 from jobagent.pipeline.contact_fields import email as valid_email, handles
-from jobagent.pipeline.professional import (BAIN, BERKELEY, areas, company, contains, opening,
-                                            position, profile, rows, text, topics)
+from jobagent.pipeline.professional import (BAIN, BERKELEY, affiliation_key, affiliation_names, areas,
+                                            company, contains, opening, position, profile, rows, text, topics)
 from jobagent.providers.contacts import EMAIL, PROFILE, SEARCH
 
 WEIGHTS = {"team": 30, "function": 20, "hiring": 15, "shared": 15, "evidence": 10, "question": 10}
@@ -145,11 +145,14 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
         evidence_rows.append(evidence("opening", opening_url, context["title"]))
     if manager:
         evidence_rows.append(evidence("opening", opening_url, "Hiring manager: " + context["manager"]))
-    shared = [x for x in affiliations if x in {v for p in complete for v in p.affiliations}]
-    shared.sort(key=lambda s: (s not in (BERKELEY, BAIN), s))
+    matches = {}
+    for p in complete:
+        for key, quote in p.excerpts:
+            if label := affiliations.get(affiliation_key(key)):
+                matches.setdefault(label, quote)
+    shared = sorted(matches, key=lambda s: (s not in (BERKELEY, BAIN), s))
     for x in shared:
-        excerpt = next(quote for p in complete for key, quote in p.excerpts if key == x)
-        evidence_rows.append(dict(evidence("degree" if x == BERKELEY else "past employer", url, excerpt),
+        evidence_rows.append(dict(evidence("degree" if x == BERKELEY else "past employer", url, matches[x]),
                                   institution=x))
     score = points(team=1 if precise or manager else .4 if relevant else 0,
                    function=1 if relevant else .45 if precise else 0,
@@ -178,8 +181,9 @@ def research(directory, row, blocked):
         t != other and contains(other, t) for other in ctx["topics"])]
     query = " ".join([family, *extras[:2]])
     reasons, candidates, accounts = set(), {}, {}
-    stamp = directory.clock().isoformat()
-    affiliations = getattr(directory, "affiliations", [])
+    now = directory.clock()
+    stamp = now.isoformat()
+    affiliations = affiliation_names(getattr(directory, "affiliations", []))
     for source, result in (("Monid", directory.read(SEARCH, company=employer, topic=family)),
                            ("Exa", directory.read("exa", employer, query))):
         if not result or (isinstance(result, dict) and not rows(result)):
@@ -194,7 +198,7 @@ def research(directory, row, blocked):
             if url in blocked or url in candidates:
                 reasons.add("duplicate or previously contacted")
             if url not in blocked:
-                candidates.setdefault(url, []).append(position(person, source))
+                candidates.setdefault(url, []).append(position(person, source, now.date()))
                 accounts.setdefault(url, set()).update(handles(person, url))
 
     def assess(url):
@@ -218,7 +222,7 @@ def research(directory, row, blocked):
             person = found[0]
             identified = any(k in person for k in ("url", "profileUrl", "linkedinUrl", "linkedin_url", "linkedin"))
             if not identified or profile(person) == url:
-                candidates[url].append(position(person, "Monid profile"))
+                candidates[url].append(position(person, "Monid profile", now.date()))
                 accounts[url].update(handles(person, url))
             else:
                 reasons.add("conflicting identities")

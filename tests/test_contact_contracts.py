@@ -85,3 +85,35 @@ def test_operator_check_is_metadata_only(database, monkeypatch):
         output = " ".join(contract_report(database, client=client))
         assert "zero USD confirmed" in output and "example" not in output
         assert len(calls) == 2 and "email · free endpoint unavailable" in output
+
+
+def test_slow_monid_run_and_poll_keep_short_metadata_waits_and_search_cap(database, monkeypatch):
+    monkeypatch.setenv("MONID_API_KEY", "fixture")
+    monkeypatch.setenv("EXA_API_KEY", "fixture")
+    monkeypatch.setattr("jobagent.providers.contacts.time.sleep", lambda _: None)
+    calls = []
+
+    def answer(request):
+        path = request.url.path
+        wait = request.extensions["timeout"]["read"]
+        calls.append((path, wait))
+        if path in ("/v1/run", "/v1/runs/abc") and wait < 6.4:
+            raise httpx.ReadTimeout("slow run")
+        payloads = {
+            "/v1/discover": {"results": [TOOL]},
+            "/v1/inspect": {**TOOL, "inputSchema": {"properties": {"keywords": {"type": "string"}}}},
+            "/v1/run": {"status": "RUNNING", "runId": "abc"},
+            "/v1/runs/abc": {"status": "COMPLETED", "output": [{"name": "Ada Example"}]},
+            "/search": {"results": []},
+        }
+        return httpx.Response(200, json=payloads[path])
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        reader = Directory(database, client, lambda: datetime.now(UTC))
+        for i in range(3):
+            assert reader.read(SEARCH, company=f"Example {i}", topic="analytics") == [{"name": "Ada Example"}]
+        assert not reader.read(SEARCH, company="Another", topic="analytics")
+        assert "daily limit" in reader.notes[-1]
+        reader.read("exa", "Example", "analytics")
+    assert calls == [("/v1/discover", 6), ("/v1/inspect", 6)] + [
+        ("/v1/run", 20), ("/v1/runs/abc", 20)] * 3 + [("/search", 6)]

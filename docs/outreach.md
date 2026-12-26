@@ -37,7 +37,17 @@ The contact score is an ordering heuristic. Team, function, hiring involvement, 
 
 Monid receives a broad function filter. Exa receives a bounded vocabulary of posting topics. Only supported person entities and structured public profiles count. An attached publication or post requires an exact named byline. There is no second paid web search, speculative article attribution or automatic browsing of profile links. Current evidence comes from explicit open dates, current flags or current profile fields, subject to conflicts. Retrieval time is known, profile modification time often is not. Parent company, reporting line, market, responsibilities, technologies and requisition provide context when explicit. A parent is never automatically an employer match. Profile snapshots and business addresses are provider assertions. The domain check is conservative lexical matching and cannot prove domain ownership. Confirm independently before using an address.
 
-Matching reads only structured evidence in the local approved JSON-format `master_resume.yaml` next to the database. Supported education entries use `school` and `degree`. Employment bullets need `organization`, `role` and explicit employment provenance (or kind/section). Missing evidence disables that introduction. Berkeley degree aliases exclude extension and other institutions. Bain & Company aliases exclude Bain Capital. Exact other shared employers, FalconX and Key.ai qualify with past work evidence. Matching does not imply attendance dates, mutual familiarity or collaboration.
+Matching reads only structured evidence in the local approved JSON-format `master_resume.yaml` next to the database. Entries in `education` use `school` and `degree`. A campus job, extension course or unfinished degree cannot establish a Berkeley degree. Employment bullets need `organization`, `role` and explicit employment provenance (or kind/section).
+
+You can also list past employers under a top-level `employment` field alongside `education`. Each entry needs an `organization` and a `role`. Add an optional list of `aliases` for other names the employer uses. For example, add this field inside the profile object.
+
+```json
+"employment": [{"organization": "Lantern Maps", "role": "Analyst", "aliases": ["Lantern Maps Group"]}]
+```
+
+Only contact matching reads this field. It stays local and has no effect on scoring or **Check first** notes. The matcher skips malformed entries, projects and advisory work. Names must match exactly after ignoring case, punctuation and a legal suffix. Lantern Maps Capital remains distinct from Lantern Maps, as does Bain Capital from Bain & Company. An organization name takes priority over an alias. An alias shared by two employers cannot establish a match on its own. The card shows the organization name and quotes the person's work history.
+
+For work and education, an end date after the lookup day does not count as completion. A year or month counts once it begins. A start with an explicit null end indicates a current job or an unfinished degree. A start alone cannot establish current employment.
 
 ## 10C · Private contact review
 

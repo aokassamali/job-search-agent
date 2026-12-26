@@ -144,9 +144,10 @@ class Directory:
         host = "https://api.exa.ai" if exa else "https://api.monid.ai/v1"
         headers = {"x-api-key": token} if exa else {"Authorization": "Bearer " + token}
         headers["User-Agent"] = USER_AGENT
+        timeout = 20 if path == "/run" or operation == "poll" else 6
         _reserve(self.db_path, self.clock().date().isoformat(), operation)
         response = self.client.request("GET" if body is None else "POST", host + path, headers=headers,
-                                       json=body, follow_redirects=False, timeout=6)
+                                       json=body, follow_redirects=False, timeout=timeout)
         if response.status_code not in (200, 202):
             error = _error(response.status_code)
             if response.status_code in (401, 402, 403, 429):

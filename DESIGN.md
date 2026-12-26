@@ -110,6 +110,7 @@ APScheduler checks the latest due local night once per minute and on startup. SQ
 | Site 4i | Openings we can't confirm and recruiter posts | Check selection, rechecks, later visibility, search stopping and both notices in both notes modes. |
 | Site 4j | Nights that go wrong | Check scoring stalls, partial delivery, changed boards, concurrent saves and warnings. Compare decisions and timing on a private copy. |
 | Site 4k | Nightly backups | Check catch-up, retries, safe retention, Today and restore in `tests/test_backups.py`. Restore the first real copy privately and compare every table. |
+| Site 4l | Contacts that show up | Check Monid waits and caps, Exa work and degree dates, exact employer aliases and unchanged scorer input. Compare `tests/contact_scenarios.py` totals and confirm a suggestion from a saved search on the owner's PC. |
 | Site 5 | Gmail sign-in and matching | Confirm read-only access, bounded matching and metadata storage |
 | Site 6 | Gmail suggestions and the 17:00 check | Confirm or dismiss suggestions and verify notification rules |
 | Site 7 | Optional Hunter email lookup | Owner-initiated requests only, with a monthly cap |

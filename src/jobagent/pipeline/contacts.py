@@ -118,7 +118,7 @@ def _provider_result(path, job_id, directory, zone):
 def research(path, job_ids, zone, *, client=None, clock=lambda: datetime.now(UTC)):
     with (nullcontext(client) if client else httpx.Client(trust_env=False)) as http:
         directory = Directory(path, http, clock)
-        directory.affiliations, _ = resume(path)
+        directory.affiliations, _ = resume(path, clock().date())
         output = []
         for job_id in job_ids[:3]:
             with stage_lock(path, "contacts"):
@@ -131,7 +131,7 @@ def manual(path, job_id, zone, *, client=None, clock=lambda: datetime.now(UTC)):
     with (nullcontext(client) if client else httpx.Client(trust_env=False)) as http:
         directory = Directory(path, http, clock)
         directory.manual = True
-        directory.affiliations, _ = resume(path)
+        directory.affiliations, _ = resume(path, clock().date())
         with stage_lock(path, "contacts"):
             return _lookup(path, job_id, directory, zone)
 
