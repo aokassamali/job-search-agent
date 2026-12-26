@@ -1032,3 +1032,5 @@ Simulated three nights with 30 fictional jobs each. A scorer frozen all night wa
 - All 2,400 tests passed in review with local sockets, 59 of them for backups.
 - Review added two fixes. Today now mentions backups that have failed since the first night. An interrupted first use no longer leaves the folder refused.
 - Rehearsed on a private copy of the live data. A copy took 0.1 seconds. Eight copies made during constant saves all worked and no save waited. After the whole data folder was deleted, the restore brought back all 44 tables and every private file unchanged. Restoring over a working database kept the replaced one.
+
+**Live, 2026-12-25 18:45 PST.** Commit `1710535` runs in the service on schema 29 with every record count unchanged. The service made its first copy within seconds of starting. Restored to a private folder, all 44 tables and 16 private files matched. A restore over the live database was refused while the service ran. Every live page opened without errors. The first copy made on schedule is due after 02:00 on 2026-12-26.
