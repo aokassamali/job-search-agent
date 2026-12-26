@@ -10,16 +10,17 @@ from pathlib import Path
 from time import monotonic
 from zoneinfo import ZoneInfo
 
+from jobagent import outreach
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
 from jobagent.pipeline import contacts
 from jobagent.pipeline.discovery import excluded_count, fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_session, load_filter_policy, schedule_timezone
 from jobagent.pipeline.selection import (
-    delivery_picks, save_delivery, select_daily, seat_tier, selection_pool, selection_rules, verify_finalists,
+    delivery_picks, save_delivery, select_daily, seat_tier, selection_pool, selection_rules, verified_near_misses, verify_finalists,
 )
 from jobagent.pipeline.ranking import ranking_note
-from jobagent.pipeline.triage import triage_database
+from jobagent.pipeline.triage import RATING_OUTAGE, triage_database
 from jobagent.providers import nemotron
 from jobagent.pipeline import notes
 from jobagent.sources import himalayas, nextplay
@@ -101,7 +102,8 @@ def empty_message(stages):
     """The same short delivery explanation on Discord and Today."""
     if failure := scoring_failure(stages):
         return failure
-    lines = ["No matches today."]
+    timed_out = "rating timed out" in deferred_scores(stages).values()
+    lines = ["Some ratings timed out." if timed_out else "No matches today."]
     if "post" in stages and (reason := stages["post"].counts.get("shortfall")):
         lines.append(reason)
     if deferred := sum(reason != "input too long" for reason in deferred_scores(stages).values()):
@@ -175,6 +177,8 @@ class Night:
         self.db, self.day, self.clock = db, day, clock
         self.stages = read_stages(db, day)
         self.server = nemotron.worker
+        self.timeouts = []
+        self.retrying_timeout = any(s.counts.get("startup_error") == RATING_OUTAGE for s in self.stages.values())
 
     @asynccontextmanager
     async def reuse_server(self):
@@ -321,8 +325,9 @@ class Pipeline:
             return conn.execute("SELECT COUNT(*) FROM job_scores WHERE score_revision=?", (SCORE_REVISION,)).fetchone()[0]
 
     def vacancies(self, as_of, *, fresh_only=False):
+        policy = self.policy.for_database(self.db)
         with connect_db(self.db, read_only=True) as conn:
-            ranks, qualified, _, _ = selection_pool(conn, self.policy, self.rules, as_of)
+            ranks, qualified, _, _ = selection_pool(conn, policy, self.rules, as_of)
         if fresh_only:
             qualified = [r for r in qualified if seat_tier(r, as_of, self.policy.timezone) <= 0]
         return max(0, len(ranks) - len(qualified)), min(len(ranks), len(qualified))
@@ -357,8 +362,12 @@ class Pipeline:
             # The per-job progress checkpoint below includes this ID, even across restarts.
             counts.setdefault("deferred_scores", {})[str(job_id)] = reason
 
+        prior_timeouts = len(night.timeouts)
+
         def record_calls(calls, invalid):
             counts.update(calls=previous.get("calls", 0) + calls, invalid=previous.get("invalid", 0) + invalid)
+            if len(night.timeouts) > prior_timeouts:
+                counts["timeouts"] = previous.get("timeouts", 0) + len(night.timeouts) - prior_timeouts
             night.save(stage, Result("running", counts))
 
         started = monotonic()
@@ -367,8 +376,13 @@ class Pipeline:
             run = await asyncio.to_thread(
                 triage_database, self.db, self.config, self.profile, now=as_of, server=night.server, fresh_only=fresh_only,
                 report_calls=record_calls, report_score=record_score,
-                skip_ids=deferred_scores(night.stages), report_deferred=record_deferred,
+                skip_ids=deferred_scores(night.stages), report_deferred=record_deferred, run_timeouts=night.timeouts,
             )
+            # Give later sources a chance to supply work. An empty retry cannot prove recovery.
+            if run.queued > len(night.timeouts) - prior_timeouts:
+                night.retrying_timeout = False
+            elif night.retrying_timeout and (stage == "triage" or run.capped):
+                raise nemotron.Unavailable(RATING_OUTAGE)
         except nemotron.Unavailable as exc:
             counts.update(startup_error=str(exc), shortlist_full=False)
             return Result("failed", counts, str(exc))
@@ -430,10 +444,6 @@ class Pipeline:
         return Result(counts=counts)
 
     async def prepare(self, night, as_of):
-        with filter_session():
-            return await self._prepare(night, as_of)
-
-    async def _prepare(self, night, as_of):
         supplemental = None
         if self.local_first and night.stages.get("select") and night.clock() >= datetime.combine(night.day, self.schedule.post, self.schedule.zone):
             await asyncio.to_thread(import_cached, self.db, self.config, as_of)
@@ -475,11 +485,14 @@ class Pipeline:
                     and (supplemental is None or supplemental.status == "succeeded"))
         return scored, complete
 
-    async def select(self, as_of: datetime, complete: bool) -> Result:
+    async def select(self, as_of: datetime, complete: bool, now: datetime) -> Result:
         selection = await asyncio.to_thread(select_daily, self.db, self.config, {b.name for b in self.boards}, now=as_of)
         count = len(selection.picks)
         if not count and not complete:
-            return Result("partial", {"picks": 0}, "Waiting for scheduled sources and triage before posting an empty day")
+            due = await asyncio.to_thread(outreach.inbox, self.db, now, zone=self.schedule.zone,
+                                          void_after_days=self.policy.void_after_days)
+            if not due and not await asyncio.to_thread(verified_near_misses, self.db, self.config, now=now):
+                return Result("partial", {"picks": 0}, "Waiting for scheduled sources and triage before posting an empty day")
         counts = {"picks": count, "excluded_employer": await asyncio.to_thread(excluded_count, self.db, self.config, as_of)}
         if not count and selection.shortfall:
             counts["shortfall"] = selection.shortfall.explain()
@@ -495,6 +508,10 @@ class Pipeline:
             self._archive_check = local.date()
 
     async def tick(self, notify, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
+        with filter_session():
+            return await self._tick(notify, report, clock)
+
+    async def _tick(self, notify, report, clock):
         self.policy = self.policy.for_database(self.db)
         now = clock()
         schedule = self.schedule
@@ -528,12 +545,12 @@ class Pipeline:
             # An offline model must not strand already-scored fallback picks at delivery time.
             cached_fallback = (triaged and triaged.status == "failed" and clock() >= morning
                                and self.vacancies(as_of)[1] > 0)
-            if triaged and (complete or cached_fallback or triaged.counts.get("shortlist_full") or
-                            (clock() >= morning and triaged.status in {"partial", "succeeded"})):
+            if (complete or cached_fallback or triaged and triaged.counts.get("shortlist_full") or
+                    clock() >= morning and (triaged is None or triaged.status in {"partial", "succeeded"})):
                 prior = night.stages.get("select")
                 refresh = bool(prior and (complete and prior.status == "partial" or
                                self.local_first and prior.status == "succeeded" and self.vacancies(as_of)[1] > 0))
-                selected = await night.step("select", lambda _: self.select(as_of, complete), refresh=refresh)
+                selected = await night.step("select", lambda _: self.select(as_of, complete, clock()), refresh=refresh)
                 if self.policy.notes == "model" and selected.status == "succeeded" and not scoring_failure(night.stages):
                     deadline = datetime.combine(day, time(6, 45), schedule.zone)
                     await asyncio.to_thread(notes.prepare, self.db, self.config, self.profile, clock, deadline)
@@ -615,6 +632,8 @@ async def update_health(night: Night, schedule: Schedule, report):
 def health_line(night: Night, schedule: Schedule) -> str:
     stages = night.stages
     if failure := scoring_failure(stages):
+        if (notice := stages.get("notify")) and notice.status == "failed":
+            failure += " Morning notice failed."
         return failure
     fetch = stages.get("fetch", Stage("pending"))
     sources = fetch.counts.get("sources", {})
@@ -667,9 +686,12 @@ def health_line(night: Night, schedule: Schedule) -> str:
     scoring = [stages[name].counts for name in ("local", "triage", "fallback") if name in stages]
     if scoring:
         summary.append(scoring_summary(stages))
+        if timeouts := sum(c.get("timeouts", 0) for c in scoring):
+            summary.append("1 rating timeout" if timeouts == 1 else f"{timeouts} rating timeouts")
         invalid, calls = (sum(c.get(key, 0) for c in scoring) for key in ("invalid", "calls"))
-        if invalid * 10 > calls:
-            summary.append(f"{invalid}/{calls} model replies failed JSON validation")
+        replies = calls - timeouts
+        if invalid * 10 > replies:
+            summary.append(f"{invalid}/{replies} model replies failed JSON validation")
     if overlong := sum(c.get("overlong", 0) for c in scoring):
         summary.append(f"{overlong} overlong postings set aside until their text changes")
     if any(c.get("capped") for c in scoring):

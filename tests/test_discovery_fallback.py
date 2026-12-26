@@ -3,17 +3,19 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 import json
+import sqlite3
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 
+from jobagent import applications
 from jobagent.db import connect_db, initialize_db, save_jobs, save_job_score
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.fetch import FetchResult
 from jobagent.pipeline.source_pilot import HEADCOUNT_CAP, SCHEMA, run_pilot, store_records
-from jobagent.pipeline import triage
+from jobagent.pipeline import filters, selection, triage
 from jobagent.scheduler import Night, Pipeline, read_stages, scoring_summary
 from jobagent.sources.boards import Board
 from jobagent.sources.pilot_feeds import freehire_record, stamp
@@ -119,6 +121,49 @@ def wire_sources(monkeypatch, events, free, head, *, used=0, free_error=None):
 
 def tick(pipe, when=NOW, deliver=None):
     return asyncio.run(pipe.tick(deliver or AsyncMock(return_value=0), clock=lambda: when))
+
+
+def test_empty_minutes_reuse_only_this_ticks_posting_checks(agent, monkeypatch):
+    pipe, events = agent
+    wire_sources(monkeypatch, events, [], [])
+    for name in ("Skip", "Apply", "Expire", "Block", "Stay"):
+        add_local(pipe, name, scored=True)
+    with connect_db(pipe.db) as db:
+        db.execute("UPDATE job_scores SET fit=5")
+    assert tick(pipe)
+    calls, blocks = [], []
+    content, block = filters._check_content, selection.selection_block
+
+    def screen(posting, *args):
+        calls.append(posting.company)
+        return content(posting, *args)
+
+    def credential(*args):
+        blocks.append(1)
+        return block(*args)
+
+    monkeypatch.setattr(filters, "_check_content", screen)
+    monkeypatch.setattr(selection, "selection_block", credential)
+    for minute in (1, 2):
+        calls.clear()
+        blocks.clear()
+        assert tick(pipe, NOW + timedelta(minutes=minute))
+        assert sorted(calls) == ["Apply", "Block", "Expire", "Skip", "Stay"]
+        assert len(blocks) == 1  # All five have identical text and assessments.
+
+    with connect_db(pipe.db) as db:
+        db.execute("INSERT INTO feedback(job_id,action) VALUES(1,'skip')")
+        db.execute("UPDATE jobs SET expires_at=? WHERE id=3", (NOW.timestamp()+150,))
+        db.execute("UPDATE job_scores SET fit=8 WHERE job_id!=5")
+    applications.log_links(pipe.db, "https://boards.greenhouse.io/Apply/jobs/100", now=NOW)
+    pipe.db.with_name("excluded_employers.json").write_text(json.dumps({"groups": [
+        dict(name="Test", names=["Block"], contains=[], phrases=[])]}))
+    add_local(pipe, "New", scored=True)
+    calls.clear()
+    assert tick(pipe, NOW + timedelta(minutes=3))
+    assert sorted(calls) == ["New", "Stay"]
+    with connect_db(pipe.db) as db:
+        assert db.execute("SELECT job_id FROM picks").fetchall() == [(6,)]
 
 
 def test_one_server_for_local_and_multiple_pages_released_before_board_fetch(agent, monkeypatch):
@@ -286,6 +331,24 @@ def test_model_outage_still_fetches_boards_without_discovery_pages(agent,monkeyp
     assert "Nemotron server could not start" in read_stages(pipe.db, DAY)["health"].counts["summary"]
 
 
+def test_twice_slow_local_job_cannot_block_later_stages(agent, monkeypatch):
+    pipe, events = agent
+    add_local(pipe, "Slow", scored=False)
+    wire_sources(monkeypatch, events, [free_row("Available")], [])
+    grade = triage._score_job
+    def score(model, decision, *args):
+        if decision.job.id == 1:
+            events.append("timeout")
+            raise triage.CompletionTimeout("slow")
+        return grade(model, decision, *args)
+    monkeypatch.setattr(triage, "_score_job", score)
+    assert not tick(pipe)
+    assert events == ["timeout", "timeout", "primary"]
+    assert tick(pipe, NOW + timedelta(minutes=15))
+    assert events.count("timeout") == 2 and "score Available" in events
+    assert read_stages(pipe.db, DAY)["select"].counts["picks"] == 1
+
+
 def test_deferred_score_survives_interrupted_discovery_and_is_eligible_next_night(agent, monkeypatch):
     pipe, events = agent
     add_local(pipe, "retry-tomorrow", scored=False)
@@ -350,6 +413,30 @@ def test_existing_db_migration_maps_board_and_fallback_ids_in_both_orders(agent)
         assert db.execute("SELECT count(*) FROM jobs").fetchone() == (2,)
         assert db.execute("SELECT count(*) FROM job_scores").fetchone() == (1,)
         assert db.execute("SELECT first_seen_at FROM jobs WHERE company='new-board'").fetchone() == (stamp(NOW-timedelta(days=4)),)
+
+
+def test_fetch_storage_error_retries_and_delivers_ready_local_pick(agent, monkeypatch):
+    pipe, events = agent
+    add_local(pipe, "Ready", scored=True)
+    wire_sources(monkeypatch, events, [], [])
+    deliver = AsyncMock(return_value=1)
+
+    def fail(db, boards):
+        events.append("fetch")
+        raise sqlite3.OperationalError("write failed")
+
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", fail)
+    morning = NOW + timedelta(hours=5)
+    for when in (NOW, morning):
+        assert not tick(pipe, when, deliver)
+        stages = read_stages(pipe.db, DAY)
+        assert stages["fetch"].status == "failed" and stages["fetch"].error == "write failed"
+        assert "fetch failed" in stages["health"].counts["summary"]
+        if when == NOW:
+            deliver.assert_not_awaited()
+    assert events.count("fetch") == 2
+    assert stages["post"].counts["picks"] == 1
+    deliver.assert_awaited_once_with(morning)
 
 
 def test_primary_sources_pick_up_remaining_vacancies_after_supplemental_queues_finish(agent, monkeypatch):

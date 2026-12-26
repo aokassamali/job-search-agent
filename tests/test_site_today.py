@@ -13,7 +13,7 @@ import pytest
 from contact_scenarios import Replay, case, person
 from jobagent import applications, contact_cards, db as storage, demo, discord_bot, outreach, tracking, today
 from jobagent.db import SCORE_REVISION, connect_db, initialize_db
-from jobagent.pipeline import contacts, notes, review_desk, reviews
+from jobagent.pipeline import contacts, filters, notes, review_desk, reviews
 from jobagent.pipeline.contact_fields import handle
 from jobagent.pipeline.contact_rank import Contact, research
 from jobagent.pipeline.filters import load_filter_policy
@@ -48,7 +48,23 @@ def person_args(card):
     return dict(contact=card["id"], version=card["version"])
 
 
+def test_later_can_commit_during_inventory_screen(database, act, sample_data, monkeypatch):
+    evaluate = filters.evaluate_job
+    def save_while_screening(*args, **kwargs):
+        monkeypatch.setattr(filters, "evaluate_job", evaluate)
+        act("later", 1, receipt="during-screen")
+        return evaluate(*args, **kwargs)
+
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, timeout=.1, **kw))
+    monkeypatch.setattr(filters, "evaluate_job", save_while_screening)
+    assert filters.filter_database(database, load_filter_policy(sample_data.parent / "config.yaml"), now=NOW)
+    assert act()["picks"][0]["decision"] == "later"
+
+
 @pytest.mark.parametrize("tail,expected", [
+    (["**Tools:** SQL", "Hours:** Nine", "**Travel**: None", "Team: ** Analytics", "Compute x**2. Use * for wildcards."],
+     ["Tools: SQL", "Hours: Nine", "Travel: None", "Team: Analytics", "Compute x**2. Use * for wildcards."]),
     (["Job Info", "Job Identification", "38094", "Job Category", "Analytics",
       "Posting Date", "12/22/2026", "Location", "New York, NY"], []),
     (["JOB INFO", "Job Identification:", "38094", "Job Category"], []),
@@ -155,6 +171,7 @@ def test_paragraphs_and_lists_in_the_same_posting(act):
 
 def test_today_selects_earlier_row_without_replacing_the_list(act):
     listing = act()
+    listing["earlier"][-1].update(secondLook="2026-12-05", location="Seattle, WA")
     details = {j["id"]: act("detail", j["id"]) for j in listing["picks"] + listing["earlier"]}
     assert sum(len(line) for s in details[1]["sections"] for line in s["lines"]) > 3000
     site_script("", """
@@ -164,6 +181,10 @@ def test_today_selects_earlier_row_without_replacing_the_list(act):
         const first = nodes.picks.children[0], earlier = nodes.rows.children.at(-1);
         assert.equal(first["aria-pressed"], "true");
         assert.equal(earlier.tag, "button");
+        const [place, br, label] = earlier.children[0].children.slice(-3);
+        assert.equal(place.textContent, "Seattle, WA");
+        assert.equal(br.tag, "br");
+        assert.match(label.textContent, /^Second look/);
         assert.equal(findAll(earlier, "button").length, 1);
         nodes.lane.scrollTop = 140;
         earlier.focus();

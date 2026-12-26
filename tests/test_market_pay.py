@@ -49,6 +49,7 @@ def test_statewide_or_outside_locations_do_not_qualify(cfg, location):
 
 @pytest.mark.parametrize(("description", "reason", "label"), [
     ("Base salary: $70k–$95k", "eligible", "range crosses your floor"),
+    ("Analyze product metrics.\nAnnual salary\n$70,000", "salary_below_floor", "$70,000"),
     ("Pay range: $78k to $80k", "eligible", "range crosses your floor"),
     ("Annual salary: $80,000", "eligible", "$80,000"),
     ("Base pay: $60,000–$79,999", "salary_below_floor", "$79,999"),

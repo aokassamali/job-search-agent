@@ -269,7 +269,7 @@ uv run --locked jobagent select
 
 `select` saves up to three regular picks. Every accepted location uses work and fit thresholds of 7/10. Installations using metro lists can opt into `location.secondary_minimum_work_alignment` with configured core markets. The minimum annual base pay and worksite rules still apply.
 
-A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The agent respects these waits at delivery.
+A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The agent respects these waits at delivery. If a waiting job’s title or text changes, the agent drops its saved link check along with its score.
 
 The supplied `selection.unconfirmed` settings in `config.yaml` let a regular pick fill a seat after a blocked or inconclusive check. Set `max_age_hours` (default 72) and `minimum_match` (default 0.75) to adjust the limits. Omit the whole object to require confirmation for every pick. **Stretch** and **Second look** always require confirmation.
 
@@ -378,7 +378,7 @@ Create the bot and set the three local Discord values using the [Discord setup g
 uv run --locked --env-file .env jobagent post
 ```
 
-`post` saves today's picks locally, prepares contacts and sends one notice in the daily channel. The notice mentions only the owner when there are matches or follow-ups due. It includes counts and the local link without an access key. An empty day gets a short message without a mention. The command keeps listening for buttons on existing cards until stopped.
+`post` saves today's picks locally, prepares contacts and sends one notice in the daily channel. The notice mentions only the owner when there are matches, due follow-ups or a scoring outage. It includes counts and the local link without an access key. An empty day after a successful search gets a short message without a mention. The command keeps listening for buttons on existing cards until stopped.
 
 ### One additional stretch
 

@@ -19,7 +19,7 @@ from jobagent.pipeline.qualifications import credential_gap
 from jobagent.release import RELEASED, SECOND_LOOK
 from jobagent.pipeline.selection import seat_tier, selection_pool, selection_rules, verify_finalists
 from jobagent.providers import nemotron
-from jobagent.providers.local import ContextLimit, LocalModelError, local_base_url
+from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModelError, local_base_url
 
 
 @dataclass(frozen=True)
@@ -121,6 +121,7 @@ def _read_rubric(track: TrackRule, data_dir: Path) -> str:
 
 
 NIGHTLY_LIMIT = 400
+RATING_OUTAGE = "the Nemotron scorer timed out"
 
 
 def _exhausted(path, day):
@@ -182,6 +183,10 @@ def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, fresh_onl
     policy = policy.for_database(db_path)
     day = policy.pick_date(now)
     with connect_db(db_path, read_only=True) as db:
+        skip_ids = set(skip_ids)
+        skip_ids.update(int(key) for key, in db.execute("""
+            SELECT t.key FROM runs, json_each(counts, '$.timeouts') t
+            WHERE kind='inference' AND run_date=? AND t.value>=2""", (day,)))
         too_long = dict(db.execute("""SELECT job_id,fingerprint FROM triage_checkpoints
             WHERE phase='work' AND json_extract(result,'$.nemotron_context')=1"""))
         visible = list(visible_jobs(db, day, now))
@@ -227,7 +232,7 @@ def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, fresh_onl
 @serialized_stage
 def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=False, all_eligible=False,
                     now=None, server=None, report_calls=None, report_score=None, rechecks_only=False,
-                    fresh_only=False, skip_ids=(), report_deferred=None):
+                    fresh_only=False, skip_ids=(), report_deferred=None, run_timeouts=None):
     now = now or datetime.now(UTC)
     policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     day = policy.pick_date(now)
@@ -236,6 +241,9 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
     attempted = saved = calls = invalid = deferred = 0
     failures = []
     capped = False
+    if run_timeouts is None:
+        run_timeouts = []
+    retry_id = None
 
     def full(before):
         verify_finalists(db_path, policy, rules, now, fresh_only=fresh_only)
@@ -262,8 +270,11 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
                     if _exhausted(db_path, day):
                         capped = True
                         break
-                    profile = load_profile(profile_path)
-                    rubrics = {track.name: _read_rubric(track, db_path.parent) for track in policy.tracks}
+                    try:
+                        profile = load_profile(profile_path)
+                        rubrics = {track.name: _read_rubric(track, db_path.parent) for track in policy.tracks}
+                    except (OSError, ValueError, RecursionError):
+                        raise nemotron.Unavailable("the profile could not be read") from None
                     try:
                         model = stack.enter_context((server or nemotron.worker)(db_path.parent))
                     except OSError as exc:
@@ -272,11 +283,32 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
                     capped = True
                     break
                 attempted += 1
+                if job.id == retry_id:
+                    retry_id = None
                 p = job.posting
                 floor = policy.alignment_floor(p.location, p.raw_text, p.salary_bands, rules.alignment)
                 before = getattr(model, "calls", 0)
                 try:
                     score = _score_job(model, candidate, profile, rubrics, floor)
+                except CompletionTimeout:
+                    run_timeouts.append(job.id)
+                    with connect_db(db_path) as db:
+                        strikes, = db.execute("""
+                            UPDATE runs SET counts=json_set(counts,?1,coalesce(json_extract(counts,?1),0)+1)
+                            WHERE kind='inference' AND run_date=?2 RETURNING json_extract(counts,?1)
+                        """, (f"$.timeouts.{job.id}", day)).fetchone()
+                    if strikes >= 2:
+                        if report_deferred:
+                            report_deferred(job.id, "rating timed out")
+                        else:
+                            failures.append((job.id, "rating timed out"))
+                    if len(run_timeouts) >= 2:
+                        raise nemotron.Unavailable(RATING_OUTAGE) from None
+                    if strikes == 1:
+                        # Finish the other jobs in this tier first. Re-enter through _reserve.
+                        candidates.append(candidate)
+                        retry_id = job.id
+                    continue
                 except ContextLimit:
                     with connect_db(db_path) as db:
                         db.execute("""INSERT OR REPLACE INTO triage_checkpoints VALUES(?,'work',?,?)""",
@@ -309,6 +341,11 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
                     _incomplete(db_path, day, pending)
             if capped or limit is not None and attempted >= limit:
                 break
+    if retry_id is not None:  # The limit was reached before the retry.
+        if report_deferred:
+            report_deferred(retry_id, "rating timed out")
+        else:
+            failures.append((retry_id, "rating timed out"))
     filled = not capped and full(1 if fresh_only else 5)
     return TriageRun(attempted, saved, tuple(failures), calls, invalid, filled, deferred,
                      capped or (not filled and _exhausted(db_path, day)))

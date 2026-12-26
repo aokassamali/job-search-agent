@@ -21,7 +21,7 @@ import httpx
 
 from jobagent.db import stage_lock
 from jobagent.pipeline import experiment, score_adapter
-from jobagent.providers.local import ContextLimit, LocalModelError, _is_context_size_error
+from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModelError, _is_context_size_error
 
 
 NAME = "nemotron-3.5-decision-8b-r8"
@@ -241,7 +241,7 @@ class Scorer:
     def rate(self, task, payload):
         try:
             self.calls += 1
-            response = self.client.post("/v1/systemone", content=request_body(task, payload, self.labels))
+            response = self.client.post("/v1/systemone", content=request_body(task, payload, self.labels), timeout=60)
             if (_is_context_size_error(response) or response.status_code == 413
                     or response.status_code == 400 and any(s in response.text.lower() for s in
                         ("exceeds context", "context size", "context length", "too many tokens", "too long"))):
@@ -249,6 +249,8 @@ class Scorer:
             response.raise_for_status()
             base = decision(response.json())
             return adjust(self.heads[task], base)
+        except httpx.TimeoutException as exc:
+            raise CompletionTimeout("The Nemotron rating timed out.") from exc
         except (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError) as exc:
             raise Unavailable("the Nemotron server stopped responding") from exc
         except (httpx.HTTPError, ValueError, ArithmeticError) as exc:

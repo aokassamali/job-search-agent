@@ -83,6 +83,15 @@ class FilterPolicy:
     def for_database(self, path):
         return replace(self, excluded=exclusions.load(path))
 
+    def posting_check(self, check, *args):
+        cache = _checks.get()
+        if cache is None:
+            return check(*args)
+        if cache.excluded is not self.excluded:
+            cache.cache_clear()
+            cache.excluded = self.excluded
+        return cache(check, *args)
+
     def location_status(self, location, description):
         return classify_location(location, description, self.radius_miles, self.markets, scope=self.scope)
 
@@ -322,7 +331,12 @@ _checks = ContextVar("jobagent_content_checks", default=None)
 @contextmanager
 def filter_session():
     """Share pure posting checks across pages in one run. Never cache eligibility or actions."""
-    cache = lru_cache(maxsize=8192)(_check_content)
+    # Exclusions, posting content and credential checks share the same lifetime.
+    @lru_cache(maxsize=3 * 8192)
+    def cache(check, *args):
+        return check(*args)
+
+    cache.excluded = None
     token = _checks.set(cache)
     try:
         yield
@@ -340,7 +354,7 @@ def initial_rejection(job: StoredJob, policy: FilterPolicy, cutoff: datetime, *,
         return "closed"
     if not delivered and posting_expired(posting.posted_at, job.first_seen_at, cutoff, policy.timezone):
         return "too_old"
-    if policy.excluded.check(posting.company, posting.title, posting.raw_text).excluded:
+    if policy.posting_check(policy.excluded.check, posting.company, posting.title, posting.raw_text).excluded:
         return "excluded_employer"
     return None
 
@@ -352,8 +366,7 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
         return EligibilityDecision(job, ats, effort, reason)
 
     # A changed listing, policy or experience estimate must get a fresh decision.
-    check = _checks.get() or _check_content
-    return EligibilityDecision(job, ats, effort, *check(posting, policy, scored_years))
+    return EligibilityDecision(job, ats, effort, *policy.posting_check(_check_content, posting, policy, scored_years))
 
 
 _FREELANCE = re.compile(r"\b(?:independent contractors?|freelanc(?:e|ers?|ing))\b", re.I)

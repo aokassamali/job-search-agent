@@ -290,6 +290,32 @@ def test_finalists_backfill_cache_and_recheck_at_delivery(database, postings, sa
         assert c.execute("SELECT COUNT(*) FROM picks").fetchone()[0] == 3
 
 
+@pytest.mark.parametrize("edit", [{"title": "Financial Analyst"}, {"raw_text": "Analyze cash flow."}])
+def test_edit_drops_pending_link_check_with_score(database, postings, sample_data, monkeypatch, edit):
+    cfg = sample_data.parent / "config.yaml"
+    candidates(database, postings, [("Seattle, WA", 8, 8)])
+    checks = []
+    def probe(url, title, now):
+        checks.append(title)
+        return av.Availability("active", "fixture", url)
+    monkeypatch.setattr(av, "probe", probe)
+    assert select_daily(database, cfg, set(), now=NOW).picks
+    job = replace(Job(**postings[0]), title="Data Analyst 1", url="https://careers.example/jobs/1",
+                  location="Seattle, WA", posted_at=(NOW - timedelta(hours=1)).isoformat(), dedupe_key="1")
+    assert save_jobs(database, [job]) == 0
+    with connect_db(database) as db:
+        assert db.execute("SELECT job_id FROM job_availability").fetchone() == (1,)
+    updated = replace(job, **edit)
+    assert save_jobs(database, [updated]) == 0
+    with connect_db(database) as db:
+        for table in ("picks", "job_scores", "job_availability"):
+            assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+    save_job_score(database, 1, "local", dict(track="da", fit=8, work_alignment=8, work_mode="remote",
+                   reason="Evidence.", evidence=[], flags=[], years_required=None))
+    assert select_daily(database, cfg, set(), now=NOW + timedelta(minutes=1)).picks
+    assert checks == [job.title, updated.title]
+
+
 def test_link_change_invalidates_verification_but_transient_retry_waits(
     database, postings, sample_data, monkeypatch
 ):

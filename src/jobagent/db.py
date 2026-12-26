@@ -516,6 +516,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
             if not delivered:
                 connection.execute("DELETE FROM picks WHERE job_id=?", (row[0],))
                 connection.execute("DELETE FROM job_scores WHERE job_id=? AND score_revision=?", (row[0], SCORE_REVISION))
+                connection.execute("DELETE FROM job_availability WHERE job_id=? AND url=?", (row[0], job.url))
             connection.execute("UPDATE jobs SET raw_text=?, title=? WHERE id=?", (job.raw_text, job.title, row[0]))
         if old and (job.expires_at is not None or external_id and job.source in ("freehire", "headcount")):
             connection.execute("UPDATE jobs SET expires_at=? WHERE id=?", (job.expires_at, row[0]))
@@ -539,11 +540,6 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
         connection.execute("UPDATE jobs SET first_seen_at=? WHERE id=?", (first_seen, cursor.lastrowid))
     _remember_aliases(connection, cursor.lastrowid, keys, job.url)
     return cursor.lastrowid, True
-
-
-def has_hiringcafe_job(path: Path, external_id: str) -> bool:
-    with connect_db(path, read_only=True) as connection:
-        return connection.execute("SELECT 1 FROM hiringcafe_jobs WHERE external_id=?", (external_id,)).fetchone() is not None
 
 
 def save_hiringcafe_job(path: Path, external_id: str, job: Job) -> bool:
@@ -590,10 +586,12 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
             FROM jobs ORDER BY jobs.id
             """,
             {"skip_scored": not include_scored, "revision": SCORE_REVISION, "pick_date": pick_date},
-        )
-        for row in rows:
-            yield StoredJob(row["id"], Job(**{f.name: row[f.name] for f in fields(Job)}),
-                            row["first_seen_at"], bool(row["already_seen"]))
+        ).fetchall()
+    # End the read transaction before a caller starts screening this snapshot.
+    names = [f.name for f in fields(Job)]
+    for row in rows:
+        yield StoredJob(row["id"], Job(**{name: row[name] for name in names}),
+                        row["first_seen_at"], bool(row["already_seen"]))
 
 
 def today_since(day: date) -> str:

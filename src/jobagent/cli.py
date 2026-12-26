@@ -438,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
                 db_path, args.config, profile, limit=args.limit, rescore=args.rescore, all_eligible=args.all,
                 rechecks_only=args.recheck_misses, now=now,
             )
-            if args.limit is None and not args.recheck_misses:
+            if not summary.failed and args.limit is None and not args.recheck_misses:
                 clear_scoring_failure(db_path, Schedule.load(args.config), now)
             for job_id, error in summary.failed:
                 print(f"Job {job_id} could not be scored. {error}", file=sys.stderr)

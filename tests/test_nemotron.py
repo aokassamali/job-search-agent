@@ -27,7 +27,7 @@ from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.qualifications import missing_ownership
 from jobagent.pipeline.selection import delivery_picks, save_delivery, select_daily
 from jobagent.providers import nemotron as native
-from jobagent.providers.local import ContextLimit, LocalModelError
+from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModelError
 from jobagent.scheduler import Night, Pipeline, Result, empty_message, read_stages
 from jobagent.sources.boards import Board
 
@@ -371,6 +371,109 @@ def test_finish_fresh_tier_rank_by_odds_then_age_and_leave_older_unscored(databa
         assert stored["match"] == metrics.event_probs(live.answers[4], 7)["new"]
 
 
+@pytest.mark.parametrize("at_cap", [False, True])
+def test_stalled_ratings_stop_the_worker_and_never_report_an_empty_day(database, live, monkeypatch, at_cap):
+    for i in (1, 2):
+        live.add(i)
+    waits = []
+    now = live.at(2)
+    if at_cap:
+        live.add(3)
+        Night(database, live.day, lambda: now).save("inference", Result(counts={"scores": 397}))
+
+    def stall(request):
+        nonlocal now
+        if at_cap and b"Data Analyst 1" in request.content:
+            # A low score saved before the stall is not evidence of recovery.
+            return httpx.Response(200, json={"rating": {"probabilities": [1] + [0]*9, "score": 0}})
+        waits.append(request.extensions["timeout"]["read"])
+        now += timedelta(seconds=waits[-1])
+        raise httpx.ReadTimeout("private payload")
+
+    @contextmanager
+    def worker(_):
+        live.events.append("start")
+        with httpx.Client(base_url="http://localhost", timeout=300, transport=httpx.MockTransport(stall)) as client:
+            try:
+                yield native.Scorer(client, layer()["heads"], "fiction", 5000, LABELS)
+            finally:
+                live.events.append("stop")
+
+    monkeypatch.setattr(native, "worker", worker)
+    notify = AsyncMock(return_value="sent")
+    for hour, minute in [(2, 0), (2, 16), (2, 17), (3, 0), (6, 30), (7, 0)]:
+        now = live.at(hour, minute)
+        pipe = Pipeline(database, live.pipe.config, live.pipe.boards, live.pipe.profile)
+        pipe.local_first = at_cap
+        asyncio.run(pipe.tick(notify, clock=lambda: now))
+        if minute == 0 and hour == 2:
+            assert waits == [60, 60]
+            assert now == live.at(2, 2)
+            assert "startup_error" in read_stages(database, live.day)["local" if at_cap else "triage"].counts
+        if minute == 16:
+            assert len(waits) == 2
+        if hour < 7:
+            notify.assert_not_called()
+    runs = 1 if at_cap else 2
+    assert waits == [60]*2*runs and live.events == ["start", "stop"]*runs
+    notify.assert_awaited_once()
+    stages = read_stages(database, live.day)
+    assert stages["inference"].counts["scores"] == (400 if at_cap else 4)
+    assert stages["inference"].counts["timeouts"] == ({"2": 1, "3": 1} if at_cap else {"1": 2, "2": 2})
+    counts = stages["local" if at_cap else "triage"].counts
+    assert counts["invalid"] == 0 and counts["calls"] == 4
+    assert "timed out" in counts["scoring_failure"]
+    assert "No matches" not in empty_message(stages) and "private" not in str(stages)
+    assert "JSON validation" not in stages["health"].counts["summary"]
+
+
+@pytest.mark.parametrize("left", [2, 3])
+def test_slow_rating_retries_after_next_job_only_with_a_reservation(database, live, monkeypatch, left):
+    for i in (1, 2):
+        live.add(i)
+    Night(database, live.day, lambda: live.at(2)).save("inference", Result(counts={"scores": 400-left}))
+    attempts = []
+    score = triage._score_job
+
+    def once(model, decision, *args):
+        counts = read_stages(database, live.day)["inference"].counts
+        attempts.append((decision.job.id, counts["scores"]))
+        if len(attempts) == 1:
+            raise CompletionTimeout("slow")
+        return score(model, decision, *args)
+
+    monkeypatch.setattr(triage, "_score_job", once)
+    result = live.run()
+    assert attempts == [(1, 401-left), (2, 402-left)] + ([(1, 400)] if left == 3 else [])
+    assert result.capped and result.queued == left and result.scored == left-1 and result.invalid == 0
+    assert bool(result.failed) == (left == 2)
+    assert live.run().queued == 0
+
+
+def test_restart_quarantines_only_the_twice_slow_job_until_tomorrow(database, live, monkeypatch):
+    for i in range(1, 6):
+        live.add(i)
+    live.answers.update({1: CompletionTimeout("slow"), 2: CompletionTimeout("slow"),
+                         3: ContextLimit("long"), 4: LocalModelError("malformed")})
+    monkeypatch.setattr(notes, "prepare", lambda *a: notes._record(database, str(live.day), 0, ""))
+    notify = AsyncMock(return_value=0)
+    assert not asyncio.run(live.pipe.tick(notify, clock=lambda: live.at(2)))
+    assert [i for i, *_ in live.items] == [1, 2]
+    del live.answers[2]
+    restart = Pipeline(database, live.pipe.config, live.pipe.boards, live.pipe.profile)
+    assert asyncio.run(restart.tick(notify, clock=lambda: live.at(2, 15)))
+    assert [i for i, *_ in live.items] == [1, 2, 1, 2, 3, 4, 5]
+    stages = read_stages(database, live.day)
+    counts = stages["triage"].counts
+    assert counts["invalid"] == counts["overlong"] == 1 and counts["scored"] == 2
+    assert stages["inference"].counts["timeouts"] == {"1": 2, "2": 1}
+    assert "3 rating timeouts" in stages["health"].counts["summary"]
+    del live.answers[1]
+    assert live.run().queued == 1 and live.items[-1][0] == 4
+    triage.triage_database(database, restart.config, restart.profile, now=live.at(2)+timedelta(days=1))
+    assert [i for i, *_ in live.items][-2:] == [1, 4]
+
+
 def test_cap_survives_restart_and_partial_tier_never_fills_seats(database, live):
     with connect_db(database) as db:
         db.execute("""INSERT INTO runs(kind,run_date,status,counts)
@@ -519,8 +622,14 @@ def test_notes_run_after_native_one_request_only_and_cannot_change_scores(databa
         assert detail["why"] and detail["gaps"]
 
 
-def test_retry_until_cutoff_then_one_health_line_and_morning_notice(database, live, monkeypatch):
+@pytest.mark.parametrize("problem", ["model", "missing", "malformed"])
+def test_retry_until_cutoff_then_one_health_line_and_morning_notice(database, live, monkeypatch, problem):
     live.add(1)
+    if problem != "model":
+        live.pipe.local_first = True
+        live.pipe.profile = database.with_name("private-path")
+        if problem == "malformed":
+            live.pipe.profile.write_text('{"secret": "private-contents"}')
     def unavailable(_):
         live.events.append("attempt")
         raise native.Unavailable("the model file is missing")
@@ -532,10 +641,13 @@ def test_retry_until_cutoff_then_one_health_line_and_morning_notice(database, li
         report.assert_not_called()
     for h, m in ((6, 30), (7, 0), (8, 0)):
         asyncio.run(live.pipe.tick(notify, report, clock=lambda: live.at(h, m)))
-    assert live.events == ["attempt"]*3
+    assert live.events == (["attempt"]*3 if problem == "model" else [])
+    stages = read_stages(database, live.day)
+    assert stages["fetch"].counts["ok"] == 1 and "private-" not in str(stages)
     report.assert_awaited_once()
     notify.assert_awaited_once()
-    failure = "New jobs weren't scored last night because the model file is missing."
+    reason = "the model file is missing" if problem == "model" else "the profile could not be read"
+    failure = f"New jobs weren't scored last night because {reason}."
     assert report.await_args.args[1] == empty_message(read_stages(database, live.day)) == failure
     page = today.respond(database, live.pipe.policy, dict(action="list"), now=live.at(8))
     assert page["empty"] == page["scoringFailure"] == failure
@@ -543,7 +655,21 @@ def test_retry_until_cutoff_then_one_health_line_and_morning_notice(database, li
         assert not db.execute("SELECT 1 FROM job_scores").fetchone()
 
 
-@pytest.mark.parametrize("mode", ["full", "capped", "limit", "recheck", "unavailable", "before_delivery"])
+def test_notice_failure_during_outage_updates_health_once_per_change(database, live):
+    live.add(1)
+    live.answers[1] = native.Unavailable("the server stopped responding")
+    notify = AsyncMock(side_effect=[OSError("private error"), OSError("another error"), "123"])
+    report = AsyncMock(return_value="456")
+    for minute in (0, 1, 15, 30):
+        asyncio.run(live.pipe.tick(notify, report, clock=lambda: live.at(7, minute)))
+        summary = report.await_args.args[1]
+        assert "the server stopped responding" in summary and "private" not in summary
+        assert ("notice failed" in summary) == (minute < 30)
+        assert summary == read_stages(database, live.day)["health"].counts["summary"]
+    assert report.await_count == 2 and notify.await_count == 3
+
+
+@pytest.mark.parametrize("mode", ["full", "capped", "limit", "recheck", "unavailable", "invalid", "before_delivery"])
 def test_manual_triage_retires_only_a_completed_failure(database, live, monkeypatch, mode):
     live.add(1)
     reason = "free graphics memory could not be checked"
@@ -572,10 +698,12 @@ def test_manual_triage_retires_only_a_completed_failure(database, live, monkeypa
         args.append("--recheck-misses")
     elif mode == "unavailable":
         live.answers[1] = native.Unavailable("the Nemotron server stopped responding")
+    elif mode == "invalid":
+        live.answers[1] = LocalModelError("incomplete rating")
     elif mode == "capped":
         with connect_db(database) as db:
             db.execute("UPDATE runs SET counts=json_set(counts,'$.scores',400) WHERE kind='inference'")
-    assert main(args) == int(mode == "unavailable")
+    assert main(args) == int(mode in ("unavailable", "invalid"))
     stages = read_stages(database, live.day)
     page = today.respond(database, live.pipe.policy, dict(action="list"), now=Clock.now(UTC))
     cleared = mode in ("full", "capped", "before_delivery")
@@ -1297,6 +1425,7 @@ def test_rules_night_never_starts_qwen_or_reports_pending_notes(database, live, 
     detail = today.respond(database, pipe.policy, {"action":"detail", "id":1}, now=live.at(7),
                            resume_path=pipe.profile)
     assert detail["rules"] and not detail["notesPending"] and not detail["unfinished"]
+    assert any(item["line"] == "Experience with SQL." for item in detail["why"])
     assert all(set(item) == {"line"} for item in detail["why"])
 
 

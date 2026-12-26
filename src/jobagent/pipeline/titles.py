@@ -10,8 +10,9 @@ _TOKEN = re.compile(r'"[^"\n]*"|[()]|[^\s()"]+|"')
 
 
 def words(value: str) -> str:
-    folded = normalize("NFKD", value.casefold())
-    plain = "".join(char for char in folded if not combining(char))
+    plain = value.casefold()
+    if not plain.isascii():
+        plain = "".join(char for char in normalize("NFKD", plain) if not combining(char))
     return " ".join(re.findall(r"[^\W_]+", plain))
 
 

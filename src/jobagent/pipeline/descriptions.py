@@ -58,11 +58,12 @@ _BOUNDARY = re.compile(
 
 def section_lines(text):
     for line in text.splitlines(keepends=True):
-        if required_heading(_clean(line)) or _PREFERRED_HEADING.fullmatch(_clean(line)):
-            yield line
-            continue
         start = 0
         for m in _BOUNDARY.finditer(line):
+            if not start:
+                heading = _clean(line)
+                if required_heading(heading) or _PREFERRED_HEADING.fullmatch(heading):
+                    break
             label = m["label"]
             if label.lower() == "qualifications" and m.start() < line.find(":") and required_label(line.partition(":")[0]):
                 continue
@@ -316,7 +317,8 @@ def role_description(description: str) -> str:
 def normalized_duties(description: str) -> tuple[str, ...]:
     excerpt = role_description(description).encode("utf-8")[:5500].decode("utf-8", errors="ignore")
     lines = re.split(r"\n|(?<=[.!?])\s+", excerpt)
-    return tuple(f" {words(line)} " for line in lines if _DUTY.search(line))
+    # A bullet can be the only non-ASCII character in an otherwise plain line.
+    return tuple(f" {words(line.lstrip(' \t•'))} " for line in lines if _DUTY.search(line))
 
 
 def evidence_sentences(role: str) -> list[str]:
@@ -353,6 +355,7 @@ def _tenure_floor(clause: str, degree: int | None) -> tuple[float, bool] | None:
     return min(minima, default=None)
 
 
+_OR = re.compile(r"or\b", re.I)
 _CONTINUED = re.compile(r"(?:\bor|^(?:security )?clearance|\bclearance[^:\n]*:|clearance required for start:\s*no|when relevant, include:)$", re.I)
 
 
@@ -361,7 +364,9 @@ def _joined_lines(role: str) -> list[str]:
     lines = []
     for line in section_lines(role):
         text = _clean(line.strip())
-        if lines and (not text or re.match(r"or\b", text, re.I) or _CONTINUED.search(_clean(lines[-1]))):
+        previous = _clean(lines[-1]) if lines else ""
+        continued = previous.lower().endswith(("or", "clearance", ":", "no")) and _CONTINUED.search(previous)
+        if lines and (not text or continued or _OR.match(text)):
             lines[-1] += line
         elif text:
             lines.append(line)
@@ -383,6 +388,10 @@ def experience_requirements(role: str, *, above: float | None = None, degree: in
         elif _ROLE_HEADING.fullmatch(heading):
             optional_section = in_requirements = False
         if optional_section and not _REQUIRED_EXPERIENCE_LABEL.match(text):
+            continue
+        # Preserve the heading state, but only parse clauses that can contain a floor.
+        lower = text.lower().replace("**", "")
+        if "year" not in lower and "yr" not in lower:
             continue
         # An alternative without a quantified requirement cannot establish a hard floor.
         for clause in _TENURE_CLAUSES.split(text):
@@ -414,7 +423,10 @@ def experience_minimum(role: str) -> float | None:
 def exceeds_experience_limit(description: str, ceiling: float, scored_minimum: float | None = None) -> bool:
     if scored_minimum is not None and scored_minimum > ceiling:
         return True
-    return experience_requirement(description, above=ceiling) is not None
+    lower = description.lower().replace("**", "")
+    if "year" not in lower and "yr" not in lower:
+        return False
+    return next(experience_requirements(description, above=ceiling), None) is not None
 
 
 def qualification_sections(role: str):
@@ -476,7 +488,8 @@ _ACTION = re.compile(r"^(?:proactively |independently )?(?:implement|ensure|crea
 
 
 def _clean(line):
-    return re.sub(r"^\d{1,2}[.)]\s+", "", line.strip(" \t\r\n-*_#•·▪●◦–—"))
+    line = line.strip(" \t\r\n-*_#•·▪●◦–—")
+    return re.sub(r"^\d{1,2}[.)]\s+", "", line) if line[:1].isdecimal() else line
 
 
 def _criterion(raw):
@@ -553,4 +566,12 @@ def work_ceiling(duties):
 
 
 def matches_duties(duties: tuple[str, ...], terms: tuple[str, ...]) -> bool:
-    return sum(any(f" {term} " in duty for duty in duties) for term in terms) >= 2
+    # A separator prevents a term spanning two different duties.
+    body = "\n".join(duties)
+    found = False
+    for term in terms:
+        if f" {term} " in body:
+            if found:
+                return True
+            found = True
+    return False

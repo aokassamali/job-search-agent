@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -626,11 +627,12 @@ def test_expiration_in_search_detail_and_later_pages_is_respected(database, feed
     assert not any(d.eligible for d in filter_database(database, feed.policy, now=NOW + timedelta(days=2)))
 
 
-def test_unexpected_optional_client_failure_is_isolated_and_redacted(database, feed, monkeypatch):
+@pytest.mark.parametrize("error", [RuntimeError, sqlite3.OperationalError])
+def test_unexpected_optional_client_failure_is_isolated_and_redacted(database, feed, monkeypatch, error):
     from jobagent.pipeline.fetch import fetch_sources
 
     def offline(*args):
-        raise RuntimeError("private sensitive provider failure")
+        raise error("private sensitive provider failure")
 
     monkeypatch.setattr(np, "collect_nextplay", offline)
     (result,) = fetch_sources(database, [feed])

@@ -1005,3 +1005,20 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 **Reviewed, 2026-12-25.** All 2,302 tests passed with real local sockets. In a private replay of the last two nights, unconfirmed matches of 87% to 97% took two of the three seats each night. They replaced confirmed matches of 62% to 72% and one seat that would have been empty. The confirmed first pick stayed in place both nights. All 39 recruiter notes across the saved postings were read and correct. Both notes were checked on the real page in a browser.
 
 **Live, 2026-12-25 15:25 PST.** Commit `5313ca8` runs in the service on schema 29 with every record count unchanged. Every live page opened without errors. No live pick has used the new rule yet. The 02:00 run on 2026-12-26 is the first that can.
+
+## Site 4j
+
+**Nights that go wrong, 2026-12-25.** Ratings time out after 60 seconds. Two stalls stop the run. Nightly counts survive restarts. Bad rows and failed boards stay isolated. Verified stretches and due follow-ups can still go out. Fixed missing warnings, stale link checks on waiting jobs and two Today display bugs.
+
+- Site saves work during screening. Each tick reuses posting checks and reads decisions again. Review confirmed all 2,334 tests with real sockets and identical results on 5,983 private postings. One pass fell from 11.5 to 9.3 seconds. The first generated test used short postings and overstated the gain.
+
+**Review round 1, 2026-12-25.** A storage error during search is recorded, reported and retried. The ready pick still goes out at 07:00. Next Play keeps its own failures isolated.
+
+- Skip unrelated sentences when checking exclusions. Keep Unicode matches and the original reminder text. Skip unnecessary location, pay and duty checks.
+- Generated 6,000 postings (1,994 current) with 5,224–7,499 characters and 76–102 sentences or bullets. The median posting used 9 of 12 exclusion keywords. Three-pass medians went from 10.326 seconds at `8b200c6` to 5.305 seconds. The 48.6% reduction falls just short of half.
+- Decisions, reasons, mentions, locations, pay, experience, duties, sections and recruiter notes all matched. All 1,080 affected tests passed, then all 2,341 tests in two halves (1,392 and 949). This sandbox used temporary pipes for HTTP fixtures and event loop wakeups. Each half had one existing Discord warning.
+- The [seven deferrals](specs/site-first.md#nights-that-go-wrong) stand.
+
+**Reviewed, 2026-12-25.** All 2,341 tests passed with real local sockets. On a private copy of the 5,983 saved postings, every decision, location, pay label, experience value, section, duty and recruiter note matched the previous version. One pass took 7.5 seconds, down from 11.5. That is about a third less, short of the half this milestone aimed for. A save during a pass took 0.02 seconds. Before, it failed after 5.
+
+Simulated three nights with 30 fictional jobs each. A scorer frozen all night was restarted 16 times until 06:16 and the notice named the timeout. The previous version said "No matches today". A scorer that recovered at 03:00 saved 26 scores, up from 18. One posting that always froze cost two minutes and the other 29 were scored.

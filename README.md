@@ -41,7 +41,7 @@ After switching scorers, you can [release undecided Qwen picks](docs/setup.md#re
 - **Private by default.** The site listens only on the local machine and needs a key. Résumé, history and credentials stay out of the repository.
 - **Safe to change your mind.** Status changes are stored as history. Undo, two open tabs and repeated requests can't overwrite newer data.
 - **Few dependencies.** The site is plain HTML, CSS and JavaScript on Python's standard HTTP server, with no build step.
-- **Tested.** 2,183 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
+- **Tested.** 2,341 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
 
 ## How the scorer learns from ratings
 
