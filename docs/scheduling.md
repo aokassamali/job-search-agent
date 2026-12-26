@@ -48,6 +48,23 @@ The installer enables a systemd service for your Linux user and registers a Wind
 
 If the installer reports that the user service manager is unavailable, check `systemctl --user status` in Ubuntu. For a distribution with systemd disabled, add `systemd=true` under `[boot]` in `/etc/wsl.conf`. Save any work in other WSL sessions, run `wsl --shutdown` in Windows PowerShell, reopen Ubuntu, and rerun the installer. [Microsoft setup instructions](https://learn.microsoft.com/en-us/windows/wsl/systemd)
 
+## Nightly backups
+
+The first scheduled check after 02:00 Pacific saves the database before search. It also saves the résumé, employer exclusions, company boards, site art and installed Nemotron files. If the PC was off, the next check catches up. A failure retries every 15 minutes.
+
+The default `backups` section in `config.yaml` keeps seven dates in `~/jobagent-backups`. Use a private folder outside the checkout on the same filesystem. It belongs to one database path. Removing the section disables backups. These copies cannot protect against a lost drive or WSL installation.
+
+**Restoring loses all changes after the copy.** Restoring today’s copy can repeat today’s search and Discord notice. Close other clients. From the original checkout, list the dates and stop the service. Replace the example date in both commands. Check the preview before running the line with `--yes`.
+
+```sh
+uv run --offline --no-sync jobagent backups
+systemctl --user stop jobagent.service
+uv run --offline --no-sync jobagent backups restore 2026-12-26
+uv run --offline --no-sync jobagent backups restore 2026-12-26 --yes
+```
+
+Check the result before restarting. The old database and sidecars stay in `before-restore-<time>`. Only missing private files are restored. If needed, [rebuild `.env` from the example](discord.md#configure-the-wsl-clone) and [reconnect Next Play](setup.md#connect-next-play). Run `systemctl --user start jobagent.service`. Startup upgrades older copies and creates a missing site key. Use `uv run --offline --no-sync jobagent site --link` to sign in again.
+
 ## Upgrade an installed service
 
 Schedule a quiet interval outside search and delivery. Close other database clients and let any active stage finish. Before updating the installed checkout, run `git rev-parse --verify HEAD` there and save the full commit ID of the working release for rollback. If the checkout has already changed, use `git reflog` to identify that commit. Keep it separate from the upgrade commit.

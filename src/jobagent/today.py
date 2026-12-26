@@ -7,7 +7,7 @@ import re
 import sqlite3
 from urllib.parse import urlsplit
 
-from jobagent import applications, contact_cards, outreach, followups
+from jobagent import applications, backups, contact_cards, outreach, followups
 from jobagent.db import SCORE_REVISION, SKIP_REASONS, connect_db, reservation_time, save_feedback, today_since
 from jobagent.pipeline import availability, notes
 from jobagent.pipeline.freshness import row_age
@@ -385,7 +385,8 @@ def respond(path, policy, data, *, now=None, demo=False, resume_path=None):
             empty = empty_message(stages) if not picks else ""
             if not earlier and not any(not j["closed"] and not j["decision"] for j in picks):
                 empty = scoring_failure(stages) or "New jobs arrive at 7:00 AM."
-            return dict(scoringFailure=scoring_failure(stages), day=str(day), picks=picks, earlier=earlier, previous=previous, reasons=SKIP_REASONS,
+            backup = backups.today_note(db, day) if policy.backups_enabled and not demo else ""
+            return dict(backupNote=backup, scoringFailure=scoring_failure(stages), day=str(day), picks=picks, earlier=earlier, previous=previous, reasons=SKIP_REASONS,
                         due=len(followups.pending(followups.plan(db, now, zone, policy.void_after_days))),
                         empty=empty)
         job = data.get("id")

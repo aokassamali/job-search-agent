@@ -352,6 +352,41 @@ Not in this milestone, with the reason:
 | A manual `select` followed by a day offline | The nightly service never does this |
 | New text on a card already shown beside its old score | Needs a saved copy of the posting, a separate change |
 
+## Nightly backups
+
+Approved by the owner on 2026-12-25. Until now the database was copied only during an upgrade. This adds one private copy each night on the same PC and keeps the last seven.
+
+**When.** At the first check of each scheduled day, after `nightly_at` and before the search starts. The copy then holds everything the owner did the day before, and a bad night cannot reach it. A PC that was off at 02:00 makes the copy when the service next starts. One copy per scheduled day.
+
+**What.**
+
+- `agent.db`, taken with SQLite's online backup API and never by copying the file.
+- The private files that nobody can download again, when they exist: the resume profile, the private employer list, the owner's company board file, the local artwork folder and the files in `data/models/nemotron`.
+- Not saved: `.env`, the site access key, the Next Play sign-in, logs, traces, lock files, experiments and the source pilot. The guide says how to recreate the first three.
+
+**Where.** `config.yaml` gets `"backups": {"folder": "~/jobagent-backups", "keep": 7}`. The folder is outside the checkout, so cleaning or deleting the checkout leaves it alone. Folders are mode 700 and files 600. A config without the section makes no backups. Bad values are reported at startup like other settings.
+
+**Safe by construction.**
+
+- Each copy is built in a temporary folder inside the backup folder. It is renamed to its date (`2026-12-26`) only after `integrity_check` passes and the schema version matches the live database. Data reaches the disk before the rename. A failed or interrupted attempt leaves no dated folder, and the next attempt removes its leftovers.
+- A dated folder is never overwritten. If the date already exists, that day counts as done.
+- Old copies are removed only after a new one is in place. Only dated folders count toward the seven. Anything else in the folder is left alone. A week of failures removes nothing.
+- The backup folder records which database it belongs to. A different database, such as a test or a second checkout, is refused before anything is written or removed.
+- Links are not followed, for the private files or for the backup folders to remove.
+- `Pipeline` makes no backups unless `run` or `serve` turns them on. No test may write outside its temporary folder.
+
+**A failed backup never stops the search or the morning message.** It is retried every 15 minutes and the health line says so with a fixed message that has no path. A copy never contains a half-finished backup record. When the newest good copy is more than two days old and the latest attempt failed, Today shows one quiet line, for example "Your job data hasn't been backed up since Dec 23." If no copy has ever worked and the first failure is more than two days old, it says "Your job data hasn't been backed up yet." The line goes away after the next good copy.
+
+**Restoring.**
+
+- `jobagent backups` lists the copies with local time, size and number of applications. It writes nothing.
+- `jobagent backups restore 2026-12-26` checks the copy again, refuses while the service holds its lock, refuses a copy from newer code, and shows what it will do. It changes nothing without `--yes`.
+- With `--yes` it first moves the current database and its sidecar files to `before-restore-<time>` in the backup folder, then puts the copy in place through a temporary file and a rename. If anything fails, the current database goes back. Private files are put back only where they are missing and never replace an existing file.
+- It works when `data/agent.db` or the whole `data/` folder is gone.
+- The guide says that a restore loses anything done after that copy, and that restoring the same day may search again and send that day's notice again.
+
+Not covered: a failed drive or a lost WSL installation, because the copies are on the same disk. A copy elsewhere would be a separate decision.
+
 ## Milestones
 
 Work happens on a branch in a separate worktree, because the live service runs directly from the main checkout. The worktree has no `data/` or `.env`. Tests use temporary databases and fake Discord and Gmail servers. Each milestone also updates the affected guide and `docs/progress.md`. The first one adds these milestones to `DESIGN.md`.
@@ -373,6 +408,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4h | Pay ranges in words and quiet tool notes | `tests/test_market_pay.py` covers the range wordings, separate bonuses, saved single amounts and the floor. `tests/test_site_today.py` covers the pay label and quiet tools. Compare every saved posting before and after on the owner's PC. |
 | 4i | Openings we can't confirm and recruiter posts | Selection tests cover each blocked and closed outcome, age, odds, confirmed copies, the recheck before delivery and later days. Site tests cover both notes in both modes. Replay recent nights on a private copy. |
 | 4j | Nights that go wrong | Tests reproduce each failure first: a stalled scorer, a slow single job, a failed source with only a stretch or a follow-up, changed board formats, a save during a screen, hidden warnings and an edited posting. On a private copy, every saved posting gets the same decision and reason as before, in less time |
+| 4k | Nightly backups | `pytest tests/test_backups.py` covers one copy per day, catching up, interrupted and failed copies, keeping seven, another database, links, a save during a copy, the Today line and a full restore including a missing data folder. On the owner's PC, restore the first real copy to a private folder and compare every table |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

@@ -1024,3 +1024,11 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 Simulated three nights with 30 fictional jobs each. A scorer frozen all night was restarted 16 times until 06:16 and the notice named the timeout. The previous version said "No matches today". A scorer that recovered at 03:00 saved 26 scores, up from 18. One posting that always froze cost two minutes and the other 29 were scored.
 
 **Live, 2026-12-25 16:20 PST.** Commit `271cb9e` runs in the service on schema 29 with every record count unchanged. Every live page opened without errors and both display fixes show. The first night on it is 2026-12-26.
+
+## Site 4k
+
+**Nightly backups, 2026-12-25.** The service saves a private copy before search and keeps seven dates. Failed copies retry after 15 minutes. Today reads the saved results. The CLI lists copies, previews a restore and restores with `--yes`.
+
+- All 2,400 tests passed in review with local sockets, 59 of them for backups.
+- Review added two fixes. Today now mentions backups that have failed since the first night. An interrupted first use no longer leaves the folder refused.
+- Rehearsed on a private copy of the live data. A copy took 0.1 seconds. Eight copies made during constant saves all worked and no save waited. After the whole data folder was deleted, the restore brought back all 44 tables and every private file unchanged. Restoring over a working database kept the replaced one.

@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from jobagent import applications
+from jobagent import applications, backups
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, connect_db, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
 from jobagent.pipeline.coverage import show_coverage
@@ -46,6 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create the local database")
+    copies = commands.add_parser("backups", help="List or restore nightly backups")
+    copies.add_argument("--config", type=Path, default=Path("config.yaml"))
+    restore = copies.add_subparsers(dest="backup_action").add_parser("restore")
+    restore.add_argument("date", metavar="DATE")
+    restore.add_argument("--yes", action="store_true")
+    restore.add_argument("--config", type=Path, default=argparse.SUPPRESS)
     commands.add_parser("status", help="Show the local database and its row counts")
     contacts = commands.add_parser("contacts", help="Show contact configuration and non-personal outcome codes")
     contacts.add_argument("--contracts", action="store_true", help="Check Monid metadata only within existing caps")
@@ -200,6 +206,15 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = args.data_dir / "agent.db"
     try:
+        if args.command == "backups":
+            schedule = Schedule.load(args.config)
+            if not schedule.backups:
+                raise ValueError("Nightly backups are not configured.")
+            if args.backup_action:
+                backups.restore(schedule.backups, db_path, args.date, args.yes)
+            else:
+                print("\n".join(backups.listing(schedule.backups, db_path, schedule.zone)) or "No nightly backups.")
+            return 0
         if args.command in ("site", "outreach") and args.site_action == "release-undecided":
             from jobagent.release import release_undecided
             if args.demo or args.link or args.port is not None:
@@ -327,7 +342,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"run", "serve"}:
             initialize_db(db_path)
             pipeline = Pipeline(db_path, args.config, load_boards(_board_config(db_path, args.boards)),
-                                args.profile or args.data_dir / "master_resume.yaml")
+                                args.profile or args.data_dir / "master_resume.yaml",
+                                enable_backups=True, board_file=args.boards)
             return int(not run_service(pipeline, once=args.command == "run" or args.once))
 
         if not db_path.is_file():
