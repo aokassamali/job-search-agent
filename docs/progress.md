@@ -1022,3 +1022,5 @@ Still to check by hand: the first 07:00 notice and its link, the buttons on an e
 **Reviewed, 2026-12-25.** All 2,341 tests passed with real local sockets. On a private copy of the 5,983 saved postings, every decision, location, pay label, experience value, section, duty and recruiter note matched the previous version. One pass took 7.5 seconds, down from 11.5. That is about a third less, short of the half this milestone aimed for. A save during a pass took 0.02 seconds. Before, it failed after 5.
 
 Simulated three nights with 30 fictional jobs each. A scorer frozen all night was restarted 16 times until 06:16 and the notice named the timeout. The previous version said "No matches today". A scorer that recovered at 03:00 saved 26 scores, up from 18. One posting that always froze cost two minutes and the other 29 were scored.
+
+**Live, 2026-12-25 16:20 PST.** Commit `271cb9e` runs in the service on schema 29 with every record count unchanged. Every live page opened without errors and both display fixes show. The first night on it is 2026-12-26.
