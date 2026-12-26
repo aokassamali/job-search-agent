@@ -284,6 +284,12 @@ def test_cli_and_nightly_source_configuration(sample_data, database, monkeypatch
     assert all(feeds_for(cfg,DAY+timedelta(days=i))[0].phrases[0] == "data analyst" for i in range(7))
     assert len({feeds_for(cfg,DAY+timedelta(days=i))[0].phrases[1] for i in range(7)}) == 7
     calls = []
+    elapsed = 0
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+    monkeypatch.setattr("jobagent.sources.common.time.monotonic", lambda: elapsed)
+    monkeypatch.setattr("jobagent.sources.common.time.sleep", sleep)
     def respond(req):
         calls.append(req)
         assert req.url.host == "himalayas.app"
@@ -294,6 +300,7 @@ def test_cli_and_nightly_source_configuration(sample_data, database, monkeypatch
     args = ["--data-dir", str(database.parent), "fetch","--source","himalayas","--config",str(cfg)]
     assert main(args) == main(args) == 0
     assert len(calls) == 2 and "downloaded 0 pages" in capsys.readouterr().out
+    assert elapsed == 1
 
 
 def test_scheduled_run_reports_completed_manual_pages(database, sample_data, monkeypatch):

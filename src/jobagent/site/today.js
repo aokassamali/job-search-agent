@@ -200,7 +200,10 @@ function earlierRow(job) {
   const row = button(el("span", "", el("strong", "", job.title), el("span", "company small muted", job.company)),
     () => selectPick(job.id), "line earlier-job");
   if (job.location) row.children[0].append(el("span", "small muted", job.location));
-  if (job.secondLook) row.children[0].append(secondLook(job));
+  if (job.secondLook) {
+    if (job.location) row.children[0].append(el("br"));
+    row.children[0].append(secondLook(job));
+  }
   row.append(el("span", "small muted", note), el("span", "open-label small", "Open"));
   return focusScope(row, "pick", job.id);
 }
@@ -285,6 +288,8 @@ function joinPlaces(lines) {
   return result;
 }
 function displaySections(sections) {
+  const clean = line => line.replace(/(?<=:)\s+\*\*(?!\S)|(?<!\w)\*\*(?=\S)|(?<=\S)\*\*(?!\w)/g, "");
+  sections = sections.map(s => ({...s, heading: clean(s.heading), lines: s.lines.map(clean)}));
   let left = footerStart(sections.flatMap(s => s.heading ? [s.heading, ...s.lines] : s.lines));
   const result = [];
   for (const section of sections) {

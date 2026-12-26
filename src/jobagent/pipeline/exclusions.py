@@ -69,6 +69,10 @@ class Exclusions:
         self.contains = tuple(f" {words(n)} " for g in groups for n in g.contains)
         self.patterns = [(index, decisive, *_pattern(phrase)) for index, g in enumerate(groups)
                          for decisive, phrases in ((True, g.decisive), (False, g.phrases)) for phrase in phrases]
+        self.by_key = {}
+        for i, (_, _, keys, _) in enumerate(self.patterns):
+            for key in keys:
+                self.by_key.setdefault(key, []).append(i)
 
     def check(self, company, title="", text=""):
         if self is EMPTY:
@@ -83,14 +87,24 @@ class Exclusions:
             return _CLEAR
         body = title + "\n" + text
         lower = body.lower()
-        candidates = [(i, decisive, pattern) for i, decisive, keys, pattern in self.patterns
-                      if any(key in lower for key in keys)]
-        if not candidates:
+        # Look up each literal once, then keep the file order for overlapping mentions.
+        indices = {i for key, ids in self.by_key.items() if key in lower for i in ids}
+        if not indices:
             return _CLEAR
+        candidates = [self.patterns[i] for i in sorted(indices)]
         hits = {}
         first = ""
         for sentence in _SENTENCE.split(body):
-            for group, decisive, pattern in candidates:
+            lower = sentence.lower()
+            # Unicode case-insensitive regexes can match where lower() differs, e.g. kit and KİT.
+            plain = sentence.lstrip(" •▪●◦–—").isascii()
+            for group, decisive, keys, pattern in candidates:
+                if plain:
+                    for key in keys:
+                        if not key.isascii() or key in lower:
+                            break
+                    else:
+                        continue
                 if not (match := pattern.search(sentence)):
                     continue
                 if _SKIP.search(sentence):
@@ -109,7 +123,7 @@ class Exclusions:
 EMPTY = Exclusions([])
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=1)
 def _compile(raw):
     groups = _File.model_validate_json(raw).groups
     return Exclusions(groups) if groups else EMPTY
@@ -120,6 +134,7 @@ def load(db_path: Path) -> Exclusions:
     try:
         return _compile(path.read_bytes())
     except FileNotFoundError:
+        _compile.cache_clear()
         return EMPTY
     except ValidationError as exc:
         issue = exc.errors(include_input=False)[0]

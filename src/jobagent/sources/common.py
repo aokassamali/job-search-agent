@@ -78,9 +78,10 @@ class PublicBoardClient:
 def posting_objects(payload: object, *, wrapper: str | None = None) -> list[dict]:
     if wrapper is not None:
         payload = payload.get(wrapper) if isinstance(payload, dict) else None
-    if not isinstance(payload, list) or any(not isinstance(item, dict) for item in payload):
+    if not isinstance(payload, list):
         raise BoardFetchError("Unexpected job-list format")
-    return payload
+    # Preserve the row count for pagination and malformed-row reporting.
+    return [item if isinstance(item, dict) else {} for item in payload]
 
 
 def text(value: object) -> str:

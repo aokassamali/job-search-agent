@@ -180,6 +180,16 @@ def test_conditional_role_description_does_not_set_mode():
     assert arrangement("", "If this role is remote, travel is possible. This is a hybrid role.") == "hybrid"
 
 
+@pytest.mark.parametrize("body,mode", [
+    ("• Work with the office team.", None),
+    ("Two days per week in the office.", "hybrid"),
+    ("• One day in our offıce.", "hybrid"),
+    ("This is an on-ſite position.", "onsite"),
+])
+def test_office_mode_preserves_case_insensitive_schedule_matches(body, mode):
+    assert resolve_us("Chicago, IL", body).mode == arrangement("", body) == mode
+
+
 @pytest.mark.parametrize("label,start", [
     ("London, UK; Hybrid Indianapolis, IN", "Hybrid · Indianapolis, IN"),
     ("Toronto, Canada | Oakland / Charlotte", "Oakland, CA; Charlotte, NC"),

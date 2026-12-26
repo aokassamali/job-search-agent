@@ -153,6 +153,10 @@ def selection_rules(config_path: Path) -> SelectionRules:
     return SelectionRules(min_fit, min_alignment, keep_days, max_picks, stretch_rule(settings))
 
 
+def _blocked(text, assessment):
+    return selection_block(text, json.loads(assessment))
+
+
 def selection_pool(
     connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime, *, pick_date: str | None = None,
     blocked_links: list[sqlite3.Row] | None = None,
@@ -223,7 +227,7 @@ def selection_pool(
                 continue
             if row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
                 continue
-            if selection_block(row["raw_text"], json.loads(row["assessment"])):
+            if policy.posting_check(_blocked, row["raw_text"], row["assessment"]):
                 continue
             low_work, low_fit = row["work_alignment"] < _work_floor(row, policy, rules), row["fit"] < rules.fit
             if availability.current_check(row, now) and not _link_ok(row, policy, now, stretch=low_fit):
@@ -285,7 +289,7 @@ def _reserved_eligible(row, policy, rules, now, *, pending=True):
     scored_at = datetime.fromisoformat(row["scored_at"])
     if scored_at.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC.
         scored_at = scored_at.replace(tzinfo=UTC)
-    return (not row["acted"] and (row["delivered_at"] or not selection_block(row["raw_text"], json.loads(row["assessment"])))
+    return (not row["acted"] and (row["delivered_at"] or not policy.posting_check(_blocked, row["raw_text"], row["assessment"]))
             and row["work_alignment"] is not None and row["fit"] >= rules.fit
             and row["work_alignment"] >= _work_floor(row, policy, rules)
             and row["latest_track"] in {t.name for t in policy.tracks}
@@ -571,7 +575,7 @@ def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
     reason = row["reason"]
     assessment = json.loads(row["assessment"])
     if (not stretch and reason == (assessment.get("credential_block") or {}).get("reason")
-            and not selection_block(row["raw_text"], assessment)):
+            and not policy.posting_check(_blocked, row["raw_text"], row["assessment"])):
         reason = f"Nemotron match probability {assessment['match']:.1%}." if "match" in assessment else ""
     # This fallback means there was a single check and no specific evidence
     # pair to display. It is not confirmation of the full job requirements.

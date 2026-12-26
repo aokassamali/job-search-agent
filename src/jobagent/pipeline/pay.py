@@ -1,9 +1,9 @@
 """Normalize disclosed base pay to annual USD and screen it without asking the model."""
 from dataclasses import dataclass
-from functools import lru_cache
 import json
-from math import isclose, isfinite
+from math import isclose
 import re
+from sys import float_info
 
 from jobagent.pipeline.locations import classify_location
 from jobagent.pipeline.us_locations import Site, foreign, resolve_us, state_code, us_site
@@ -28,6 +28,7 @@ _CASH = re.compile(r"\b(?:ote|on[ -]target earnings|total (?:cash )?compensation
 _PAY = re.compile(r"\b(?:salary|wages?|base (?:pay|compensation|range)|pay (?:ranges?|rate)|hourly (?:pay|rate)|annual(?:ly)?|per year|per hour)\b", re.I)
 _FOREIGN = re.compile(r"(?:\b(?:CAD|AUD|NZD|SGD|HKD|MXN|EUR|GBP|INR|Canadian|Australian)\b|(?:CA|AU|NZ|HK|C|A)\$|[€£₹])", re.I)
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*[kK]?"
+_DIGIT = re.compile(r"\d")
 _USD = r"(?:US\s*\$|USD\s*\$?|\$)"
 _MONEY = re.compile(rf"(?<![\w.]){_USD}\s*(?P<low>{_NUMBER})"
                     rf"(?:\s*(?:[-–—]|\bto\b)\s*{_USD}?\s*(?P<high>{_NUMBER}))?", re.I)
@@ -75,10 +76,10 @@ def annual_band(low, high, currency, interval, region="", *, work_schedule="") -
             factor = 52 * hours[i]
         if value is None:
             endpoints.append(None)
-        elif type(value) in (int, float) and isfinite(value) and value > 0:
+        elif type(value) in (int, float) and 0 < (annual := value * factor) <= float_info.max:
             if hourly and value >= _HOURLY_SANITY_LIMIT:
                 return None
-            endpoints.append(round(value * factor, 2))
+            endpoints.append(round(annual, 2))
         else:
             return None
     low, high = endpoints
@@ -182,7 +183,6 @@ def _join_range(m):
     return f"{m['first']}-{m['second']} {unit or ''} "
 
 
-@lru_cache(maxsize=256)
 def text_bands(description: str, work_schedule: str = "", *, legacy_regions=False) -> tuple[Band, ...]:
     if "$" not in description and "USD" not in description.upper():
         return ()
@@ -192,6 +192,9 @@ def text_bands(description: str, work_schedule: str = "", *, legacy_regions=Fals
     for line in description.splitlines():
         line = base_pay_label(" ".join(line.split()))
         if not line:
+            continue
+        if not _DIGIT.search(line):
+            previous = line  # A pay or location label may precede the amount.
             continue
         line = _WORD_RANGE.sub(_join_range, line)
         amounts = list(_MONEY.finditer(line))

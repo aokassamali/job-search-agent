@@ -304,23 +304,37 @@ def _display(part, site, mode):
     return place
 
 
+@lru_cache(maxsize=4096)
+def _label_parts(label):
+    return tuple((p, us_site(p), arrangement(p, "")) for p in _options(label))
+
+
 def resolve_us(location: str | None, description: str, saved_mode=None) -> Workplace:
     """Accept any US office. Check remote eligibility separately."""
     label = location or ""
-    parts = [(p, us_site(p), arrangement(p, "")) for p in _options(label)]
+    parts = list(_label_parts(label))
     known = [s for _, s, _ in parts if s]
     # A foreign label cannot be overridden by US pay or a US headquarters.
     if not known and any(foreign(p) for p, _, _ in parts):
         return Workplace("outside", label)
 
     # Normalize country names in prose without promoting the pronoun "us".
-    text = re.sub(r"\b(?:[Uu]nited [Ss]tates(?: of [Aa]merica)?|U\.?S\.?(?:A\.?)?)(?!\w)", "US", description)
-    text = _CONDITIONAL.sub("", text)
-    mode = _description_mode(text)
-    nationwide = bool(_NATIONWIDE.search(text) or known and _NATIONAL_OFFER.search(text))
+    text = description
+    if "US" in text or "U.S" in text or "United" in text or "united" in text:
+        text = re.sub(r"\b(?:[Uu]nited [Ss]tates(?: of [Aa]merica)?|U\.?S\.?(?:A\.?)?)(?!\w)", "US", text)
+    lower = text.lower()
+    if "remote" in lower:
+        text = _CONDITIONAL.sub("", text)
+    tagged = any(m == "remote" for _, _, m in parts)
+    # An office mention alone only sets a mode in a "days in the office" schedule.
+    office_days = " day" in lower and ("office" in lower or not text.isascii())
+    mode = None
+    if ("remote" in lower or "hybrid" in lower or "site" in lower or office_days
+            or (not text.isascii() and _OFFICE.search(text))):
+        mode = _description_mode(text)
+    nationwide = (tagged or "remote" in lower) and bool(_NATIONWIDE.search(text) or known and _NATIONAL_OFFER.search(text))
     if not mode and nationwide and _REMOTE.search(text):
         mode = "remote"
-    tagged = any(m == "remote" for _, _, m in parts)
     remote = mode == "remote" or tagged
     residence = _residence(label, text) if remote else None
     # A plain city is an office unless the role is explicitly remote-only

@@ -15,7 +15,7 @@ from jobagent.sources.common import (
 _PAGE_SIZE = 100
 
 
-def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
+def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting | None]:
     url = f"https://api.lever.co/v0/postings/{board.slug}"
     postings = []
     seen_pages = set()
@@ -28,7 +28,11 @@ def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
         if page_ids in seen_pages:
             raise BoardFetchError("Lever returned a repeated page")
         seen_pages.add(page_ids)
-        postings.extend(_parse(job) for job in page)
+        for job in page:
+            try:
+                postings.append(_parse(job))
+            except (ValueError, TypeError, OverflowError):
+                postings.append(None)
         if len(page) < _PAGE_SIZE:
             return postings
         offset += len(page)

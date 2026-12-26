@@ -2,12 +2,14 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 import json
+import sqlite3
 
 import httpx
 import pytest
 
 from jobagent.cli import main
 from jobagent.db import connect_db, database_counts, initialize_db, save_jobs
+from jobagent.pipeline import fetch
 from jobagent.pipeline.fetch import boards_for_night, ingest_boards
 from jobagent.pipeline.normalize import normalize_posting
 from jobagent.scheduler import Pipeline
@@ -190,7 +192,7 @@ def test_dedupe_uses_url_or_normalized_company_title_and_locations(database):
     assert database_counts(database)["jobs"] == 2
 
 
-@pytest.mark.parametrize("response_type", ["unavailable", "invalid-json"])
+@pytest.mark.parametrize("response_type", ["unavailable", "invalid-json", "decode", "rejected"])
 def test_failed_board_preserves_other_results(sample_data, postings, tmp_path, response_type):
     boards = load_boards(sample_data / "companies.yaml")
     path = tmp_path / "agent.db"
@@ -200,15 +202,68 @@ def test_failed_board_preserves_other_results(sample_data, postings, tmp_path, r
             return httpx.Response(200, json=[_lever_job(postings[2])])
         if response_type == "unavailable":
             return httpx.Response(503)
+        if response_type == "decode":
+            raise TypeError("private row")
+        if response_type == "rejected":
+            return httpx.Response(200, json={"jobs": [{"title": "private row", "url": postings[0]["url"]}]})
         return httpx.Response(200, text="not JSON")
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         results = ingest_boards(path, [boards[0], boards[2]], PublicBoardClient(client, interval_seconds=0))
 
-    assert results[0].error
+    assert results[0].error and "private row" not in results[0].error
+    if response_type == "rejected":
+        assert results[0].fetched == results[0].malformed == 1
     assert results[1].error is None
     assert results[1].inserted == 1
     assert database_counts(path)["jobs"] == 1
+
+
+@pytest.mark.parametrize("pay", [{"compensationTiers": 1}, {"compensationTiers": [{"components": 1}]},
+                                 {"summaryComponents": 1},
+                                 {"summaryComponents": [dict(compensationType="Salary", interval="Monthly",
+                                                             currencyCode="USD", minValue=1e308)]},
+                                 {"summaryComponents": [dict(compensationType="Salary", interval="Year",
+                                                             currencyCode="USD", minValue=10**500)]}])
+def test_bad_optional_pay_keeps_job_and_later_board(database, postings, sample_data, pay):
+    boards = load_boards(sample_data / "companies.yaml")
+    def respond(request):
+        if request.url.host == "api.ashbyhq.com":
+            row = dict(title="Analyst", jobUrl=postings[0]["url"], compensation=pay)
+        else:
+            row = dict(title="Scientist", absolute_url=postings[1]["url"])
+        return httpx.Response(200, json={"jobs": [row]})
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        results = ingest_boards(database, [boards[-1], boards[0]], PublicBoardClient(client))
+    assert [(r.inserted, r.malformed, r.error) for r in results] == [(1, 0, None)] * 2
+    with connect_db(database) as db:
+        assert db.execute("SELECT salary_bands FROM jobs WHERE title='Analyst'").fetchone() == ("[]",)
+
+
+def test_bad_rows_do_not_lose_valid_duplicates_or_hide_database_errors(database, postings, monkeypatch):
+    board = Board("Example", "lever", "example")
+    def respond(request):
+        broken = dict(_lever_job(postings[1]), descriptionPlain="", description="&#" + "9"*5000 + ";")
+        unencodable = dict(_lever_job(postings[2]), text="private \ud800 row")
+        rows = [17, {"text": "private row"}, broken, unencodable, _lever_job(postings[0])]
+        return httpx.Response(200, text=json.dumps(rows))
+    def normalize(board, posting):
+        if posting.title == "private row":
+            raise ValueError(posting.title)
+        return normalize_posting(board, posting)
+    monkeypatch.setattr(fetch, "normalize_posting", normalize)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        client = PublicBoardClient(http, interval_seconds=0)
+        for inserted in (1, 0):
+            result, = ingest_boards(database, [board], client)
+            assert result.error is None
+            assert (result.fetched, result.malformed, result.inserted) == (5, 4, inserted)
+            assert result.duplicates == 1 - inserted
+        def fail(*args):
+            raise sqlite3.OperationalError("write failed")
+        monkeypatch.setattr(fetch, "save_jobs", fail)
+        with pytest.raises(sqlite3.OperationalError):
+            ingest_boards(database, [board], client)
 
 
 def test_lever_pagination(sample_data, postings, monkeypatch):

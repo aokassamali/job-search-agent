@@ -5,12 +5,20 @@ from jobagent.sources.boards import Board
 from jobagent.sources.common import PublicBoardClient, RawPosting, html_to_text, posting_objects, text
 
 
-def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
+def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting | None]:
     url = f"https://boards-api.greenhouse.io/v1/boards/{board.slug}/jobs"
     postings = []
     for job in posting_objects(client.get_json(url, content="true", pay_transparency="true"), wrapper="jobs"):
         location = job.get("location")
-        description = html_to_text(text(job.get("content")))
+        try:
+            description = html_to_text(text(job.get("content")))
+        except (ValueError, OverflowError):
+            postings.append(None)
+            continue
+        try:
+            pay = _pay_ranges(job.get("pay_input_ranges"), description)
+        except (ValueError, OverflowError):
+            pay = None
         postings.append(
             RawPosting(
                 title=text(job.get("title")),
@@ -18,7 +26,7 @@ def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
                 description=description,
                 locations=(text(location.get("name")),) if isinstance(location, dict) else (),
                 published_at=text(job.get("first_published")),
-                salary_bands=_pay_ranges(job.get("pay_input_ranges"), description),
+                salary_bands=pay,
             )
         )
     return postings

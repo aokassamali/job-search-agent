@@ -22,7 +22,7 @@ from jobagent.sources.boards import Board
 from jobagent.sources.common import BoardFetchError, RawPosting
 from jobagent.sources.hiringcafe_mcp import (
     ENDPOINT, MAX_DETAILS_PER_DAY, MAX_REQUESTS_PER_DAY, HiringCafeClient, HiringCafeFeed, Search, detail_posting,
-    search_ids, searches_for,
+    search_hits, searches_for,
 )
 
 
@@ -339,16 +339,16 @@ def test_budget_includes_handshake_and_is_atomic_before_concurrent_network_calls
 def test_search_uses_complete_page_and_rejects_truncated_or_inconsistent_cards():
     cards = {"hiringcafe.com/job-cards": {"returned": 4, "jobs": [{"id": "a"}]}}
     result = {**search_page("a", "b", "c", "d"), "_meta": cards}
-    assert search_ids(result, 5) == ["a", "b", "c", "d"]
-    assert search_ids(result, 2) == ["a", "b"]
-    assert search_ids(search_page("a", "a", "b"), 5) == ["a", "b"]
-    assert search_ids(content("## HiringCafe job results (showing 1 of 1 match)\n\n### [A](url)\n**C**\n- **Job ID:** a"), 1) == ["a"]
+    assert list(search_hits(result, 5)) == ["a", "b", "c", "d"]
+    assert list(search_hits(result, 2)) == ["a", "b"]
+    assert list(search_hits(search_page("a", "a", "b"), 5)) == ["a", "b"]
+    assert list(search_hits(content("## HiringCafe job results (showing 1 of 1 match)\n\n### [A](url)\n**C**\n- **Job ID:** a"), 1)) == ["a"]
     with pytest.raises(BoardFetchError, match="incomplete"):
-        search_ids({"_meta": cards}, 5)
+        search_hits({"_meta": cards}, 5)
     cards["hiringcafe.com/job-cards"]["returned"] = 1
-    assert search_ids({"_meta": cards}, 5) == ["a"]
+    assert list(search_hits({"_meta": cards}, 5)) == ["a"]
     with pytest.raises(BoardFetchError, match="incomplete"):
-        search_ids({**content("## HiringCafe job results (showing 4 of 5 matches)"), "_meta": cards}, 5)
+        search_hits({**content("## HiringCafe job results (showing 4 of 5 matches)"), "_meta": cards}, 5)
 
 
 def test_discovery_saves_all_ids_before_details_and_resumes_newest_first_across_days(database, monkeypatch):

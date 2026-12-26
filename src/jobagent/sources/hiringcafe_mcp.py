@@ -369,10 +369,6 @@ def search_hits(result: dict, limit: int, *, previews=None) -> dict[str, str | N
     raise BoardFetchError("Unrecognized or incomplete HiringCafe search results")
 
 
-def search_ids(result: dict, limit: int) -> list[str]:
-    return list(search_hits(result, limit))
-
-
 def detail_posting(result: dict, external_id: str) -> tuple[str, RawPosting]:
     sections = re.split(r"(?im)^## Full description[ \t]*\r?$", _text(result), maxsplit=1)
     if len(sections) != 2 or not sections[1].strip():

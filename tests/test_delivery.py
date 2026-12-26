@@ -242,6 +242,33 @@ def test_follow_up_only_mentions_owner(database, morning, add):
     assert post.mentions.to_dict() == {"parse": [], "users": [101]}
 
 
+@pytest.mark.parametrize("case", ["stretch", "follow-up", "unverified"])
+def test_failed_board_waits_only_when_nothing_can_go_out(database, morning, add, monkeypatch, case):
+    tick, channel = morning
+    add(fit=5 if case == "follow-up" else 6)
+    if case == "follow-up":
+        reminder(database, 1)
+    if case == "unverified":
+        from jobagent.pipeline import availability
+        monkeypatch.setattr(availability, "probe", lambda url, *a: availability.Availability("unverified", "HTTP 403", url))
+    def fetch(db, boards):
+        return [FetchResult(Board("Healthy", "ashby", "good")), FetchResult(boards[0], error="HTTP 503")]
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", fetch)
+    seven = NOW.astimezone(SETTINGS.zone).replace(hour=7)
+    assert not tick(seven - timedelta(hours=5)) and not channel.posts
+    assert not tick(seven)
+    stages = read_stages(database, DAY)
+    assert "Fixture (HTTP 503)" in stages["health"].counts["summary"]
+    if case == "unverified":
+        assert not channel.posts and "post" not in stages
+        return
+    post, = channel.posts
+    expected = "1 stretch is ready." if case == "stretch" else "1 follow-up due."
+    assert post.content.startswith("<@101> " + expected)
+    assert stages["post"].counts["stretches"] == (case == "stretch")
+    assert not tick(NOW) and channel.posts == [post]
+
+
 @pytest.mark.parametrize("fits, due, extra", [
     ([], False, ""),
     ([5], True, " 1 follow-up due."),

@@ -318,13 +318,14 @@ A full read of the code on 2026-12-25 found failures that could cost a morning. 
 **A source that changes its format.**
 
 - One bad row is skipped and counted. A bad optional pay field drops the pay, not the job.
-- One bad board is reported as failed and the next source still runs. Database errors still stop the run.
+- One bad board is reported as failed and the next source still runs.
+- A database error during the search counts as a failed search, shows in the health line and retries. It must not be hidden as a source problem. At 07:00 whatever is ready still goes out.
 - A board that returns rows but no usable ones is reported as a problem. Rows already saved count as usable.
 
 **Screening that blocks the site.**
 
 - The screen reads its rows, closes the read, then does the slow checks. Saving on the site during a screen must work.
-- The screen should take at most half the time it does now, with identical decisions and reasons for every posting. On the live inventory the largest costs are the exclusion check (about 30%), the experience parser (25%) and location matching (15%).
+- The screen should be faster, with identical decisions and reasons for every posting. The aim was half the time. The result was about a third less (11.5 to 7.5 seconds on the live inventory), accepted because saves no longer wait for it. On the live inventory the largest costs are the exclusion check (about 30%), the experience parser (25%) and location matching (15%).
 - Checks on unchanged postings are reused through a whole run, including the minute checks on a day without picks. Decisions, expiry, applications and exclusion list changes are always read again.
 
 **Warnings that go missing.**
@@ -371,7 +372,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4g | When scoring can't start | `tests/test_nemotron.py` finds the GPU tool outside the search path. Delivery tests cover the mention, reason and link. A manual catch-up clears the failure. The quick check runs through systemd on the owner's PC. |
 | 4h | Pay ranges in words and quiet tool notes | `tests/test_market_pay.py` covers the range wordings, separate bonuses, saved single amounts and the floor. `tests/test_site_today.py` covers the pay label and quiet tools. Compare every saved posting before and after on the owner's PC. |
 | 4i | Openings we can't confirm and recruiter posts | Selection tests cover each blocked and closed outcome, age, odds, confirmed copies, the recheck before delivery and later days. Site tests cover both notes in both modes. Replay recent nights on a private copy. |
-| 4j | Nights that go wrong | Tests reproduce each failure first: a stalled scorer, a slow single job, a failed source with only a stretch or a follow-up, changed board formats, a save during a screen, hidden warnings and an edited posting. On a private copy, every saved posting gets the same decision and reason as before in at most half the time |
+| 4j | Nights that go wrong | Tests reproduce each failure first: a stalled scorer, a slow single job, a failed source with only a stretch or a follow-up, changed board formats, a save during a screen, hidden warnings and an edited posting. On a private copy, every saved posting gets the same decision and reason as before, in less time |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

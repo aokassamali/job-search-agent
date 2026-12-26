@@ -16,6 +16,7 @@ from jobagent.sources.hiringcafe_mcp import DetailBudgetReached, HiringCafeClien
 
 
 _FETCHERS = {"greenhouse": greenhouse.fetch, "lever": lever.fetch, "ashby": ashby.fetch}
+_FORMAT_ERRORS = (TypeError, ValueError, LookupError, AttributeError, OverflowError, RecursionError)
 
 
 @dataclass(frozen=True)
@@ -164,14 +165,30 @@ def ingest_boards(db_path: Path, boards: list[Board], client: PublicBoardClient)
             continue
         try:
             postings = _FETCHERS[board.ats](board, client)
+            if not isinstance(postings, list):
+                raise BoardFetchError("Unexpected job-list format")
         except BoardFetchError as error:
             results.append(FetchResult(board=board, error=str(error)))
             continue
+        except _FORMAT_ERRORS:
+            results.append(FetchResult(board=board, error="Unexpected board response format"))
+            continue
         jobs = []
         for posting in postings:
-            job = normalize_posting(board, posting)
-            if job is not None:
-                jobs.append(job)
+            if posting is None:
+                continue
+            try:
+                job = normalize_posting(board, posting)
+                if job is None:
+                    continue
+                # JSON may contain unpaired surrogates that SQLite cannot store.
+                for value in vars(job).values():
+                    if isinstance(value, str):
+                        value.encode("utf-8")
+            except _FORMAT_ERRORS:
+                continue
+            jobs.append(job)
         inserted = save_jobs(db_path, jobs)
-        results.append(FetchResult(board, len(postings), inserted, len(postings) - len(jobs)))
+        error = "No usable postings in board response" if postings and not jobs else None
+        results.append(FetchResult(board, len(postings), inserted, len(postings) - len(jobs), error))
     return results

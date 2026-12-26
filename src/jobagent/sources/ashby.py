@@ -5,7 +5,7 @@ from jobagent.sources.boards import Board
 from jobagent.sources.common import PublicBoardClient, RawPosting, html_to_text, office_locations, posting_objects, remote_locations, text
 
 
-def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
+def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting | None]:
     url = f"https://api.ashbyhq.com/posting-api/job-board/{board.slug}"
     postings = []
     for job in posting_objects(client.get_json(url, includeCompensation="true"), wrapper="jobs"):
@@ -17,7 +17,11 @@ def fetch(board: Board, client: PublicBoardClient) -> list[RawPosting]:
         secondary = job.get("secondaryLocations")
         if isinstance(secondary, list):
             locations.extend(_location(item, remote) for item in secondary if isinstance(item, dict))
-        description = text(job.get("descriptionPlain")) or html_to_text(text(job.get("descriptionHtml")))
+        try:
+            description = text(job.get("descriptionPlain")) or html_to_text(text(job.get("descriptionHtml")))
+        except (ValueError, OverflowError):
+            postings.append(None)
+            continue
         pay = None
         if job.get("shouldDisplayCompensationOnJobPostings") is not False:
             schedule = text(job.get("employmentType")) + "\n" + description
@@ -64,11 +68,13 @@ def _pay_ranges(compensation, schedule: str) -> str | None:
     if not isinstance(compensation, dict):
         return None
     groups = compensation.get("compensationTiers") or [{"components": compensation.get("summaryComponents")}]
+    if not isinstance(groups, list):
+        return None
     bands = []
     for tier in groups:
-        if not isinstance(tier, dict):
+        if not isinstance(tier, dict) or not isinstance(tier.get("components"), list):
             continue
-        for item in tier.get("components") or []:
+        for item in tier["components"]:
             if isinstance(item, dict) and item.get("compensationType") == "Salary":
                 bands.append(annual_band(item.get("minValue"), item.get("maxValue"),
                                          item.get("currencyCode"), item.get("interval"), tier.get("title"),

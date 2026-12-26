@@ -1,13 +1,17 @@
 """Private employer rules tested only with fictional companies and postings."""
 from datetime import timedelta
+from itertools import product
 import json
+import re
 from types import SimpleNamespace
+from unicodedata import combining, normalize
+from unittest.mock import Mock
 
 import pytest
 
 from jobagent import today, tracking
 from jobagent.db import connect_db, save_job_score, save_jobs
-from jobagent.pipeline import contacts, exclusions, fetch, reviews
+from jobagent.pipeline import contacts, exclusions, fetch, filters, reviews, selection
 from jobagent.pipeline.coverage import show_coverage
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.fetch import boards_for_night, ingest_boards
@@ -87,6 +91,101 @@ def test_posting_text(rules, body, blocked, mention):
     assert rules.check(None, "", body) == exclusions.Match(blocked, mention)
     assert rules.check("Juniper Staffing", "", body) == exclusions.Match(blocked, mention)
     assert rules.check("Widget Credit Union", "", body) == exclusions.Match()
+
+
+def test_exclusion_patterns_skip_unrelated_sentences(rules, monkeypatch):
+    patterns = [(group, decisive, keys, Mock(wraps=pattern))
+                for group, decisive, keys, pattern in rules.patterns]
+    monkeypatch.setattr(rules, "patterns", patterns)
+    body = "Review factory schedules. " + "Analyze product metrics. " * 80 + "Manage assembly work."
+    assert rules.check("Orchard", "Analyst", body) == exclusions.Match()
+    assert sum(pattern.search.call_count for *_, pattern in patterns) <= 2
+
+
+def test_generated_matches_and_reminder_text_agree_with_original_screen(database):
+    groups = [
+        dict(RULES["groups"][0], phrases=[["WDG", "widget factory"], "factory", "kit", "c++", "a.b"]),
+        dict(RULES["groups"][1], phrases=["widget", "factory floor", "kit maker", "ſun"]),
+    ]
+    install(database, {"groups": groups})
+    rules = exclusions.load(database)
+    # Reference implementation before the speedup, including the old literal prefilter.
+    patterns = []
+    for index, group in enumerate(groups):
+        for field in ("decisive", "phrases"):
+            for phrase in group.get(field, []):
+                aliases = phrase if isinstance(phrase, list) else [phrase]
+                keys = [max(a.lower().split(), key=len) for a in aliases]
+                alternatives = []
+                for alias in aliases:
+                    literal = r"\s+".join(map(re.escape, alias.split()))
+                    alternatives.append(literal if alias != alias.lower() else f"(?i:{literal})")
+                pattern = re.compile(r"(?<!\w)(?:" + "|".join(alternatives) + r")(?!\w)")
+                patterns.append((index, field, keys, pattern))
+
+    def words(value):
+        folded = normalize("NFKD", value.casefold())
+        plain = "".join(char for char in folded if not combining(char))
+        return " ".join(re.findall(r"[^\W_]+", plain))
+
+    names = {exclusions._name(words(n)) for g in groups for n in g["names"]}
+    exceptions = {exclusions._name(words(n)) for g in groups for n in g.get("except", [])}
+    contains = [f" {words(n)} " for g in groups for n in g["contains"]]
+
+    def original(company, title, text):
+        full = words(exclusions.display_label(company))
+        name = exclusions._name(full)
+        if name in exceptions:
+            return exclusions.Match()
+        if name in names or any(part in f" {full} " for part in contains):
+            return exclusions.Match(True)
+        body = title + "\n" + text
+        lower, hits, first = body.lower(), {}, ""
+        for sentence in exclusions._SENTENCE.split(body):
+            if exclusions._SKIP.search(sentence):
+                continue
+            for group, field, keys, pattern in patterns:
+                if not any(k in lower for k in keys) or not (m := pattern.search(sentence)):
+                    continue
+                first = first or m[0]
+                previous, count = hits.get(group, (pattern, 0))
+                count += len(pattern.findall(sentence))
+                if field == "decisive" or previous != pattern or count >= 3:
+                    return exclusions.Match(True)
+                hits[group] = pattern, count
+        return exclusions.Match(mention=first)
+
+    phrases = ["Widget\tFACTORY", "factory floor", "WDG", "wdg", "kit", "KİT", "kıt", "kit maker",
+               "C++", "A.B", "WX/QZ", "wx/qz", "widget-factory", "ſun", "SUN"]
+    for phrase, other, (left, right) in product(phrases, phrases, [
+        ("", ""), ("(", "),"), ("_", ""), ("x", ""), ("", "2"), ("é", "!"), ("Benefits ", "."),
+    ]):
+        body = f"{left}{phrase}{right} {other}. {other}"
+        for company, title in [("Orchard", ""), ("Orchard", phrase), ("Éxample Widgets LLC", ""),
+                               ("Widget-Works Inc", ""), ("Widget Credit Union", "")]:
+            assert rules.check(company, title, body) == original(company, title, body), (company, title, body)
+
+
+def test_screen_reuses_exclusion_checks_until_file_changes(agent, rules, monkeypatch):
+    pipe, _ = agent
+    add_local(pipe, "Cedar", scored=True)
+    calls = []
+    blocks = []
+    monkeypatch.setattr(selection, "selection_block", lambda *args: blocks.append(args))
+    check = exclusions.Exclusions.check
+    def count(self, *args):
+        calls.append(args)
+        return check(self, *args)
+    monkeypatch.setattr(exclusions.Exclusions, "check", count)
+    with filters.filter_session():
+        for _ in range(2):
+            assert pipe.vacancies(NOW)[1] == 1
+        assert len(calls) == len(blocks) == 1
+        install(pipe.db, {"groups": [dict(RULES["groups"][0], names=["Cedar"])]})
+        assert pipe.vacancies(NOW)[1] == 0
+        install(pipe.db)
+        assert pipe.vacancies(NOW)[1] == 1
+        assert len(calls) == 3 and len(blocks) == 2
 
 
 def test_missing_and_updated_file(database):

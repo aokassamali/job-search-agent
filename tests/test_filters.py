@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import json
+import weakref
 
 import pytest
 
@@ -51,6 +52,19 @@ def test_filter_cache_is_run_scoped_and_never_reuses_actions_age_or_changed_post
         assert len(calls) == 4
     assert evaluate_job(job, policy, cutoff=CUTOFF).eligible
     assert len(calls) == 5
+
+
+def test_finished_screen_releases_posting_body(stored_job, policy):
+    class Body(str):
+        pass
+
+    text = Body("Analyze experiments. The annual salary is $105,000.")
+    ref = weakref.ref(text)
+    with filters.filter_session():
+        job = replace(stored_job, posting=replace(stored_job.posting, raw_text=text))
+        assert evaluate_job(job, policy, cutoff=CUTOFF).eligible
+    del job, text
+    assert ref() is None
 
 
 @pytest.mark.parametrize(
@@ -160,7 +174,7 @@ def test_duties_can_add_business_track_with_or_without_a_title_match(stored_job,
         ),
         (
             "Growth Insights Specialist", "Remote, United States",
-            "Analyze customer behavior through cohort analysis.\nDefine event instrumentation.",
+            " • Analyze customer behavior through cohort analysis.\n• Define event instrumentation.",
             "eligible", ("da",),
         ),
         (
@@ -280,6 +294,8 @@ def test_default_age_is_30_days_and_legacy_radius_still_works(policy):
     ("Requirements\n5+ years of experience.", True),
     ("Requirements\n5-8 years of experience.", True),
     ("Requirements\n7+ years of experience.", False),
+    ("Requirements\n**Seven** YRS in analytics.", False),
+    ("Requirements\n6+ ye**ars of experience.", False),
     ("Requirements\n8+ years of experience.", False),
     ("7+ years preferred", True),
     ("Qualifications\n5–7 years of experience in analytics.", True),
