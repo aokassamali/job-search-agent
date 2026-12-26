@@ -1042,6 +1042,7 @@ Simulated three nights with 30 fictional jobs each. A scorer frozen all night wa
 - Ran `pytest -q tests/test_contacts.py tests/test_contact_contracts.py tests/test_contact_ranking.py` offline. The new cases exposed 24 failures before the fix. All 95 tests passed afterward. `git diff --check` passed.
 - `tests/contact_scenarios.py` produced identical output before and after across 40 jobs and 116 requests. Both runs returned 25 useful contacts, 24 preferred first choices, 16 abstentions and six shared affiliations.
 - Corrected Monid search titles split before the last spaced em dash. All 102 contact tests passed and the 40 scenario totals stayed unchanged.
+- Added support for Monid's verified email with a matching employer name and exact domain. All 119 contact tests passed offline and the 40 scenario totals stayed unchanged.
 
 **Reviewed, 2026-12-26.** All 2,445 tests passed with real local sockets. One real search saved from the owner's PC was replayed through the new code. Exa returned eight people and four became usable. All eight had been rejected before. Two of the ten Monid people had a split headline and now show the right employer. With a past job renamed to one of the owner's employers, each of the four usable people reached the card with that employer listed. A company with a similar name did not match. The scorer reads the same profile with and without the new field.
 

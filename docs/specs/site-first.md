@@ -193,11 +193,12 @@ The card shows name, role, company, why this person, any shared background, Link
 
 ### Contacts that show up
 
-From 2026-12-23 to 2026-12-26, one of the 12 delivered picks had a suggested person. A live check on 2026-12-26 found three faults behind the empty cards.
+From 2026-12-23 to 2026-12-26, one of the 12 delivered picks had a suggested person. A live check on 2026-12-26 found four faults behind the empty cards and missing emails.
 
 - **The wait was too short.** Monid runs took 5.4 and 6.4 seconds against a six-second limit. Allow 20 seconds for a Monid run and its status checks. Keep six seconds for the catalog, inspection and Exa requests. Request caps, free-price checks and the 60-second wait before the morning notice stay as they are. A lookup still running after that wait continues and saves its result.
 - **Exa's dates were not read.** Exa returns work and school entries with `dates: {"from": "2021-09-01", "to": null}`. The reader only knew `start` and `end`, so it found no current job and dropped every person. Read both spellings. A start with an explicit null end is current. A start alone is still not evidence of a current job.
 - **Monid splits some headlines in the wrong place.** For “Manager - Risk Analytics — Example”, it returns the title “Manager” and the company “Risk Analytics — Example”. When the company contains a spaced em dash, the part after the last one is the employer and the rest belongs to the title. Both the row and any matching Exa record then agree on the employer. Leave every other row unchanged.
+- **Verified work emails were not recognized.** Monid returns `{"email": …, "verified": true, "employer": {"name": …, "domain": …}}`. The reader wanted a `workEmail` field and a domain that spells out the whole company name. Also accept an `email` marked verified when the provider's employer name matches the company on the job and its employer domain equals the address's domain. A subdomain does not count as equal. Personal mail services, conflicting flags, another person's profile and several matching records are still refused.
 - An end date after the day of the lookup is not a finished job or a finished degree. A dated school entry with a null end is not a finished degree. Undated school entries keep the current rules.
 
 **Past employers.** The private profile can list them at the top level, next to `education`:

@@ -13,6 +13,8 @@ WEIGHTS = {"team": 30, "function": 20, "hiring": 15, "shared": 15, "evidence": 1
 LEAD = re.compile(r"\b(head|manager|director|lead|leader|vp|vice president|chief)\b", re.I)
 RECRUIT = re.compile(r"\b(recruit\w*|talent acquisition|talent partner)\b", re.I)
 EXEC = re.compile(r"\b(founder|cofounder|ceo|chief executive|president|owner)\b", re.I)
+PERSONAL_MAIL = {"gmail", "icloud", "proton", "protonmail", "hotmail", "outlook",
+                 "aol", "live", "yahoo", "mail", "fastmail", "gmx"}
 
 
 @dataclass(frozen=True)
@@ -47,28 +49,42 @@ def opening_key(row):
 
 def work_email(output, url, employer):
     records = rows(output)
-    for item in records:
-        if len(records) > 1 and profile(item) != url:
-            continue
-        if any(k in item for k in ("url", "linkedin", "linkedinUrl", "linkedin_url", "profileUrl",
-                                    "profile_url", "linkedinProfileUrl")) and profile(item) != url:
-            continue
-        addr = text(item, "workEmail", "work_email")
-        if not addr and text(item, "emailType", "email_type").lower() in ("professional", "work", "business"):
-            addr = text(item, "email")
-        flags = [item[k] for k in ("verified", "emailVerified", "email_verified") if k in item]
-        status = text(item, "emailStatus", "email_status", "status").lower()
-        if any(x is not True for x in flags) or status not in ("", "verified") or not (flags or status):
-            continue
-        org = text(item, "company", "companyName", "currentCompany")
-        if text(item, "emailType", "email_type").lower() in ("personal", "private"):
-            continue
-        match = re.fullmatch(r"[a-z0-9][a-z0-9.+_-]{0,63}@([a-z0-9-]+)\.[a-z]{2,12}", addr.lower())
-        if (match and valid_email(addr) and (not org or company(org) == company(employer))
-                and company(match[1]) == company(employer)
-                and match[1] not in {"gmail", "icloud", "proton", "protonmail", "hotmail", "outlook",
-                                     "aol", "live", "yahoo", "mail", "fastmail", "gmx"}):
-            return addr
+    if len(records) > 1:
+        records = [item for item in records if profile(item) == url]
+    if len(records) != 1:
+        return ""
+    item = records[0]
+    if any(k in item for k in ("url", "linkedin", "linkedinUrl", "linkedin_url", "profileUrl",
+                                "profile_url", "linkedinProfileUrl")) and profile(item) != url:
+        return ""
+    work = text(item, "workEmail", "work_email")
+    addr = work or text(item, "email")
+    kind = text(item, "emailType", "email_type").lower()
+    flags = [item[k] for k in ("verified", "emailVerified", "email_verified") if k in item]
+    status = text(item, "emailStatus", "email_status", "status").lower()
+    if any(x is not True for x in flags) or status not in ("", "verified") or not (flags or status):
+        return ""
+    org = text(item, "company", "companyName", "currentCompany")
+    if kind in ("personal", "private") or (org and company(org) != company(employer)):
+        return ""
+    match = re.fullmatch(r"[a-z0-9][a-z0-9.+_-]{0,63}@([a-z0-9.-]+\.[a-z]{2,12})", addr.lower())
+    if not match or not valid_email(addr):
+        return ""
+    domain = match[1]
+    labels = domain.split(".")
+    if PERSONAL_MAIL.intersection(labels[:-1]):
+        return ""
+    if ((work or kind in ("professional", "work", "business")) and len(labels) == 2
+            and company(labels[0]) == company(employer)):
+        return addr
+    # Monid can attest a shorter domain explicitly for its generic email field.
+    details = item.get("employer")
+    if work or not flags or not isinstance(details, dict):
+        return ""
+    host = details.get("domain")
+    if (isinstance(host, str) and host.isascii() and host.lower() == domain
+            and company(text(details, "name")) == company(employer)):
+        return addr
     return ""
 
 

@@ -67,7 +67,7 @@ def lookup(path, handler, ids=(1,), now=NOW):
         return contacts.research(path, ids, ZONE, client=client, clock=lambda: now)
 
 
-def transport(calls, *, price=FREE, results=(ROLE,), email=WORK, catalog=ENDPOINTS):
+def transport(calls, *, price=FREE, results=(ROLE,), email=WORK, catalog=ENDPOINTS, company="Example"):
     def respond(request):
         body = json.loads(request.content)
         assert "PRIVATE_SENTINEL" not in str(body)
@@ -89,12 +89,24 @@ def transport(calls, *, price=FREE, results=(ROLE,), email=WORK, catalog=ENDPOIN
                 "input": {"body": {"properties": {k: {"type": "string"} for k in keys}, "required": keys}}})
         assert path == "/v1/run"
         if body["endpoint"] == SEARCH:
-            assert body["input"] == {"company": "Example", "title": "data science"}
+            assert body["input"] == {"company": company, "title": "data science"}
         else:
             assert body["input"] == {"linkedin_url": PERSON}
         output = {SEARCH: {"data": {"people": results}}, PROFILE: {"profile": ROLE}, EMAIL: email}[body["endpoint"]]
         return httpx.Response(200, json={"status": "COMPLETED", "output": output})
     return respond
+
+
+def test_monid_verified_employer_email_survives_lookup(database, delivered, monkeypatch):
+    monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
+    company = "Lantern Air Maps"
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET company=? WHERE id=1", (company,))
+    reply = {"email": "ada@lantern.example", "verified": True,
+             "employer": {"name": company, "domain": "lantern.example"}}
+    role = dict(ROLE, name="Ada Example", company=company)
+    lead, = lookup(database, transport([], company=company, results=[role], email=reply))
+    assert lead.profile == PERSON and lead.email == reply["email"]
 
 
 def test_private_lookup_cache_duplicate_suppression_and_status(database, delivered, monkeypatch, capsys):

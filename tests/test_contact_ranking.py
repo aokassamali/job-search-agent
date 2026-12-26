@@ -206,3 +206,37 @@ def test_monid_split_headline_agrees_with_exa_only_for_same_employer():
     other = dict(MONID_ROW, company="Risk Analytics — Lantern Maps")
     rejected = research(Replay([other], [exa]), opening, set())
     assert not rejected.profile and "employer mismatch" in rejected.diagnostics
+
+
+def test_verified_employer_domain_accepts_country_suffix_and_requires_one_match():
+    url = person()["url"]
+    record = {"email": "ada@lantern.co.uk", "emailVerified": True, "linkedinUrl": url,
+              "employer": {"name": "Lantern Air Maps, Inc.", "domain": "LANTERN.CO.UK"}}
+    assert work_email(record, url, "Lantern Air Maps") == record["email"]
+    assert not work_email([record, dict(record, email="other@lantern.co.uk")], url, "Lantern Air Maps")
+
+
+@pytest.mark.parametrize("change", [
+    {"employer": {"name": "Lantern Capital", "domain": "lantern.example"}},
+    {"employer": {"name": "Lantern Air Maps"}},
+    {"employer": {"name": "Lantern Air Maps", "domain": "https://lantern.example"}},
+    {"company": "Lantern Capital"}, {"email": "ada@other.example"}, {"email": "ada@sub.lantern.example"},
+    {"email": "ada..example@lantern.example"}, {"verified": False}, {"emailVerified": False},
+    {"emailStatus": "unknown"}, {"emailType": "personal"}, {"linkedinUrl": person(key="bob")["url"]},
+])
+def test_monid_employer_email_refuses_conflicts(change):
+    record = {"email": "ada@lantern.example", "verified": True,
+              "employer": {"name": "Lantern Air Maps", "domain": "lantern.example"}}
+    assert not work_email(dict(record, **change), person()["url"], "Lantern Air Maps")
+
+
+@pytest.mark.parametrize("domain", ["gmail.com", "yahoo.co.uk"])
+def test_employer_cannot_verify_personal_mail_service(domain):
+    record = {"email": "ada@" + domain, "verified": True, "employer": {"name": EMPLOYER, "domain": domain}}
+    assert not work_email(record, person()["url"], EMPLOYER)
+
+
+def test_employer_domain_needs_verification_flag_even_with_verified_status():
+    record = {"email": "ada@lantern.example", "status": "verified",
+              "employer": {"name": EMPLOYER, "domain": "lantern.example"}}
+    assert not work_email(record, person()["url"], EMPLOYER)
