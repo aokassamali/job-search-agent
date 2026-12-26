@@ -161,6 +161,8 @@ function showList(fresh, count) {
     : !picks.length && listing.scoringFailure ? listing.scoringFailure
     : earlier.length ? "No new jobs today." : "New jobs arrive at 7:00 AM.";
   $("date").textContent = localDate(day, true) + (picks.length && listing.scoringFailure ? " · " + listing.scoringFailure : "");
+  $("backup").textContent = listing.backupNote || "";
+  $("backup").hidden = !listing.backupNote;
   $("left").textContent = count || "";
   $("due").hidden = $("notice").hidden = !due;
   $("due").textContent = due || "";

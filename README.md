@@ -41,7 +41,7 @@ After switching scorers, you can [release undecided Qwen picks](docs/setup.md#re
 - **Private by default.** The site listens only on the local machine and needs a key. Résumé, history and credentials stay out of the repository.
 - **Safe to change your mind.** Status changes are stored as history. Undo, two open tabs and repeated requests can't overwrite newer data.
 - **Few dependencies.** The site is plain HTML, CSS and JavaScript on Python's standard HTTP server, with no build step.
-- **Tested.** 2,341 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
+- **Tested.** 2,400 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
 
 ## How the scorer learns from ratings
 
@@ -73,7 +73,7 @@ Run the tests with `uv run --offline --no-sync pytest -q`.
 | Install, configure and run it | [Setup guide](docs/setup.md) |
 | Architecture and milestones | [Design](DESIGN.md) |
 | The site's plan and rules | [Site spec](docs/specs/site-first.md) |
-| Schedule, recovery and service | [Scheduling](docs/scheduling.md) |
+| Schedule, recovery and service | [Scheduling](docs/scheduling.md) and [nightly backups](docs/scheduling.md#nightly-backups) |
 | Contacts, follow-ups and outcomes | [Outreach](docs/outreach.md) |
 | What was built and checked, step by step | [Progress log](docs/progress.md) |
 

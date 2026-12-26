@@ -10,7 +10,8 @@ from pathlib import Path
 from time import monotonic
 from zoneinfo import ZoneInfo
 
-from jobagent import outreach
+from jobagent import backups, outreach
+from jobagent.backups import Settings as BackupSettings
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
 from jobagent.pipeline import contacts
 from jobagent.pipeline.discovery import excluded_count, fallback_settings, fetch_one_page, import_cached
@@ -38,6 +39,7 @@ class Schedule:
     nightly: time
     post: time
     model_notes: bool = False
+    backups: BackupSettings | None = None
 
     @classmethod
     def load(cls, path: Path):
@@ -53,7 +55,7 @@ class Schedule:
             raise ValueError("Use HH:MM for schedule.nightly_at and schedule.post_at.") from error
         if nightly >= post:
             raise ValueError("schedule.post_at must be later than schedule.nightly_at on the same day.")
-        return cls(zone, nightly, post, config.get("selection", {}).get("notes") == "model")
+        return cls(zone, nightly, post, config.get("selection", {}).get("notes") == "model", BackupSettings.load(config))
 
     def cycle(self, now: datetime) -> date:
         local = now.astimezone(self.zone)
@@ -160,11 +162,19 @@ def scoring_summary(stages: dict[str, Stage]) -> str:
 
 
 @contextmanager
-def scheduler_lock(db: Path):
+def scheduler_lock(db: Path, *, preview=False):
     # On WSL/Linux the kernel releases this lock even after SIGKILL.
     import fcntl
+    import os
 
-    with db.with_suffix(".scheduler.lock").open("a") as handle:
+    path = db.with_suffix(".scheduler.lock")
+    if path.is_symlink():
+        raise ValueError("Unsafe scheduler lock.")
+    if preview and not path.exists():
+        yield
+        return
+    flags = os.O_RDONLY if preview else os.O_WRONLY | os.O_CREAT
+    with os.fdopen(os.open(path, flags | os.O_NOFOLLOW, 0o600), "r" if preview else "w") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -269,9 +279,12 @@ class Night:
 
 
 class Pipeline:
-    def __init__(self, db: Path, config: Path, boards: list[Board], profile: Path):
+    def __init__(self, db: Path, config: Path, boards: list[Board], profile: Path, *,
+                 enable_backups=False, board_file=None):
         self.db, self.config, self.boards, self.profile = db, config, boards, profile
         self.schedule = Schedule.load(config)
+        self.backups = self.schedule.backups if enable_backups else None
+        self.board_file = board_file
         self._archive_check = None
         self.local_first, self.request_limit = fallback_settings(config)
         self.policy, self.rules = load_filter_policy(config, db), selection_rules(config)
@@ -511,14 +524,30 @@ class Pipeline:
         with filter_session():
             return await self._tick(notify, report, clock)
 
+    async def _backup(self, night):
+        prior = night.stages.get("backup")
+        if not self.backups or prior and not prior.retry_due(night.clock()):
+            return
+        # Night.step would put a running receipt inside the snapshot.
+        try:
+            await asyncio.to_thread(backups.create, self.backups, self.db, night.day, self.profile, self.board_file)
+            result = Result()
+        except Exception as error:
+            result = Result("failed", error=f"Backup failed ({type(error).__name__}).")
+        try:
+            night.save("backup", result)
+        except Exception as error:
+            print(f"Could not record backup ({type(error).__name__}).", flush=True)
+
     async def _tick(self, notify, report, clock):
         self.policy = self.policy.for_database(self.db)
         now = clock()
         schedule = self.schedule
         day = schedule.cycle(now)
+        night = Night(self.db, day, clock)
+        await self._backup(night)
         await self._check_quiet_applications(now)
         recovered = await self.post_saved_before(day, report, clock)
-        night = Night(self.db, day, clock)
         posted = night.stages.get("post", Stage("pending")).status == "succeeded"
         ready = posted and night.stages.get("notify", Stage("pending")).status != "succeeded"
         if not posted:
@@ -535,7 +564,9 @@ class Pipeline:
                 # A model outage must not cost a night of source inventory.
                 await night.step("fetch", lambda counts: self.fetch(counts, night.day))
                 if clock() < cutoff:
-                    # Do not publish an empty day or a new health error on every retry.
+                    # Keep transient model errors out of Discord until the cutoff.
+                    if "backup" in night.stages and (night.stages["backup"].status == "failed" or "health" in night.stages):
+                        await update_health(night, schedule, None)
                     return False
                 # Finalize once. A later tick must not undo a manual catch-up before delivery.
                 if triaged.status != "succeeded":
@@ -562,9 +593,9 @@ class Pipeline:
             await night.morning(self.config, schedule.zone, notify, target_companies={b.name for b in self.boards})
 
         await update_health(night, schedule, report)
-        # Optional contacts and practice reviews cannot fail a delivered shortlist.
+        # A backup, contact lookup or practice review cannot fail a delivered shortlist.
         return recovered and all(stage.status == "succeeded" for name, stage in night.stages.items()
-                                 if name not in ("reviews", "contacts"))
+                                 if name not in ("reviews", "contacts", "backup"))
 
     async def post_saved_before(self, today, report, clock):
         # Reserving a daily rank excludes it from future selection. Recover real saved
@@ -631,10 +662,12 @@ async def update_health(night: Night, schedule: Schedule, report):
 
 def health_line(night: Night, schedule: Schedule) -> str:
     stages = night.stages
+    backup = stages.get("backup")
+    note = " · Backup failed. Retrying in 15 minutes." if backup and backup.status == "failed" else ""
     if failure := scoring_failure(stages):
         if (notice := stages.get("notify")) and notice.status == "failed":
             failure += " Morning notice failed."
-        return failure
+        return failure + note
     fetch = stages.get("fetch", Stage("pending"))
     sources = fetch.counts.get("sources", {})
     summary = [f"{night.day} · {fetch.counts.get('ok', 0)}/{len(sources)} sources"]
@@ -744,7 +777,7 @@ def health_line(night: Night, schedule: Schedule) -> str:
             summary.append(f"{missed} earlier nightly start(s) missed")
     if stages.get("post", Stage("pending")).status == "succeeded":
         summary.append("daily delivered")
-    result = " · ".join(summary)
+    result = " · ".join(summary) + note
     if schedule.model_notes and (notes_stage := stages.get("notes")) and (left := notes_stage.counts.get("left")):
         result += f"\nNotes pending for {left} {'job' if left == 1 else 'jobs'} · {notes_stage.counts['reason']}."
     return result

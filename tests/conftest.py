@@ -8,6 +8,12 @@ from jobagent.db import initialize_db
 
 
 @pytest.fixture(autouse=True)
+def private_home(tmp_path, monkeypatch):
+    # Also covers CLI/service calls and their children using the shipped config.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
+@pytest.fixture(autouse=True)
 def offline_shortlist(monkeypatch):
     # Integration fixtures can use local stub servers. A changed search path
     # must never silently fall through to a real service or an owner's keys.

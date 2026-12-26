@@ -1,4 +1,5 @@
 {
+  "backups": {"folder": "~/jobagent-backups", "keep": 7},
   "schedule": {
     "timezone": "America/Los_Angeles",
     "nightly_at": "02:00",

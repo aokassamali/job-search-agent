@@ -79,6 +79,7 @@ class FilterPolicy:
     excluded: exclusions.Exclusions = exclusions.EMPTY
     quiet_tools: frozenset[str] = frozenset()
     unconfirmed: UnconfirmedRule | None = None
+    backups_enabled: bool = False
 
     def for_database(self, path):
         return replace(self, excluded=exclusions.load(path))
@@ -244,7 +245,7 @@ def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
                         *score_cutoffs(config["selection"]), notes, gigs, scope,
                         exclusions.load(db_path) if db_path else exclusions.EMPTY,
                         quiet_tools=_quiet_tools(config["selection"].get("quiet_tools", [])),
-                        unconfirmed=UnconfirmedRule.load(config["selection"]))
+                        unconfirmed=UnconfirmedRule.load(config["selection"]), backups_enabled="backups" in config)
 
 
 def integer_setting(settings: dict, name: str, default: int, lower: int, upper: int) -> int:
