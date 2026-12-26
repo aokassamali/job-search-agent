@@ -1,14 +1,22 @@
 # Job Search Agent
 
-A job search assistant that runs on one PC. Overnight it searches job boards, scores new postings against a résumé with a local language model and picks up to three. In the morning it sends one Discord message with a link to a private site for reading the picks, finding a contact and tracking each application to an outcome.
+This job search agent runs on one PC. Each night, it searches job boards for new postings. A language model on the PC compares the postings with a résumé and gives them scores. The agent then selects a maximum of three jobs.
 
-It never applies to a job or messages anyone. The owner does both.
+In the morning, the agent sends one Discord message with a link to a private site. On the site, the owner can read about the jobs, find a contact and record the result of each application.
+
+The agent does not apply for jobs. It does not send messages to other people. The owner does these tasks.
 
 ![The Today page with three fictional picks, the main requirements of the first one and a contact card](docs/images/today.png)
 
 *All companies and people in the screenshots are fictional.*
 
 ## How it works
+
+This document uses these terms:
+
+- A **posting** is the text of a job on a job board.
+- A **pick** is a job that the agent selects.
+- The **owner** is the person who uses the agent.
 
 ```mermaid
 flowchart LR
@@ -22,61 +30,92 @@ flowchart LR
     G --> I[Applications, contacts<br>and outcomes]
 ```
 
-1. **Search.** Pulls from Greenhouse, Lever and Ashby boards, HiringCafe, Himalayas and optional feeds within daily request limits. One failing source doesn't stop the others.
-2. **Screen.** Plain rules drop postings with the wrong title, pay, experience or age before any model runs. The search covers on-site and hybrid jobs anywhere in the United States, plus remote jobs that don't restrict where you live. A private list can exclude employers and whole industries.
-3. **Score.** Nemotron 3.5 Decision 8B uses a private scoring layer and private rating scales. Work and résumé fit must both reach 7/10 across the US. Fresher groups come first, then the highest odds of meeting both thresholds. Degree differences appear under **Check first**. A clearance required up front, a missing license or an exact graduation-date mismatch can block selection.
-4. **Deliver.** Keep up to three distinct picks and one optional **Stretch** with work at least 8, fit 6 and a 30% or higher chance of fit reaching 7. Today quotes the main requirements and flags specific issues to check. Model notes are off by default because some résumé citations were unrelated. Jobs stay available locally if Discord is down.
-5. **Track.** The site reminds the owner to follow up after five business days, moves quiet applications to **The void** after two weeks and counts them as rejected after three more months. A late reply brings one back in a click.
+1. **Search.** The agent gets postings from Greenhouse, Lever and Ashby boards, from HiringCafe and from Himalayas. It can also use optional feeds. It obeys daily request limits. If one source fails, the agent continues with the other sources.
+2. **Filter.** Simple rules remove postings that have the wrong title, pay or experience level. The rules also remove old postings. This step occurs before a model reads the text. The search includes on-site and hybrid jobs in all parts of the United States. It also includes remote jobs that do not limit where you live. A private list can exclude employers and full industries.
+3. **Score.** Nemotron 3.5 Decision 8B gives each posting a score for the work and a score for résumé fit. It uses a private scoring layer and private rating scales. To become a pick, a job must have 7/10 or more for each score. The agent puts the newest group of postings first. In each group, it starts with the job that has the best chance to meet the two limits.
+4. **Deliver.** The agent keeps a maximum of three different picks. It can also add one **Stretch** job. The Today page shows the main requirements of each job and the items that you must check. If Discord is not available, you can see the jobs on the site.
+5. **Track.** After five business days, the site reminds the owner to follow up. After two weeks without a reply, it moves the application to **The void**. After three more months, it counts the application as rejected. If a reply comes late, the owner can move the application back with one click.
 
-The default search excludes freelance AI training and output review gigs. See [selection settings](docs/setup.md#requirements-and-freelance-work) to include them or enable optional model notes.
+A Stretch job has a work score of 8 or more and a fit score of 6. It must also have a 30% or higher chance that the fit score is 7 or more.
 
-After switching scorers, you can [release undecided Qwen picks](docs/setup.md#release-undecided-qwen-picks) once. Up to one qualifying job a day can return as a **Second look** in one of the three seats.
+These conditions can prevent the selection of a job:
+
+- The posting asks for a security clearance that you must already have.
+- The posting asks for a license that is not in the résumé.
+- The posting asks for an exact graduation date, and the date in the résumé is different.
+
+A difference in degree does not prevent selection. The site shows it below **Check first**.
+
+By default, the search does not include freelance jobs to train AI or to review its output. Notes from the model are also off, because some of them referred to unrelated parts of the résumé. To change these options, see the [selection settings](docs/setup.md#requirements-and-freelance-work).
+
+After you change the scorer from Qwen to Nemotron, you can [release the undecided Qwen picks](docs/setup.md#release-undecided-qwen-picks) one time. The agent can then show one of these jobs each day as a **Second look**. The job must meet the current limits. It uses one of the three positions.
 
 ![The Applied page, grouped into applications that need attention, active conversations and fresh applications](docs/images/applied.png)
 
 ## Engineering notes
 
-- **Survives interruptions.** Every overnight step saves its progress in SQLite. After a restart it continues where it stopped, without sending a pick or message twice.
-- **Treats postings as untrusted.** Job text only reaches models that have no tools and must return structured data. The site inserts it as plain text under a strict content security policy.
-- **Private by default.** The site listens only on the local machine and needs a key. Résumé, history and credentials stay out of the repository.
-- **Safe to change your mind.** Status changes are stored as history. Undo, two open tabs and repeated requests can't overwrite newer data.
-- **Few dependencies.** The site is plain HTML, CSS and JavaScript on Python's standard HTTP server, with no build step.
-- **Tested.** 2,400 automated tests cover the pipeline, database upgrades, reminders across weekends and time changes, and the site.
+- **It continues after an interruption.** The agent saves the result of each night step in SQLite. After a restart, it continues from the last saved step. It does not send a pick or a message two times.
+- **It does not trust postings.** Only models that have no tools can read the text of a posting. These models must return structured data. The site shows the text as plain text and uses a strict content security policy.
+- **It is private by default.** The site is available only on the local machine. You must have a key to open it. The résumé, the history and the credentials are not in the repository.
+- **You can change a decision.** The site keeps a history of each status change. An undo, a second open tab or a repeated request cannot replace newer data.
+- **It has few dependencies.** The site uses HTML, CSS, JavaScript and the standard Python HTTP server. It has no build step.
+- **It has tests.** The project has 2,400 automated tests. They cover the pipeline, the database upgrades, the reminders and the site. The reminder tests include weekends and time changes.
 
 ## How the scorer learns from ratings
 
-The project also tests whether personal ratings can improve the scorer. The owner rates postings without seeing the model's scores, and whole employers are held out so a model can't benefit from recognizing a company.
+The project also examines if personal ratings can make the scorer better. The owner rates postings but does not see the scores from the model. The tests keep all the postings from some employers separate. Thus, a model cannot get a better result because it knows a company.
 
-The first Qwen experiments reduced scoring errors but missed good jobs in the daily top three. The owner later approved Nemotron with a private rank-eight layer. In one final check on 88 jobs from employers it had never seen, 15 of the 24 jobs it approved were good by the owner's own ratings (62.5%, against 35% of all 88). It also missed 16 of the 31 good jobs. [Install and check the scorer](docs/setup.md#install-the-nemotron-scorer) before running live triage. Keep the layer, personal ratings and model files outside version control.
+The first experiments with Qwen decreased the scoring errors. But the model missed good jobs in the daily top three. Later, the owner approved Nemotron with a private rank-eight layer.
 
-Read the [full results and limits](docs/scoring-research.md), the [fine-tuning setup](docs/qlora.md) and [how ratings are collected](docs/reviews.md).
+The final test used 88 jobs from employers that the model did not know. A job is good if the owner gave it 7 or more for work and for fit.
+
+| Result of the final test | Jobs |
+| --- | --- |
+| Good jobs in the full set | 31 of 88 (35%) |
+| Good jobs in the set that the model approved | 15 of 24 (62.5%) |
+| Good jobs that the model missed | 16 of 31 |
+
+Before you score live postings, [install and check the scorer](docs/setup.md#install-the-nemotron-scorer). Do not put the layer, the personal ratings or the model files in version control.
+
+For more data, read these documents:
+
+- [The full results and limits](docs/scoring-research.md)
+- [The fine-tuning setup](docs/qlora.md)
+- [How the owner gives ratings](docs/reviews.md)
 
 ## Try the demo
 
-You need Python 3.12 and [uv](https://docs.astral.sh/uv/). The demo uses fictional jobs in a temporary database and needs no model, keys or accounts.
+You must have Python 3.12 and [uv](https://docs.astral.sh/uv/). The demo uses fictional jobs in a temporary database. It does not use a model, keys or accounts.
+
+1. Run these commands:
+
+   ```sh
+   git clone https://github.com/aokassamali/job-search-agent.git
+   cd job-search-agent
+   uv sync --locked
+   uv run --offline --no-sync jobagent site --demo
+   ```
+
+2. Open the link that the last command shows.
+3. To stop the demo and delete its data, press Ctrl+C.
+
+To run the tests, use this command:
 
 ```sh
-git clone https://github.com/aokassamali/job-search-agent.git
-cd job-search-agent
-uv sync --locked
-uv run --offline --no-sync jobagent site --demo
+uv run --offline --no-sync pytest -q
 ```
-
-Open the link it prints. Press Ctrl+C to stop and delete the demo data.
-
-Run the tests with `uv run --offline --no-sync pytest -q`.
 
 ## Documentation
 
-| Topic | Where |
+| Topic | Document |
 | --- | --- |
-| Install, configure and run it | [Setup guide](docs/setup.md) |
+| Installation, configuration and operation | [Setup guide](docs/setup.md) |
 | Architecture and milestones | [Design](DESIGN.md) |
-| The site's plan and rules | [Site spec](docs/specs/site-first.md) |
+| The plan and the rules for the site | [Site spec](docs/specs/site-first.md) |
 | Schedule, recovery and service | [Scheduling](docs/scheduling.md) and [nightly backups](docs/scheduling.md#nightly-backups) |
 | Contacts, follow-ups and outcomes | [Outreach](docs/outreach.md) |
-| What was built and checked, step by step | [Progress log](docs/progress.md) |
+| The record of each step and its checks | [Progress log](docs/progress.md) |
 
-**Next:** read-only Gmail checks that spot replies and rejections.
+**Next feature:** The agent will read Gmail to find replies and rejections. It will have read-only access.
 
-The site uses [Alegreya](src/jobagent/site/fonts/OFL.txt) under the SIL Open Font License 1.1.
+The site uses the [Alegreya](src/jobagent/site/fonts/OFL.txt) font under the SIL Open Font License 1.1.
