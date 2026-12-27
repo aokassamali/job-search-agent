@@ -57,6 +57,30 @@ class UnconfirmedRule:
 
 
 @dataclass(frozen=True)
+class TitleExclusions:
+    terms: tuple[str, ...] = ()
+    unless: tuple[str, ...] = ()
+
+    @classmethod
+    def load(cls, settings):
+        if "title_exclusions" not in settings:
+            return cls()
+        rule = settings["title_exclusions"]
+        if not isinstance(rule, dict) or rule.keys() != {"terms", "unless"}:
+            raise ValueError("selection.title_exclusions needs exactly two lists, terms and unless.")
+        for key, values in rule.items():
+            if not isinstance(values, list) or any(not isinstance(v, str) or not words(v) for v in values):
+                raise ValueError(f"selection.title_exclusions.{key} must be a list of nonempty phrases.")
+        return cls(tuple(map(words, rule["terms"])), tuple(map(words, rule["unless"])))
+
+    def matches(self, title):
+        if not self.terms:
+            return False
+        padded = f" {words(title)} "
+        return any(f" {t} " in padded for t in self.terms) and not any(f" {t} " in padded for t in self.unless)
+
+
+@dataclass(frozen=True)
 class FilterPolicy:
     max_age_days: int
     tracks: tuple[TrackRule, ...]
@@ -80,6 +104,7 @@ class FilterPolicy:
     quiet_tools: frozenset[str] = frozenset()
     unconfirmed: UnconfirmedRule | None = None
     backups_enabled: bool = False
+    title_exclusions: TitleExclusions = TitleExclusions()
 
     def for_database(self, path):
         return replace(self, excluded=exclusions.load(path))
@@ -245,6 +270,7 @@ def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
                         *score_cutoffs(config["selection"]), notes, gigs, scope,
                         exclusions.load(db_path) if db_path else exclusions.EMPTY,
                         quiet_tools=_quiet_tools(config["selection"].get("quiet_tools", [])),
+                        title_exclusions=TitleExclusions.load(config["selection"]),
                         unconfirmed=UnconfirmedRule.load(config["selection"]), backups_enabled="backups" in config)
 
 
@@ -367,7 +393,8 @@ def evaluate_job(job: StoredJob, policy: FilterPolicy, *, cutoff: datetime, scor
         return EligibilityDecision(job, ats, effort, reason)
 
     # A changed listing, policy or experience estimate must get a fresh decision.
-    return EligibilityDecision(job, ats, effort, *policy.posting_check(_check_content, posting, policy, scored_years))
+    content = policy.posting_check(_check_content, posting, policy, scored_years, delivered)
+    return EligibilityDecision(job, ats, effort, *content)
 
 
 _FREELANCE = re.compile(r"\b(?:independent contractors?|freelanc(?:e|ers?|ing))\b", re.I)
@@ -395,7 +422,9 @@ def freelance_gig(title, text):
     return False
 
 
-def _check_content(posting, policy, scored_years):
+def _check_content(posting, policy, scored_years, delivered):
+    if not delivered and policy.title_exclusions.matches(posting.title):
+        return ("excluded_title",)
     if not policy.include_freelance_gigs and freelance_gig(posting.title, posting.raw_text):
         return ("freelance_gig",)
     title = f" {words(posting.title)} "

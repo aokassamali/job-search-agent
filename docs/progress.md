@@ -1049,3 +1049,31 @@ Simulated three nights with 30 fictional jobs each. A scorer frozen all night wa
 **Live, 2026-12-26 09:46 PST.** Commit `d292b50` runs in the service on schema 29 with every record count unchanged. A saved real search went through the live code and filled in the contact for one of the day's picks, confirmed by Monid and Exa. Two email lookups followed. One ran past 20 seconds and one returned a verified address in 2.9. Every live page opened without errors. The first morning run with the longer wait is 2026-12-27.
 
 **Email fix live, 2026-12-26.** The verified address from the go-live check had been refused, because Monid's reply no longer uses the field names the reader expected. After the fix all 2,462 tests passed. Commit `58b0b6b` runs in the service with every record count unchanged. The saved reply passed the new checks and the address shows on that pick's card.
+
+## Site 4m
+
+**Contacts at the right level and deal-focused jobs, 2026-12-26.** Named hiring managers come first. Saved cards explain seniority, state differences and unconfirmed teams. Confirmed main picks qualify at any posting age. Pasted jobs keep the seven-day limit. Freshness order, statistics and request caps stay the same.
+
+The title screen runs before scoring and at selection. It covers pending picks and stretches. Past deliveries and applications keep their history. Discovery skips the corporate development phrase. Both notes modes can quote one notice about substantial deal work. Scores, prompts and the schema are unchanged.
+
+**Fictional replay.** Compared all 40 jobs before and after. All 25 suggestions were useful. There were zero false suggestions. The same 24 jobs got their preferred first choice. There were 16 abstentions, six shared affiliations and 116 replay calls. Only the category count changed, from 25 to 23 matches against the frozen judgments. In `small founder`, Head of Analytics became a senior leader. In `engineering`, ML Lead became a colleague with an unconfirmed team. Neither person changed.
+
+**Existing tests changed.** These are the original test names.
+
+- `test_fixed_judgments` checks both new categories against the unchanged replay.
+- `test_no_request_for_undated_older_skipped_unverified_or_missing_receipt` keeps the refusals that still apply. New tests cover undated and older picks.
+- `test_existing_cache_cannot_extend_outreach_window` keeps an eligible cached pick past day seven.
+- `test_warm_only_researches_delivered_fresh_receipts` includes older main picks.
+- `test_contact_only_on_fresh_main_picks_and_both_interactions_are_private` allows the older pick and keeps the privacy checks.
+- `test_review_cannot_promote_fallback_or_undated_above_fresh` checks the new labels and eligibility at the same ranks.
+- `test_track_queries_and_deny_terms` excludes Corporate Development Associate.
+- `test_acquisition_duties_can_qualify_for_corporate_development` checks the exclusion and the original match without the rule.
+- `test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy` drops corporate development from both searches.
+- `test_missing_experience_searches_rotate_without_displacing_targeted_queries_or_details` drops that phrase from the rotation.
+- `test_all_title_branches_fit_both_languages` checks that neither fallback feed searches for it.
+
+**Verification.** All 785 tests in the affected files passed. The full suite ran once. All 2,557 tests passed with five deprecation warnings. Tests ran one invocation at a time under `nice -n 19 ionice -c3`. The sandbox used temporary local pipes for event loop wakeups and HTTP fixtures. `git diff --check` passed.
+
+**Deferred checks.** Real sockets and live providers were outside this offline run.
+
+**Review.** A read-only replay on the owner's PC matched the intended titles and no others. The notice appeared only on postings with a large investor relations section. A replay with invented people put a local manager ahead of a distant or more senior person. All 2,557 tests passed again.

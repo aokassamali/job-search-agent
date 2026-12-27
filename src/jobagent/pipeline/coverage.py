@@ -19,6 +19,7 @@ def show_coverage(db_path: Path, config: Path, phrase: str | None = None) -> Non
         reasons = Counter(d.reason for d in filter_database(db_path, policy, now=now, include_scored=True))
     excluded = excluded_count(db_path, config, now, reasons["excluded_employer"])
     print(f"Employer exclusions (excluded_employer) · {excluded}")
+    print(f"Title exclusions (excluded_title) · {reasons['excluded_title']}")
     print(f"Freelance AI gigs excluded (freelance_gig) · {reasons['freelance_gig']}")
     print(f"Location exclusions · {reasons['outside_location']} outside · {reasons['uncertain_location']} uncertain")
     waiting = {d.job.id for jobs in tiers.values() for d in jobs}

@@ -46,12 +46,11 @@ _AGE = ("0–24h", "24–72h", "3–7 days", "over 7 days", "unknown")
 
 
 def research_method(row, now, zone, submitted, final, pasted):
-    if (row.get("closed") or row.get("decision") == "skip" or final
-            or not row_age(row, now, zone).outreach):
+    if row.get("closed") or row.get("decision") == "skip" or final:
         return ""
     if row.get("pick_date") and not row.get("close") and row["score_revision"] == SCORE_REVISION:
-        return "pick"
-    return "manual" if pasted and submitted else ""
+        return "pick" if row.get("availability_status", row.get("status")) == "active" else ""
+    return "manual" if pasted and submitted and row_age(row, now, zone).outreach else ""
 
 
 def _job(row, history, now, zone):
@@ -288,7 +287,7 @@ def respond(path, policy, data, *, now=None, resume_path=None, demo=False):
         current = snapshot(path, now, zone, policy.void_after_days, policy.reject_after_days)
         job = next((j for j in current["jobs"] if j["ref"] == ref), None)
         if not job or not job["method"]:
-            raise ValueError("No recent, eligible opening. Check its date and status.")
+            raise ValueError("This opening is ineligible for contact research.")
         if data.get("version", job["version"]) != job["version"]:
             result = None
         elif demo:

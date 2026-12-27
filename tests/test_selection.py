@@ -695,11 +695,12 @@ def test_review_cannot_promote_fallback_or_undated_above_fresh(database, sample_
     cfg = sample_data.parent / "config.yaml"
     result = select_daily(database, cfg, set(), now=NOW)
     assert [p.job_id for p in result.picks] == ids[:3]
-    assert [p.outreach for p in result.picks] == [True, True, False]
-    assert "≤24h" in result.picks[0].age_label and "application only" in result.picks[-1].age_label
+    assert [p.outreach for p in result.picks] == [True, True, True]
+    assert "≤24h" in result.picks[0].age_label and "over 7 days" in result.picks[-1].age_label
     tomorrow = select_daily(database, cfg, set(), now=NOW + timedelta(days=1))
     assert [p.job_id for p in tomorrow.picks] == [ids[3]]
-    assert "unconfirmed" in tomorrow.picks[0].age_label and not tomorrow.picks[0].outreach
+    assert "unconfirmed" in tomorrow.picks[0].age_label and tomorrow.picks[0].outreach
+    assert "application only" not in tomorrow.picks[0].age_label
 
 
 @pytest.mark.parametrize("history", ["pick", "stretch", "skip", "applied", "linked"])
@@ -955,3 +956,55 @@ def test_unconfirmed_never_supplies_stretch_or_second_look(database, sample_data
     with connect_db(database) as db:
         db.execute("UPDATE job_availability SET status='unverified'")
     assert not select_daily(database, cfg, set(), now=NOW).picks
+
+
+def test_title_rule_releases_pending_and_blocks_saved_scores_and_stretches(database, sample_data, add_score, monkeypatch):
+    cfg = sample_data.parent / "config.yaml"
+    old = json.loads(cfg.read_text())
+    del old["selection"]["title_exclusions"]
+    prior = database.parent / "prior.yaml"
+    prior.write_text(json.dumps(old))
+    pending = add_score("Corporate Development Associate", track="biz")
+    assert select_daily(database, prior, set(), now=NOW).picks[0].job_id == pending
+    add_score("Business Analyst, Investor Relations", company="Ash Kites")
+    add_score("Finance Analyst, M&A", company="Blue Cairn", fit=6, alignment=8, track="biz")
+    _record_review_gap(database)
+    monkeypatch.setattr(availability, "cached_check", lambda *a: pytest.fail("probed excluded title"))
+    selection, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
+    assert not selection.picks and not selection.stretches
+    with connect_db(database) as db:
+        assert not db.execute("SELECT * FROM picks").fetchall()
+        assert db.execute("SELECT count(*) FROM job_scores").fetchone() == (3,)
+
+
+def test_title_rule_keeps_delivery_application_archive_and_paste(database, sample_data, add_score):
+    from jobagent import applications, today, tracking
+    from jobagent.pipeline.audit import audit_picks
+
+    cfg = sample_data.parent / "config.yaml"
+    old = json.loads(cfg.read_text())
+    del old["selection"]["title_exclusions"]
+    prior = database.parent / "prior.yaml"
+    prior.write_text(json.dumps(old))
+    job = add_score("Corporate Development Associate", track="biz")
+    save_delivery(database, select_daily(database, prior, set(), now=NOW), NOW)
+    policy = load_filter_policy(cfg)
+    assert read_daily_picks(database, cfg, now=NOW)[0].picks[0].job_id == job
+    audit, = audit_picks(database, cfg, NOW.astimezone(policy.timezone).date(), None)
+    assert audit["eligibility_on_pick_date"] == "eligible"
+    assert today.respond(database, policy, dict(action="detail", id=job), now=NOW)["fit"] == 8
+    today.respond(database, policy, dict(action="applied", id=job, receipt="a"*32), now=NOW)
+    applied, = tracking.snapshot(database, NOW, policy.timezone)["jobs"]
+    assert applied["state"] == "applied" and applied["method"] == "pick"
+    tracking.respond(database, policy, dict(action="stage", ref=str(job), value="rejected",
+                     receipt="b"*32, version=applied["version"]), now=NOW)
+    pasted = add_score("Business Analyst M&A", company="Cloud Finch")
+    with connect_db(database) as db:
+        url, = db.execute("SELECT url FROM jobs WHERE id=?", (pasted,)).fetchone()
+        applications.index_link(db, pasted, url)
+    applications.log_links(database, url, now=NOW)
+    jobs = {j["ref"]: j for j in tracking.snapshot(database, NOW, policy.timezone)["jobs"]}
+    assert jobs[str(job)]["group"] == "archive"
+    assert [event["state"] for event in jobs[str(job)]["history"]] == ["applied", "rejected"]
+    assert jobs[str(pasted)]["method"] == "manual"
+    assert len(applications.history(database)) == 2

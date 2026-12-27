@@ -38,7 +38,7 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False, excluded=ex
               AND (j.expires_at IS NULL OR j.expires_at>?)
               AND NOT EXISTS (SELECT 1 FROM latest_decisions WHERE job_id=j.id AND action='skip')
         """, (job_id, SCORE_REVISION, now.timestamp())).fetchone()
-    if not row or not row_age(row, now, zone).outreach or row["status"] == "closed":
+    if not row or row["status"] == "closed" or (manual and not row_age(row, now, zone).outreach):
         return None
     if excluded.check(row["company"], row["title"], row["raw_text"]).excluded or outreach.terminal(db, row["id"]):
         return None
@@ -59,7 +59,7 @@ def _provider_result(path, job_id, directory, zone):
     with connect_db(path) as db:
         row = _eligible(db, job_id, now, zone, refresh=True, manual=directory.manual, excluded=excluded)
         if row is None:
-            return Contact("Research requires a verified active recommendation or linked application posted within seven days.")
+            return Contact("The opening must be confirmed active. Main picks have no age limit. Pasted jobs must be at most seven days old.")
         saved = db.execute("SELECT * FROM contact_cache WHERE job_id=?", (row["id"],)).fetchone()
         contacted = {r[0] for r in db.execute("SELECT profile FROM contact_cache WHERE contacted_at IS NOT NULL")}
         suppressed = contacted | outreach.excluded(db, row["id"])
@@ -145,9 +145,9 @@ def warm(path, now, zone):
         db.row_factory = sqlite3.Row
         day = now.astimezone(zone).date().isoformat()
         ids = [row["id"] for row in db.execute("""
-            SELECT j.id,j.posted_at,j.first_seen_at,j.source FROM picks p JOIN jobs j ON j.id=p.job_id
+            SELECT p.job_id AS id FROM picks p
             WHERE p.pick_date=? AND p.delivered_at IS NOT NULL AND p.score_revision=? ORDER BY p.rank
-        """, (day, SCORE_REVISION)) if row_age(row, now, zone).outreach]
+        """, (day, SCORE_REVISION))]
     if ids:
         research(path, ids, zone)
 

@@ -1,4 +1,4 @@
-"""Use publication time for outreach. A discovery or feed update isn't a posting date."""
+"""Use publication time for ordering and outreach statistics. A discovery or feed update isn't a posting date."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -33,14 +33,14 @@ def freshness(posted, seen, source, now, zone):
         # Within the unconfirmed bucket preserve useful source-update ordering.
         discovered = published if published and published <= now else posting_timestamp(None, seen)
         return Freshness(4, discovered.timestamp() if discovered else 0,
-                         "Posting date unconfirmed · application only")
+                         "Posting date unconfirmed")
     elapsed = now.astimezone(UTC) - published.astimezone(UTC)
     tier = next((i for i, hours in enumerate((24, 72, 168)) if elapsed <= timedelta(hours=hours)), 3)
     if date_only:
         label = f"Posted {posted} · date only"
     else:
         label = f"Posted {published.astimezone(zone):%Y-%m-%d %H:%M %Z}"
-    window = ("≤24h", "≤3 days", "≤7 days", "fallback · application only")[tier]
+    window = ("≤24h", "≤3 days", "≤7 days", "over 7 days")[tier]
     return Freshness(tier, published.timestamp(), f"{label} · {window}")
 
 

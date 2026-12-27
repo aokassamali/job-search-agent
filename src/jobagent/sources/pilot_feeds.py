@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from jobagent.pipeline.availability import deadline
+from jobagent.pipeline.filters import TitleExclusions
 from jobagent.pipeline.identity import native_alias, safe_url
 from jobagent.pipeline.normalize import Job, normalize_job
 from jobagent.pipeline.pay import annual_band, encode_bands
@@ -45,17 +46,22 @@ def priority_search(config: dict, day, source: str) -> str | None:
             raise ValueError("Each priority group needs 1–5 phrases within the Headcount Boolean limits.")
     group = groups[(day.toordinal() + (source == "headcount")) % len(groups)]
     prefix = "title:" if source == "freehire" else ""
-    terms = dict.fromkeys(words(t) for t in group if words(t) in allowed)
+    excluded = TitleExclusions.load(config.get("selection", {}))
+    terms = dict.fromkeys(words(t) for t in group if words(t) in allowed and not excluded.matches(t))
     return " OR ".join(f'{prefix}"{t}"' for t in terms) or None
 
 
 def search_pairs(config: Path) -> list[SearchPair]:
-    tracks = json.loads(config.read_text())["tracks"]
+    settings = json.loads(config.read_text())
+    excluded = TitleExclusions.load(settings.get("selection", {}))
+    tracks = settings["tracks"]
     groups = []
     for track in tracks.values():
         batches = []
         head, free = [], []
         for terms in dict.fromkeys(title_alternatives(track["title_query"])):
+            if excluded.matches(" ".join(terms)):
+                continue
             clause = " AND ".join('"' + term.replace('"', '""') + '"' for term in terms)
             if len(terms) > 1:
                 clause = f"({clause})"

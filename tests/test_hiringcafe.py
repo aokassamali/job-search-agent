@@ -116,10 +116,10 @@ def test_search_plan_covers_both_scopes_for_each_phrase_and_respects_policy(samp
             coverage[s.phrase].add(s.remote)
     assert all(scopes == {False, True} for scopes in coverage.values())
     assert {"business analyst", "bi analyst", "business intelligence analyst", "operations research analyst",
-            "quantitative analyst", "business operations", "corporate strategy", "corporate development",
+            "quantitative analyst", "business operations", "corporate strategy",
             "strategy & operations", "strategy and operations", "model evaluation", "software engineer deep learning",
             "software engineer ai/ml", "risk analyst", "forecasting scientist", "fp&a", "machine learning scientist"} <= coverage.keys()
-    assert not {"ai", "deep learning", "software engineer"} & coverage.keys()
+    assert not {"ai", "deep learning", "software engineer", "corporate development"} & coverage.keys()
     assert all(" OR " not in p.upper() and " AND (" not in p.upper() for p in coverage)
     config["hiringcafe"]["results_per_search"] = 26
     path.write_text(json.dumps(config))
@@ -143,6 +143,7 @@ def test_missing_experience_searches_rotate_without_displacing_targeted_queries_
     for rule in json.loads(config.read_text())["tracks"].values():
         phrases.update(phrase.casefold() for phrase in rule["discovery_phrases"])
         phrases.update(" ".join(terms).casefold() for terms in title_alternatives(rule["title_query"]))
+    phrases.discard("corporate development")
     assert set(variants) == {(phrase, remote) for phrase in phrases for remote in (False, True)}
     assert all(v == {None, 5} for v in variants.values())
 

@@ -12,7 +12,8 @@ from jobagent.pipeline import availability, exclusions
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.duplicates import Openings
 from jobagent.pipeline.filters import (
-    Effort, FilterPolicy, StretchRule, stretch_rule, application_effort, evaluate_job, integer_setting, load_filter_policy, score_cutoffs,
+    Effort, FilterPolicy, StretchRule, TitleExclusions, stretch_rule, application_effort, evaluate_job,
+    integer_setting, load_filter_policy, score_cutoffs,
 )
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.gaps import gap_description
@@ -285,7 +286,7 @@ def _reserved_eligible(row, policy, rules, now, *, pending=True):
     elif not pending:
         return False
     if row["delivered_at"]:
-        policy = replace(policy, excluded=exclusions.EMPTY)
+        policy = replace(policy, excluded=exclusions.EMPTY, title_exclusions=TitleExclusions())
     scored_at = datetime.fromisoformat(row["scored_at"])
     if scored_at.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC.
         scored_at = scored_at.replace(tzinfo=UTC)
@@ -586,5 +587,5 @@ def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
     return Pick(
         row["id"], row["rank"], display_label(row["company"]), display_label(row["title"]), row["url"], location, mode,
         row["track"], row["fit"], row["work_alignment"], ats, effort, reason, tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
-        bool(row["review_flag"]), age.label, age.outreach and not stretch,
+        bool(row["review_flag"]), age.label, not stretch and row["availability_status"] == "active",
     )

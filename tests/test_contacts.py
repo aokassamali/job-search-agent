@@ -206,29 +206,27 @@ def test_failover_free_service_and_preserve_keys(database, delivered, monkeypatc
     assert "HTTP 429" in contact.issues and "NEVER_PRINT" not in contact.issues
 
 
-def test_no_request_for_undated_older_skipped_unverified_or_missing_receipt(database, delivered, monkeypatch):
+def test_no_request_for_skipped_unverified_or_missing_receipt(database, delivered, monkeypatch):
     monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
-    delivered(2, hours=170)
     for i in range(3, 8):
         delivered(i)
     with connect_db(database) as db:
-        db.execute("UPDATE jobs SET posted_at=NULL WHERE id=1")
         db.execute("INSERT INTO feedback(job_id,action) VALUES(3,'skip')")
         db.execute("UPDATE job_availability SET status='unverified' WHERE job_id=4")
         db.execute("UPDATE picks SET score_revision=0 WHERE job_id=5")
         db.execute("UPDATE jobs SET expires_at=? WHERE id=6", (NOW.timestamp()-1,))
         db.execute("UPDATE picks SET delivered_at=NULL WHERE job_id=7")
-    for job_id in range(1, 9):
+    for job_id in range(3, 9):
         assert not lookup(database, lambda _: pytest.fail("network"), [job_id])[0].profile
     with connect_db(database) as db:
         assert not db.execute("SELECT * FROM contact_usage").fetchall()
 
 
-def test_existing_cache_cannot_extend_outreach_window(database, delivered, monkeypatch):
+def test_cached_pick_still_available_after_seven_days(database, delivered, monkeypatch):
     monkeypatch.setenv("EXA_API_KEY", "exa-test-key")
     mid = delivered(2, hours=168)
     assert lookup(database, transport([]), [mid])[0].profile == PERSON
-    assert not lookup(database, transport([]), [mid], now=NOW+timedelta(seconds=1))[0].profile
+    assert lookup(database, lambda _: pytest.fail("cache miss"), [mid], now=NOW+timedelta(seconds=1))[0].profile == PERSON
 
 
 def test_migration_preserves_application_data_and_receipts(database, delivered):
@@ -278,7 +276,7 @@ def test_stale_availability_needs_a_live_check_even_with_cached_contact(database
         assert db.execute("SELECT status FROM job_availability").fetchone()[0] == "closed"
 
 
-def test_warm_only_researches_delivered_fresh_receipts(database, delivered, monkeypatch):
+def test_warm_researches_all_delivered_main_picks(database, delivered, monkeypatch):
     monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
     delivered(2, hours=250)
     delivered(3)
@@ -288,7 +286,7 @@ def test_warm_only_researches_delivered_fresh_receipts(database, delivered, monk
     seen = []
     monkeypatch.setattr(contacts, "research", lambda db, jobs, zone: seen.extend(jobs))
     contacts.warm(database, NOW, ZONE)
-    assert seen == [1]
+    assert seen == [1, 2]
 
 
 def test_prune_personal_fields_while_retaining_contacted_profile(database, delivered):
@@ -327,3 +325,49 @@ def test_exa_person_with_dated_history_and_private_alias(database, delivered, mo
     assert lead.shared == ["UC Berkeley", "Lantern Maps"]
     evidence, = [x for x in lead.evidence if x["kind"] == "past employer"]
     assert evidence["institution"] == "Lantern Maps" and evidence["excerpt"] == "Analyst · Lantern Maps Group"
+
+
+@pytest.mark.parametrize("posted", [None, (NOW - timedelta(days=15)).isoformat()])
+def test_old_or_undated_pick_but_not_paste_or_stretch(database, delivered, monkeypatch, posted):
+    from jobagent import applications, tracking
+
+    monkeypatch.setenv("EXA_API_KEY", "exa-test-key")
+    delivered(2)
+    delivered(3)
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET posted_at=?", (posted,))
+        db.execute("DELETE FROM picks WHERE job_id IN (2,3)")
+        db.execute("INSERT INTO stretch_picks VALUES(3,'2026-12-17',1,NULL,?)", (NOW.isoformat(),))
+        db.execute("INSERT INTO feedback(job_id,action,created_at) VALUES(1,'applied',?)", (NOW.isoformat(),))
+        applications.index_link(db, 2, "https://example.org/2")
+    applications.log_links(database, "https://example.org/2", now=NOW)
+    jobs = {j["ref"]: j for j in tracking.snapshot(database, NOW, ZONE)["jobs"]}
+    assert jobs["1"]["method"] == "pick" and not jobs["1"]["eligibleAtApplication"]
+    assert jobs["2"]["pasted"] and jobs["2"]["applied"] and not jobs["2"]["method"]
+    assert not jobs["3"]["method"]
+    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("unexpected lookup"))) as client:
+        assert not contacts.manual(database, 2, ZONE, client=client, clock=lambda: NOW).profile
+        assert not contacts.research(database, [3], ZONE, client=client, clock=lambda: NOW)[0].profile
+    assert lookup(database, transport([]))[0].profile == PERSON
+    with connect_db(database) as db:
+        db.execute("UPDATE job_availability SET status='unverified' WHERE job_id=1")
+    assert not next(j for j in tracking.snapshot(database, NOW, ZONE)["jobs"] if j["ref"] == "1")["method"]
+
+
+def test_only_weak_contact_survives_storage_and_both_cards(database, delivered, monkeypatch, sample_data):
+    from jobagent import discord_bot, today
+    from jobagent.pipeline.filters import load_filter_policy
+
+    monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET location='Atlanta, GA'")
+        db.execute("UPDATE picks SET pick_date='2026-12-17'")
+    row = dict(ROLE, title="VP and General Manager of Data Science", location="Private Place, MN")
+    lead, = lookup(database, transport([], results=[row]))
+    saved, = lookup(database, lambda _: pytest.fail("cache miss"))
+    assert saved == lead and lead.category == "senior leader"
+    policy = load_filter_policy(sample_data.parent / "config.yaml")
+    detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
+    for note in (detail["people"][0]["note"], discord_bot._contact_text(saved)):
+        assert "May be too senior for this role." in note and "Based in Minnesota. The job is in Georgia." in note
+        assert "Private Place" not in note

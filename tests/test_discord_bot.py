@@ -621,7 +621,7 @@ def test_tracker_forms_owner_history_and_separate_rating(database, sample_data, 
     asyncio.run(run())
 
 
-def test_contact_only_on_fresh_main_picks_and_both_interactions_are_private(database, sample_data, add_pick, monkeypatch):
+def test_contact_on_old_and_fresh_main_picks_and_both_interactions_are_private(database, sample_data, add_pick, monkeypatch):
     from jobagent.pipeline import contacts
 
     fresh = add_pick("ds")
@@ -634,7 +634,7 @@ def test_contact_only_on_fresh_main_picks_and_both_interactions_are_private(data
         selection, _ = read_daily_picks(database, sample_data.parent / "config.yaml", now=NOW)
         new_pick, old_pick = selection.picks
         assert "≤24h" in new_pick.age_label and new_pick.outreach
-        assert "application only" in old_pick.age_label and not old_pick.outreach
+        assert "over 7 days" in old_pick.age_label and old_pick.outreach
         accesses = []
         def request(path, ids, zone):
             accesses.append(ids)

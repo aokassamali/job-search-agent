@@ -1447,3 +1447,61 @@ def test_unconfirmed_later_days_follow_last_check_and_decision(database, sample_
     with connect_db(database) as db:
         db.execute("UPDATE job_availability SET status='closed' WHERE job_id=1")
     assert earlier() == [4]
+
+
+@pytest.mark.parametrize("topic,heading", [
+    ("investor relations", "Investor Relations (25%)"),
+    ("mergers and acquisitions", "M&A – 40% of your time"),
+    ("mergers and acquisitions", "M&A - 25%"),
+    ("mergers and acquisitions", "30% - Mergers and Acquisitions"),
+    ("mergers and acquisitions", "Mergers & Acquisitions:"),
+    ("investor relations", "Investor Relations:"),
+])
+def test_deal_heading_share_or_two_duties(topic, heading):
+    text = "Key Responsibilities\n" + heading
+    if "%" not in heading:
+        text += "\n- Prepare board updates.\n- Build financial models."
+    assert notes.posting_notes("Rain Loom", text, False) == [
+        dict(line=f"A large part of this job is {topic}.", note=f"“{heading}”")]
+
+
+@pytest.mark.parametrize("topic,term", [("investor relations", "investor relations"),
+                                         ("mergers and acquisitions", "M&A")])
+def test_three_separate_deal_duties_give_one_quote(topic, term):
+    first = f"Prepare {term} materials."
+    text = f"Responsibilities: {first} Review {term} budgets. Support {term} projects.\nInvestor Relations (60%)"
+    assert notes.posting_notes("Rain Loom", text, False) == [
+        dict(line=f"A large part of this job is {topic}.", note=f"“{first}”")]
+
+
+@pytest.mark.parametrize("text", [
+    "Partner with investor relations once a quarter. Build models. Review forecasts.",
+    "Work with investor relations as needed\nBuild models. Review forecasts.",
+    "Investor Relations (24%)\nPrepare reports.",
+    "M&A:\nBuild financial models.\nBudget Planning:\nPrepare reports.",
+    "Responsibilities\nPrepare M&A reports. Review M&A budgets. Support investor relations.",
+    "Support M&A and M&A reviews, including M&A analysis.",
+    "Support investor relations.\nSupport investor relations.\nSupport investor relations.",
+    "About us\nInvestor Relations (50%)\nBuild models. Prepare reports.\nResponsibilities\nTrack sales.",
+    "Company Description\nM&A\nBuild models. Prepare reports.",
+    "Benefits\nM&A (50%)\nBuild models. Prepare reports.",
+    "Preferred Qualifications:\nInvestor Relations (50%)\nBuild models. Prepare reports.",
+    "Responsibilities\nLead customer acquisition. Manage talent acquisition. Own user acquisition.",
+    "Analyze M&A deals that raise sales by 30%.",
+])
+def test_minor_or_unrelated_deal_mentions_are_quiet(text):
+    assert not notes.posting_notes("Rain Loom", text, False)
+
+
+@pytest.mark.parametrize("mode", ["rules", "model"])
+def test_deal_notice_leaves_all_three_requirements(database, sample_data, mode):
+    demo.seed(database, now=NOW)
+    policy = replace(load_filter_policy(sample_data.parent / "config.yaml"), notes=mode)
+    lines = ["Experience with Power BI.", "Knowledge of Snowflake.", "Proficiency in Looker."]
+    checks = [dict(requirement=line, type="required", support="missing", gap="tool") for line in lines]
+    with connect_db(database) as db:
+        db.execute("UPDATE jobs SET raw_text=? WHERE id=1", ("\n".join(["M&A (25%)", "Requirements", *lines]),))
+        db.execute("UPDATE job_scores SET assessment=? WHERE job_id=1", (json.dumps(dict(match=.85, checks=checks)),))
+    detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
+    assert detail["gaps"][0] == dict(line="A large part of this job is mergers and acquisitions.", note="“M&A (25%)”")
+    assert sorted(g["line"] for g in detail["gaps"][1:]) == sorted(lines)

@@ -10,6 +10,10 @@
     "notes": "rules",
     "quiet_tools": ["Excel", "spreadsheets", "Tableau"],
     "include_freelance_gigs": false,
+    "title_exclusions": {
+      "terms": ["corporate development", "corp dev", "M&A", "mergers and acquisitions", "investor relations"],
+      "unless": ["analytics", "data", "data science", "data scientist", "machine learning", "quantitative", "pricing", "forecasting"]
+    },
     "posting_max_age_days": 30,
     "unshown_retention_days": 14,
     "score_scale": 10,
@@ -72,7 +76,7 @@
       "rubric": "rubrics/mle.md"
     },
     "biz": {
-      "discovery_phrases": ["business operations", "strategy and operations", "strategic finance", "corporate strategy", "corporate development"],
+      "discovery_phrases": ["business operations", "strategy and operations", "strategic finance", "corporate strategy"],
       "title_query": "\"strategic finance\" OR \"finance strategy\" OR \"corporate finance\" OR \"finance analyst\" OR \"financial analyst\" OR \"financial planning and analysis\" OR \"fp&a\" OR \"business operations\" OR \"bizops\" OR \"biz ops\" OR \"strategy and operations\" OR \"strategy operations\" OR \"strategic operations\" OR \"stratops\" OR \"strat ops\" OR \"strategy and analytics\" OR \"strategy analytics\" OR \"business strategy\" OR \"corporate strategy\" OR \"corporate development\" OR \"strategy & operations\" OR \"commercial strategy\"",
       "description_terms": ["financial models", "financial modeling", "financial forecasting", "financial planning", "unit economics", "budget planning", "scenario planning", "strategic planning", "operating plans", "business cases", "operational metrics", "go to market strategy", "business performance", "resource allocation", "revenue forecasting", "business operations", "annual operating plan", "valuation models", "commercial due diligence", "market sizing analyses"],
       "deny_title_terms": ["intern", "internship", "director", "principal", "distinguished"],

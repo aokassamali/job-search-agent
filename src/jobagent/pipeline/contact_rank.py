@@ -10,9 +10,12 @@ from jobagent.pipeline.professional import (BAIN, BERKELEY, affiliation_key, aff
 from jobagent.providers.contacts import EMAIL, PROFILE, SEARCH
 
 WEIGHTS = {"team": 30, "function": 20, "hiring": 15, "shared": 15, "evidence": 10, "question": 10}
-LEAD = re.compile(r"\b(head|manager|director|lead|leader|vp|vice president|chief)\b", re.I)
+LEAD = re.compile(r"\b(manager|director|leader)\b", re.I)
+SENIOR = re.compile(r"\b(general manager|gm|[es]?vp|vice[ -]president|head|managing director|chief)\b", re.I)
+PEER = re.compile(r"\b(senior|sr|lead|staff|principal)\b", re.I)
+JUNIOR = re.compile(r"\b(junior|jr|entry[ -]level|associate|analyst|coordinator|specialist|intern|trainee)\b", re.I)
 RECRUIT = re.compile(r"\b(recruit\w*|talent acquisition|talent partner)\b", re.I)
-EXEC = re.compile(r"\b(founder|cofounder|ceo|chief executive|president|owner)\b", re.I)
+EXEC = re.compile(r"\b(founder|cofounder|ceo|chief executive|(?<!vice )(?<!vice-)president|owner)\b", re.I)
 PERSONAL_MAIL = {"gmail", "icloud", "proton", "protonmail", "hotmail", "outlook",
                  "aol", "live", "yahoo", "mail", "fastmail", "gmx"}
 
@@ -115,7 +118,9 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     role, name = best.role, best.name
     manager = name.casefold() == context["manager"].casefold()
     recruiter = bool(RECRUIT.search(role))
-    leader = bool(LEAD.search(role))
+    title = context["title"]
+    junior = JUNIOR.search(title) and not (PEER.search(title) or LEAD.search(title) or SENIOR.search(title))
+    senior = any(SENIOR.search(p.role) or (junior and contains(p.role, "director")) for p in complete)
     if any(bool(RECRUIT.search(p.role)) != recruiter for p in complete) or (manager and recruiter):
         return None, "conflicting current roles"
     if EXEC.search(role) and not context["small"] and not manager:
@@ -139,11 +144,13 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
         hiring = .8 if specialist else .35
     elif not relevant:
         return None, "irrelevant function"
-    elif leader:
-        if not precise and (specified or re.search(r"\b(VP|chief)\b", role, re.I)):
-            return None, "insufficient team evidence"
+    elif specified and not precise:
+        return None, "insufficient team evidence"
+    elif senior:
+        category, hiring = "senior leader", .8
+    elif LEAD.search(role) or (specified and contains(role, "lead")):
         category, hiring = "likely direct manager", .8
-    elif precise:
+    elif precise or PEER.search(role):
         category, hiring = "relevant team member", .25
     else:
         return None, "insufficient team evidence"
@@ -178,6 +185,8 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     why = ("Named in the opening" if manager else f"Profile overlaps {focus}" if precise else
            f"Current {family} role" if relevant else "Recruiting contact at the employer")
     note = f"{category.capitalize()} · {why}" + ("" if manager else " · hiring responsibility unconfirmed")
+    if not specified and category == "relevant team member":
+        note += " · Team unconfirmed."
     topic = next(iter(context["topics"]), family) or "the role"
     angle = f"Ask which {topic} problem the new hire would tackle first."
     return Contact(note, url, name, role, angle=angle, category=category, employer=context["company"],
@@ -195,7 +204,7 @@ def research(directory, row, blocked):
     # Avoid sending posting prose or owner details. Keep the SFT title filter broad.
     extras = [t for t in ctx["topics"] if t != family and not any(
         t != other and contains(other, t) for other in ctx["topics"])]
-    query = " ".join([family, *extras[:2]])
+    query = " ".join(filter(None, [family, *extras[:2], ctx["place"]]))
     reasons, candidates, accounts = set(), {}, {}
     now = directory.clock()
     stamp = now.isoformat()
@@ -228,7 +237,7 @@ def research(directory, row, blocked):
             if url.startswith("https://www.linkedin.com/in/"):
                 possible.append((strength, url))
         # One promising search-only peer can benefit from employment & education verification.
-        if (choice and choice.category in ("relevant team member", "likely direct manager")
+        if (choice and choice.category in ("relevant team member", "likely direct manager", "senior leader")
                 and not choice.shared and affiliations and len(candidates[url]) == 1
                 and not candidates[url][0].explicit and url.startswith("https://www.linkedin.com/in/")):
             possible.append(((True, True, True), url))
@@ -244,13 +253,22 @@ def research(directory, row, blocked):
                 reasons.add("conflicting identities")
                 del candidates[url]
     ranked = []
+    groups = {}
     for url in candidates:
         choice, reason = assess(url)
         if choice:
-            ranked.append(replace(choice, opening_key=opening_key(row)))
+            warnings = []
+            if choice.category == "senior leader":
+                warnings.append("May be too senior for this role.")
+            states = {p.state for p in candidates[url] if p.state}
+            if ctx["state"] and len(states) == 1 and ctx["state"] not in states:
+                warnings.append(f"Based in {states.pop()}. The job is in {ctx['state']}.")
+            groups[url] = {"confirmed hiring manager": -1, "general recruiter": 3}.get(choice.category, len(warnings))
+            note = " · ".join([choice.note, *warnings])
+            ranked.append(replace(choice, note=note, opening_key=opening_key(row)))
         else:
             reasons.add(reason)
-    ranked.sort(key=lambda c: (c.category == "general recruiter", -sum(c.breakdown.values()), c.profile))
+    ranked.sort(key=lambda c: (groups[c.profile], -sum(c.breakdown.values()), c.profile))
     if not ranked:
         reasons.add("no sufficiently supported contact")
         return Contact("No sufficiently supported current contact.", diagnostics=" · ".join(sorted(reasons)))

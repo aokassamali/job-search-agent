@@ -214,6 +214,32 @@ From 2026-12-23 to 2026-12-26, one of the 12 delivered picks had a suggested per
 - A malformed entry is ignored and the other entries still count.
 - Nothing about the owner's background is sent to a provider.
 
+### Contacts at the right level and deal-focused jobs
+
+Site 4m, approved 2026-12-26. Three changes, with no change to the scorer, its prompts or saved scores.
+
+**1. Contacts closer to the opening.**
+
+- A title such as General Manager, VP, SVP, Head of, Managing Director or Chief is a **senior leader**, never a "likely direct manager". A Director is also a senior leader when the opening is junior or an associate, analyst or similar role without a senior or manager title. Someone the posting names as the hiring manager keeps that category and stays first at any level.
+- A senior, lead, staff or principal colleague in the same function can be suggested when the opening names no team or product to check against. The card says the team is unconfirmed. Every existing refusal still applies, including a different team, a different function and conflicting records.
+- Read the person's `location` from the provider row. When the job is not remote and both states are known and different, the person is a weaker match. An unknown location on either side is not a weakness. Resolve places with the existing US location code. Show only resolved state names, never raw provider text.
+- Order: the named hiring manager, people with no weakness, people with one weakness, people with two, general recruiters. The existing score breaks ties inside each group. A weak match can still be suggested when nobody better is found, and the card names each weakness in plain words, for example "May be too senior for this role" and "Based in Minnesota. The job is in Georgia."
+- For a job that is not remote, the Exa query may add the job's public city and state. Send nothing else new.
+
+**2. Corporate development searches and older picks.**
+
+- Corporate development and M&A are their own function for contact searches. "Associate, Corporate Development and Strategy" searches for corporate development people, not strategy people. Data science and analytics titles keep their own function when both appear.
+- Look people up for every delivered main pick with a confirmed open link, whatever its posting date. Stretches still get no automatic lookup. An application added from a pasted link keeps the seven-day limit. The **Find a contact** button follows the same rule. Request caps are unchanged.
+- The freshness order and the outreach statistics do not change.
+
+**3. Deal-focused jobs.** The owner wants these only when the work is analytical.
+
+- `selection.title_exclusions` in `config.yaml` holds `terms` and `unless`, both lists of whole-word phrases. A title that contains a term and no `unless` phrase is out before scoring and again at selection. Coverage counts it as `excluded_title`. A missing setting excludes nothing. An invalid one stops the run with a plain message.
+- Ship with the terms corporate development, corp dev, M&A, mergers and acquisitions, and investor relations. The exceptions are analytics, data, data science, data scientist, machine learning, quantitative, pricing and forecasting. "Analyst" alone is not an exception.
+- Delivered picks, applications, their history and pasted applications stay as they are.
+- Remove the "corporate development" discovery phrase, since those results would now be discarded.
+- For jobs that remain, add one **Check first** notice when a large part of the work is investor relations or M&A: "A large part of this job is investor relations." or the same with "mergers and acquisitions", with a quote from the posting. A large part means a duties heading that names it with a share of at least 25%, a duties heading that names it followed by at least two duties, or at least three separate duties that name it. Ignore the company description, benefits and preferred qualifications. The notice leaves room for all three requirement checks and does not change scores or order.
+
 ### Follow-ups and outcomes
 
 An application is in one of three stages. The site works out the first two from dates, so the owner never has to answer "How did it end?".
@@ -433,6 +459,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4j | Nights that go wrong | Tests reproduce each failure first: a stalled scorer, a slow single job, a failed source with only a stretch or a follow-up, changed board formats, a save during a screen, hidden warnings and an edited posting. On a private copy, every saved posting gets the same decision and reason as before, in less time |
 | 4k | Nightly backups | `pytest tests/test_backups.py` covers one copy per day, catching up, interrupted and failed copies, keeping seven, another database, links, a save during a copy, the Today line and a full restore including a missing data folder. On the owner's PC, restore the first real copy to a private folder and compare every table |
 | 4l | Contacts that show up | `pytest tests/test_contacts.py tests/test_contact_contracts.py tests/test_contact_ranking.py` covers a slow run, the unchanged short waits and caps, both date spellings, unfinished jobs and degrees, past employers with aliases, near-miss names, malformed entries and an unchanged scorer input. `tests/contact_scenarios.py` keeps its totals. On the owner's PC, replay one saved search and confirm a suggested person |
+| 4m | Contacts at the right level and deal-focused jobs | `pytest tests/test_contacts.py tests/test_contact_ranking.py tests/test_filters.py tests/test_notes.py` or the matching files cover levels, places, weak matches, older picks, the title rule and its exceptions, unchanged delivered jobs and the notice. `tests/contact_scenarios.py` keeps zero false suggestions. Replay the title rule on the owner's PC |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

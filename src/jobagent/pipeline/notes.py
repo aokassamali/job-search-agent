@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock, untracked_job, visible_jobs
 from jobagent.pipeline.descriptions import (
     _ACTION, _DUTY, _SENTENCE, _OPTIONAL_CRITERION, _QUALIFICATION, _clean,
+    section_lines,
     administrative_criterion, degree_requirement, everyday_tools, experience_requirement,
 )
 from jobagent.pipeline.gaps import posting_quote
@@ -23,6 +24,7 @@ from jobagent.pipeline.matching import Requirements
 from jobagent.pipeline.qualifications import (
     clearance_check, degree_warning, document_gap, documented_degree, documented_years, missing_ownership, uncertain_credential,
 )
+from jobagent.pipeline.review_sections import _heading
 from jobagent.pipeline.selection import load_filter_policy, verified_near_misses, selection_rules
 from jobagent.pipeline.triage import _load_settings, load_profile
 from jobagent.providers import nemotron
@@ -272,6 +274,64 @@ def _recruiter_sentence(company, text):
     return description
 
 
+_DEALS = re.compile(r"\b(investor relations)\b|\b(?:m\s*&\s*a|mergers (?:and|&) acquisitions)\b", re.I)
+_SHARE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%")
+_COMPANY_SECTION = re.compile(r"^(?:company (?:overview|description|profile)|our company|about the business)\b", re.I)
+_BULLET = re.compile(r"^\s*(?:[-*•▪●]|\d+[.)])\s*")
+_DEAL_ACTION = re.compile(r"^(?:work|liaise|assist|meet|draft|plan|develop|advise|evaluate|arrange|facilitate|"
+                          r"compile|oversee|drive|participate|organize|attend|update|engage|respond|perform)\b", re.I)
+
+
+def _deal_topic(match):
+    return "investor relations" if match[1] else "mergers and acquisitions"
+
+
+def _deal_notice(text):
+    if not _DEALS.search(text):
+        return
+    mentions = {}
+    skip = False
+    heading = None
+    duties = set()
+    for raw in section_lines(text):
+        label = _clean(raw)
+        section = _heading(label.rstrip(":"))
+        if label.rstrip(":").casefold() == "job description":
+            section = "duty"
+        if section or _COMPANY_SECTION.match(label):
+            skip, heading = section != "duty", None
+            continue
+        if skip or not label:
+            continue
+        # Inspect a whole heading before splitting on a spaced dash in "M&A - 25%".
+        if (len(label) <= 100 and not label.endswith((".", "!", "?"))
+                and not (_material(label, False) or _DEAL_ACTION.match(label))
+                and not (_EXCLUDE.search(label) or _OPTIONAL_CRITERION.search(label) or _QUALIFICATION.search(label))):
+            match = _DEALS.search(label)
+            if match or label.endswith(":") or _SHARE.search(label) or label.istitle():
+                heading = (_deal_topic(match), label) if match else None
+                duties.clear()
+                if heading and any(25 <= float(n) <= 100 for n in _SHARE.findall(label)):
+                    return heading
+                continue
+        for sentence in _SENTENCE.split(raw):
+            line = _clean(sentence)
+            if not line or _OPTIONAL_CRITERION.search(line) or _EXCLUDE.search(line) or _QUALIFICATION.search(line):
+                continue
+            if not (_BULLET.match(sentence) or _DEAL_ACTION.match(line) or _material(line, False)):
+                continue
+            if heading:
+                duties.add(line.casefold())
+                if len(duties) >= 2:
+                    return heading
+            for match in _DEALS.finditer(line):
+                topic = _deal_topic(match)
+                seen = mentions.setdefault(topic, {})
+                seen.setdefault(line.casefold(), line)
+                if len(seen) >= 3:
+                    return topic, next(iter(seen.values()))
+
+
 def posting_notes(company, text, unconfirmed):
     """Posting notices precede the three requirement checks in either notes mode."""
     notices = []
@@ -283,6 +343,10 @@ def posting_notes(company, text, unconfirmed):
         notices.append(dict(line=message, note=f"“{quote}”"))
     elif _AGENCY.search(company.strip()):
         notices.append(dict(line=message))
+    if deal := _deal_notice(text):
+        topic, line = deal
+        if quote := posting_quote(line, " ".join(text.split())):
+            notices.append(dict(line=f"A large part of this job is {topic}.", note=f"“{quote}”"))
     return notices
 
 

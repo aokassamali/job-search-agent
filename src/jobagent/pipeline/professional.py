@@ -5,6 +5,8 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from jobagent.pipeline.markets import _STATE_NAMES
+from jobagent.pipeline.us_locations import _CITIES, arrangement, resolve_us, us_site
 from jobagent.privacy import PHONE
 
 AREAS = {
@@ -12,7 +14,8 @@ AREAS = {
     "analytics": r"analytics|data analys\w*|business intelligence|bi analyst",
     "machine learning": r"machine learning|ml|ai|artificial intelligence|research engineer\w*",
     "operations research": r"operations research|optimization|optimisation",
-    "strategy": r"strateg\w*|bizops|business operations|corporate development|business analyst",
+    "corporate development": r"corporate development|corp dev|m\s*&\s*a|mergers (?:and|&) acquisitions",
+    "strategy": r"strateg\w*|bizops|business operations|business analyst",
     "finance": r"financ\w*|fp&a",
     "sales": r"sales|revenue operations|gtm|go.to.market",
     "product": r"product",
@@ -71,6 +74,20 @@ def topics(value):
             re.search(r"\b(experiments?|a/b tests?)\b", value, re.I))]
 
 
+def office(location, body, mode):
+    if (mode or "").casefold() == "remote" or arrangement(location, body) == "remote":
+        return "", ""
+    place = resolve_us(location, body, mode)
+    if place.status != "us_office" or len(place.sites) != 1:
+        return "", ""
+    site = place.sites[0]
+    state = _STATE_NAMES.get(site.state, "").title()
+    # A state suffix can follow arbitrary prose. Only send independently known cities.
+    if state and _CITIES.get(site.city) == site.state:
+        return state, f"{site.city_name}, {site.state}"
+    return state, state
+
+
 def opening(row):
     """Only the employer and controlled vocabulary can leave this process."""
     row = dict(row)
@@ -92,6 +109,8 @@ def opening(row):
     methods = topics(body)
     size = re.search(r"\b([\d,]{1,9})\s+employees\b", body, re.I)
     level = re.search(r"\b(junior|senior|sr|staff|principal|director|manager|lead|intern)\b", title, re.I)
+    market = clean(row.get("location")) or field("location|market")
+    state, place = office(market, body, row.get("work_mode"))
     return dict(company=clean(row["company"], 90), title=clean(title), discipline=family,
                 parent=field("parent company|subsidiary of"), department=department, team=team,
                 product=area, focus=team or area or (specific or methods or [""])[0],
@@ -99,7 +118,7 @@ def opening(row):
                 responsibilities=[clean(s.strip(), 160) for s in body.splitlines()
                                   if re.match(r"(?i)^\s*(?:design|build|lead|analyze|develop|optimize|own|evaluate)\b", s)
                                   and clean(s.strip(), 160)][:3],
-                level=level[0] if level else "", market=clean(row.get("location")) or field("location|market"),
+                level=level[0] if level else "", market=market, state=state, place=place,
                 reports=field("reports? to|reporting to"), manager=field("hiring manager"),
                 recruiter=field("recruiter"), requisition=field(r"req(?:uisition)?(?: id| number)?|job id"),
                 small=bool(size and 0 < int(size[1].replace(",", "") or 0) <= 50))
@@ -277,6 +296,7 @@ class Position:
     explicit: bool
     publication: tuple | None = None
     excerpts: tuple = ()
+    state: str = ""
 
 
 def position(row, source, today=None):
@@ -342,5 +362,8 @@ def position(row, source, today=None):
     if name and (not re.fullmatch(r"[\w.'’ -]{2,85}", name) or not clean(name)):
         reason = "unsupported provider schema"
     facts = tuple((key, excerpt) for key, excerpt in excerpts.items() if key and excerpt)
+    location = clean(person.get("location")) or clean(row.get("location"))
+    place = us_site(location) if location else None
+    state = _STATE_NAMES.get(place.state, "").title() if place else ""
     return Position(source, name, clean(org), clean(role, 150), clean(team), tuple(key for key, _ in facts),
-                    reason, bool(active), publication(person, name), facts)
+                    reason, bool(active), publication(person, name), facts, state)

@@ -38,17 +38,17 @@ The service uses your existing profile and Discord settings. It checks the inven
 
 ## Posting age and personal outreach
 
-The default daily limit stays at three. Each pick must meet the work, fit, eligibility and [link rules](#save-the-daily-shortlist). The agent fills the earliest window first. Contact research requires a confirmed opening still within seven days at lookup time.
+The default daily limit stays at three. Each pick must meet the work, fit, eligibility and [link rules](#save-the-daily-shortlist). The agent fills the earliest window first. The agent looks for contacts on every delivered main pick with a confirmed open link. This includes older and undated picks. Stretches get no automatic lookup. **Find a contact** uses the same rule for main picks. For a pasted application, the posting must be at most seven days old.
 
 | Age at review | Use |
 | --- | --- |
-| Up to 24 hours | First priority for applications and outreach |
-| Over 24 through 72 hours | Next priority for both |
-| Over 72 through 168 hours | Last outreach window |
-| Over 168 hours through 30 days | Application fallback only |
-| Unconfirmed publication date | Last resort within the existing age screen, application only |
+| Up to 24 hours | First priority |
+| Over 24 through 72 hours | Second priority |
+| Over 72 through 168 hours | Third priority |
+| Over 168 hours through 30 days | Fallback |
+| Unconfirmed publication date | Last resort within the existing age screen |
 
-Date-only postings use midnight in the configured time zone and are labeled. First discovery and Himalayas feed updates do not establish outreach eligibility. The optional final reviewer can break ties at equal match odds within one window. Existing delivered ranks stay stable. A night with just older matches can use more of the existing discovery budget. None of the source caps change.
+Date-only postings use midnight in the configured time zone and are labeled. First discovery and Himalayas updates do not prove when a job was posted. Outreach statistics still use the seven-day window at application. The optional final reviewer can break ties at equal match odds within one window. Existing delivered ranks stay stable. A night with just older matches can use more of the existing discovery budget. None of the source caps change.
 
 For optional contact research, add Monid or Exa keys to the WSL environment file and restart the service. The [contact guide](discord.md#private-contact-research) covers usage limits, which job information leaves WSL, and how to record outreach.
 
@@ -249,6 +249,10 @@ Use `selection.quiet_tools` in `config.yaml` to silence missing-tool warnings in
 
 The screen reads each security clearance field with its value, even across lines or after a preferred list. A named level generally blocks selection. An option to obtain the clearance, eligibility or sponsorship gets a reminder instead. A named type with no clearance required to start also gets a reminder. A separate requirement to hold a lower clearance at the start still blocks selection. Conditional requirements prompt a question. Preferences, Public Trust and negative values such as “None” produce no notice.
 
+In `config.yaml`, `selection.title_exclusions` takes two lists of whole-word phrases. A title matching `terms` is excluded unless it also matches `unless`. Omit the setting to turn this off. Invalid settings stop the run.
+
+The defaults exclude corporate development, corp dev, M&A, mergers and acquisitions, and investor relations. The exceptions are analytics, data, data science, data scientist, machine learning, quantitative, pricing and forecasting. “Analyst” alone does not qualify. The screen runs before scoring and again for pending picks and stretches. It preserves delivered jobs and application history. Check `excluded_title` in `jobagent coverage`.
+
 With `selection.include_freelance_gigs` set to `false`, the screen excludes freelance or independent contractor work training AI models or assessing their output. Ordinary employer contracts, consulting and employee evaluation roles remain eligible. Set it to `true` to include these gigs. `jobagent coverage` reports the `freelance_gig` count. Employer names and titles display decoded HTML references while imported job identities stay stable.
 
 To opt in to model notes, configure the Qwen GGUF with the service installer’s `--model PATH` option and set `selection.notes` to `"model"`. **What matches** pairs up to five requirements with résumé excerpts. **Worth checking** lists up to three requirement warnings. After Nemotron exits, Qwen checks up to 20 jobs before 06:45. It receives up to ten substantive requirements and duties per job in batches of six with relevant facts first. Matches need a shared skill or distinctive term. Each résumé fact supports at most two matches. Missing credentials, years, required tools and ownership take precedence over model concerns on required lines. Unchecked claims stay in the closed disclosure. Health reports why notes remain pending.
@@ -281,7 +285,9 @@ The supplied `selection.unconfirmed` settings in `config.yaml` let a regular pic
 
 In both notes modes, **We couldn't confirm this is still open** comes first under **Check first**. Use **Open posting** to check the original link. An undecided pick stays in **Still to decide** during the usual 14-day window unless it closes. A successful check clears the warning.
 
-If the posting describes hiring for a client, Today shows **Posted by a recruiter. Ask who the employer is before you apply.** It quotes the relevant sentence. A staffing or recruitment company name alone triggers the same reminder without a quote. The agent cannot check an unnamed employer against your exclusion list. The reminder leaves scores and ranking unchanged. Both notices leave room for all three requirement checks.
+If the posting describes hiring for a client, Today shows **Posted by a recruiter. Ask who the employer is before you apply.** It quotes the relevant sentence. A staffing or recruitment company name alone triggers the same reminder without a quote. The agent cannot check an unnamed employer against your exclusion list. The reminder leaves scores and ranking unchanged.
+
+Today also quotes the posting when investor relations or mergers and acquisitions make up a large part of the job. A duties heading must name that work and give it at least 25% or list two duties. Three separate duties naming the work also qualify. These notices leave room for all three requirement checks.
 
 Pending picks are checked again at delivery against current office/remote eligibility, salary, experience, age, scores and feedback. Delivered picks count toward the daily limit even if Discord is offline. The database retains the scores from earlier scoring versions.
 

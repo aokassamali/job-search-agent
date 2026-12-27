@@ -97,7 +97,10 @@ def searches_for(path: Path, day: date | None = None) -> list[Search]:
         priority = list(dict.fromkeys(" ".join(p.split()).casefold() for p in extra))
         query_phrases = (" ".join(group) for group in title_alternatives(rule["title_query"]))
         titles = dict.fromkeys(" ".join(phrase.split()).casefold() for phrase in query_phrases)
-        alternatives = [phrase for phrase in titles if phrase not in priority]
+        priority = [phrase for phrase in priority if not policy.title_exclusions.matches(phrase)]
+        alternatives = [phrase for phrase in titles if phrase not in priority and not policy.title_exclusions.matches(phrase)]
+        if not priority and not alternatives:
+            continue
         phrase, visit = _nightly_phrase(priority, alternatives, day.toordinal() + track_index)
         if phrase in seen:
             continue

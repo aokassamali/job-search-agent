@@ -10,7 +10,7 @@ import httpx
 
 from jobagent.db import SCORE_REVISION, StoredJob, connect_db, stage_lock
 from jobagent.pipeline import availability
-from jobagent.pipeline.filters import evaluate_job, load_filter_policy
+from jobagent.pipeline.filters import TitleExclusions, evaluate_job, load_filter_policy
 from jobagent.pipeline.matching import evidence_counts
 from jobagent.pipeline.normalize import Job
 from jobagent.pipeline.selection import selection_rules
@@ -89,7 +89,7 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False, c
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             """
-            SELECT j.*, p.rank, p.track, coalesce(s.score_revision,p.score_revision) score_revision,
+            SELECT j.*, p.rank, p.track, p.delivered_at, coalesce(s.score_revision,p.score_revision) score_revision,
                    s.work_alignment, s.fit, s.reason, s.evidence, s.model, s.scored_at
             FROM picks p JOIN jobs j ON j.id=p.job_id
             LEFT JOIN job_scores s ON s.rowid=(
@@ -142,7 +142,7 @@ def audit_picks(db, config, day, profile_path, *, replay=False, details=False, c
         job = Job(**{f.name: row[f.name] for f in fields(Job)})
         decision = evaluate_job(
             StoredJob(row["id"], job, row["first_seen_at"], False),
-            policy,
+            replace(policy, title_exclusions=TitleExclusions()) if row["delivered_at"] else policy,
             cutoff=as_of - timedelta(days=policy.max_age_days),
         )
         floor = policy.alignment_floor(job.location, job.raw_text, job.salary_bands, rules.alignment)

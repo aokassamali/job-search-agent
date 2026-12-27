@@ -490,7 +490,7 @@ def _contact_text(lead, index=0):
         return (lead.note + ("\n" + lead.issues if lead.issues else ""))[:1900]
     lines = [f"**{'Alternative' if index else 'Primary'} · {_display(lead.name, 85)}**",
              _display(" · ".join(filter(None, (lead.role, lead.employer))), 250),
-             _display(lead.note, 210), f"Profile ({lead.sources}) · <{lead.profile}>",
+             _display(lead.note, 360), f"Profile ({lead.sources}) · <{lead.profile}>",
              f"Email · {lead.email}" if lead.email else "No saved email."]
     if lead.shared:
         lines.append("Shared background · " + _display(", ".join(lead.shared), 120))

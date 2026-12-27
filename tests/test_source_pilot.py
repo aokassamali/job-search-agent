@@ -74,7 +74,7 @@ def test_all_title_branches_fit_both_languages():
         assert p.freehire.count("title:") <= 5
     assert any('"software engineer" AND "machine learning"' in p.headcount for p in pairs)
     assert any('title:"software engineer machine learning"' in p.freehire for p in pairs)
-    assert any('title:"corporate development"' in p.freehire for p in pairs)
+    assert all("corporate development" not in p.freehire + p.headcount for p in pairs)
 
 
 def test_count_only_never_fetches_and_credentials_are_origin_scoped(tmp_path, config):

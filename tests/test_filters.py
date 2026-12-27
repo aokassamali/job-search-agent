@@ -96,7 +96,7 @@ def test_finished_screen_releases_posting_body(stored_job, policy):
         ("Staff Applied AI/ML Scientist", "title_denied", ()),
         ("Business Operations Associate", "eligible", ("biz",)),
         ("Corporate Strategy Analyst", "eligible", ("biz",)),
-        ("Corporate Development Associate", "eligible", ("biz",)),
+        ("Corporate Development Associate", "excluded_title", ()),
         ("Strategy & Operations Analyst", "eligible", ("da", "biz")),
     ],
 )
@@ -118,10 +118,13 @@ def test_adjacent_analytics_title_needs_multiple_quantitative_duties(stored_job,
     assert evaluate_job(replace(stored_job, posting=limited), policy, cutoff=CUTOFF).reason == "title_mismatch"
 
 
-def test_acquisition_duties_can_qualify_for_corporate_development(stored_job, policy):
+def test_acquisition_duties_cannot_override_excluded_title(stored_job, policy):
     job = replace(stored_job.posting, title="Senior Analyst, Mergers and Acquisitions",
                   raw_text="Develop valuation models.\nConduct commercial due diligence.")
-    result = evaluate_job(replace(stored_job, posting=job), policy, cutoff=CUTOFF)
+    candidate = replace(stored_job, posting=job)
+    assert evaluate_job(candidate, policy, cutoff=CUTOFF).reason == "excluded_title"
+    without_rule = replace(policy, title_exclusions=filters.TitleExclusions())
+    result = evaluate_job(candidate, without_rule, cutoff=CUTOFF)
     assert (result.match_source, result.tracks) == ("description", ("biz",))
 
 
@@ -446,3 +449,58 @@ def test_coverage_counts_excluded_freelance_gigs(database, stored_job, sample_da
     show_coverage(database, sample_data.parent / "config.yaml")
     result = capsys.readouterr().out
     assert "freelance_gig) · 1" in result and "0 eligible full postings awaiting a score" in result
+
+
+@pytest.mark.parametrize("phrase", ["Corporate Development", "Corp-Dev", "M&A", "M & A",
+                                    "Mergers and Acquisitions", "Investor Relations"])
+def test_deal_title_rule_and_delivered_cache(stored_job, policy, phrase):
+    job = replace(stored_job, posting=replace(stored_job.posting, title=f"Business Analyst, {phrase}"))
+    with filters.filter_session():
+        assert evaluate_job(job, policy, cutoff=CUTOFF).reason == "excluded_title"
+        assert evaluate_job(job, policy, cutoff=CUTOFF, delivered=True).eligible
+        assert evaluate_job(job, policy, cutoff=CUTOFF).reason == "excluded_title"
+
+
+@pytest.mark.parametrize("title", [
+    "Customer Acquisition", "Data Acquisition", "Talent Acquisition", "User Acquisition",
+    "Investor Relationships", "M&Able", "Team & Analytics", "Corporate Developmental",
+    *[f"Corporate Development, {phrase}" for phrase in ("analytics", "data", "data science", "data scientist",
+                                                       "machine learning", "quantitative", "pricing", "forecasting")],
+])
+def test_deal_exceptions_and_unrelated_acquisitions(stored_job, policy, title):
+    job = replace(stored_job, posting=replace(stored_job.posting, title=f"Business Analyst, {title}"))
+    assert evaluate_job(job, policy, cutoff=CUTOFF).eligible
+
+
+@pytest.mark.parametrize("bad", [None, [], {}, {"terms": []}, {"terms": [], "unless": [], "extra": []},
+                                  {"terms": "data", "unless": []}, {"terms": [], "unless": [1]},
+                                  {"terms": ["&"], "unless": []}, {"terms": [], "unless": None}])
+def test_bad_title_exclusions_stop_run(tmp_path, sample_data, bad):
+    config = json.loads((sample_data.parent / "config.yaml").read_text())
+    config["selection"]["title_exclusions"] = bad
+    path = tmp_path / "config.yaml"
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="selection.title_exclusions"):
+        load_filter_policy(path)
+
+
+def test_title_coverage_and_optional_setting(database, stored_job, sample_data, capsys):
+    from jobagent.pipeline.coverage import show_coverage
+    from jobagent.pipeline.triage import scoring_queue
+    now = datetime.now(UTC)
+    job = replace(stored_job.posting, title="Corporate Development Analyst", posted_at=now.isoformat(),
+                  location="Chicago, IL", raw_text="Analyze pricing and data.")
+    save_jobs(database, [job])
+    path = sample_data.parent / "config.yaml"
+    show_coverage(database, path)
+    report = capsys.readouterr().out
+    assert "excluded_title) · 1" in report and "0 eligible full postings awaiting a score" in report
+    config = json.loads(path.read_text())
+    del config["selection"]["title_exclusions"]
+    custom = database.parent / "local.yaml"
+    custom.write_text(json.dumps(config))
+    assert any(scoring_queue(database, load_filter_policy(custom), now).values())
+    config["selection"]["title_exclusions"] = dict(terms=["corporate"], unless=["development analyst"])
+    custom.write_text(json.dumps(config))
+    rule = load_filter_policy(custom).title_exclusions
+    assert not rule.matches(job.title) and rule.matches("Corporate Development Associate")
