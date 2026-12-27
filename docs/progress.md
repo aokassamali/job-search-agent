@@ -1077,3 +1077,5 @@ The title screen runs before scoring and at selection. It covers pending picks a
 **Deferred checks.** Real sockets and live providers were outside this offline run.
 
 **Review.** A read-only replay on the owner's PC matched the intended titles and no others. The notice appeared only on postings with a large investor relations section. A replay with invented people put a local manager ahead of a distant or more senior person. All 2,557 tests passed again.
+
+**Live.** Running on the owner's PC since 2026-12-26. Record counts stayed the same. Every page opened without errors. The first nightly run with these rules is 2026-12-27.
