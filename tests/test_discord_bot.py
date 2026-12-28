@@ -29,6 +29,7 @@ def add_pick(database, postings, sample_data):
         key = key or track
         job = replace(
             Job(**postings[0]),
+            company=f"Windmill {key}",
             title=f"Example Data Analyst {key} role @everyone",
             location="San Francisco, CA",
             url=f"https://example.com/{key}",
@@ -437,7 +438,7 @@ def test_discord_login_serializes_buttons_and_deduplication_nonce(database, samp
 @pytest.fixture
 def add_stretch(database, postings):
     def add(i, *, raw="Use SQL for product analysis.", line="Use SQL for product analysis.", gap="scope", fit=6):
-        job = replace(Job(**postings[0]), title=f"Data Analyst {i}", posted_at=f"2026-12-0{9-i}",
+        job = replace(Job(**postings[0]), company=f"Windmill {i}", title=f"Data Analyst {i}", posted_at=f"2026-12-0{9-i}",
                       raw_text="Responsibilities\n" + raw, url=f"https://example.org/j/{i}",
                       dedupe_key=f"stretch-{i}", location="San Francisco, CA")
         assert save_jobs(database, [job]) == 1
@@ -473,7 +474,7 @@ def test_stretches_separate_verified_limited_and_actionable(database, sample_dat
     first, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
     assert not linked and not first.picks
     assert [p.job_id for p in first.stretches] == ids[2:3]
-    assert checked == [f"Data Analyst {i}" for i in range(6)]
+    assert checked == [f"Data Analyst {i}" for i in range(3)]
     assert first.stretches[0].reason == "Fit is one point below the cutoff."
     settings = json.loads(cfg.read_text())
     settings["selection"]["notes"] = "model"
@@ -503,7 +504,7 @@ def test_stretches_separate_verified_limited_and_actionable(database, sample_dat
         assert not retry.stretches and not retry.picks and not saved
         assert (await _deliver(database, sample_data, channel)).status == "succeeded"
         assert len(channel.posts) == 1
-        assert len(checked) == 6
+        assert len(checked) == 3
         assert [j.id for j in read_stored_jobs(database, include_scored=True) if j.already_seen] == ids[2:3]
         with connect_db(database) as db:
             assert db.execute("SELECT * FROM picks").fetchall() == []

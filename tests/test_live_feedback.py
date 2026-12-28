@@ -233,6 +233,7 @@ def candidates(db, postings, specs):
     for i, (loc, work, fit) in enumerate(specs, 1):
         job = replace(
             base,
+            company=f"Wind Tree {i}" if len(specs) > 1 else base.company,
             title=f"Data Analyst {i}",
             url=f"https://careers.example/jobs/{i}",
             location=loc,
@@ -284,7 +285,7 @@ def test_finalists_backfill_cache_and_recheck_at_delivery(database, postings, sa
     live = NOW + timedelta(hours=4)
     updated, _ = delivery_picks(database, config, now=NOW, live_at=live)
     assert {p.job_id for p in updated.picks} == {5, 9, 10}
-    assert calls == [6, 5, 9, 10]
+    assert calls == [5, 6, 9, 10]
     with connect_db(database) as c:
         assert dict(c.execute("SELECT job_id,status FROM job_availability"))[4] == "closed"
         assert c.execute("SELECT COUNT(*) FROM picks").fetchone()[0] == 3
@@ -587,6 +588,7 @@ def test_newest_first_scores_beyond_failed_verifications(database, postings, sam
             [
                 replace(
                     base,
+                    company=f"Wind Tree {i}",
                     title=f"Product Analyst {i}",
                     url=f"https://example.test/jobs/{i}",
                     dedupe_key=str(i),

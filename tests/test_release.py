@@ -168,11 +168,11 @@ def score(database, config, sample_data, answers, **kwargs):
     return result, calls
 
 
-def test_released_first_one_seat_by_odds_even_with_three_new_matches(database, config, sample_data, add):
+def test_one_strong_second_look_competes_with_three_new_matches(database, config, sample_data, add):
     add(1, rev=None, age=.1)
     add(2, rev=None, age=.1)
     add(3, rev=None, age=.1)
-    add(4, days=4, age=18)
+    add(4, days=4, age=5)
     add(5, stretch=True, days=1, age=2)
     add(6, rev=6, days=3)
     add(7, rev=None, age=.05, copy=5)
@@ -182,9 +182,9 @@ def test_released_first_one_seat_by_odds_even_with_three_new_matches(database, c
     assert release_undecided(database, yes=True) == 2
     policy = load_filter_policy(config)
     assert [j["id"] for j in today.respond(database, policy, {"action":"list"}, now=NOW)["earlier"]] == [6]
-    result, calls = score(database, config, sample_data, {4:(7, 7, .8), 5:(9, 9, .7)}, fresh_only=True)
-    assert calls[:2] == [4, 5] and len(calls) == 6 and result.shortlist_full
-    assert Pipeline(database, config, [], sample_data/"master_resume.yaml").vacancies(NOW, fresh_only=True) == (0, 3)
+    result, calls = score(database, config, sample_data, {4:(7, 7, .99), 5:(9, 9, .7), 3:(7, 7, .6)})
+    assert calls[:2] == [5, 4] and len(calls) == 6 and result.shortlist_full
+    assert Pipeline(database, config, [], sample_data/"master_resume.yaml").vacancies(NOW) == (0, 3)
     selected, _ = delivery_picks(database, config, now=NOW, live_at=NOW)
     assert [p.job_id for p in selected.picks] == [4, 1, 2]
     assert not selected.stretches
@@ -227,7 +227,7 @@ def test_no_returning_pass_leaves_three_fresh_seats(database, config, sample_dat
     assert not selected.stretches
 
 
-def test_link_failure_backfills_second_look_before_fresh(database, config, sample_data, add, monkeypatch):
+def test_link_failure_backfills_second_look_after_stronger_new_pick(database, config, sample_data, add, monkeypatch):
     add(1, days=4)
     add(2, days=5)
     add(3, rev=None, age=.1)
@@ -236,7 +236,7 @@ def test_link_failure_backfills_second_look_before_fresh(database, config, sampl
                         availability.Availability("closed" if title.endswith("1") else "active", "fixture", url))
     score(database, config, sample_data, {1:(8, 7, .95), 2:(8, 8, .8)})
     selected = select_daily(database, config, set(), now=NOW)
-    assert [p.job_id for p in selected.picks] == [2, 3]
+    assert [p.job_id for p in selected.picks] == [3, 2]
 
 
 def test_no_more_decisions_and_later_is_not_a_preference(database, add, config):
@@ -274,7 +274,7 @@ def test_contact_only_release_preserves_people_and_followups(database):
     assert release_undecided(database, yes=True) == 1
     assert people() == before
     assert 1 not in [j["id"] for j in today.respond(database, policy, {"action":"list"}, now=NOW)["picks"]]
-    assert [c.job.id for c in triage.scoring_queue(database, policy, NOW, fresh_only=True)[-2]] == [1]
+    assert [c.job.id for c in triage.scoring_queue(database, policy, NOW)[-2]] == [1]
     assert release_undecided(database, yes=True, undo=True) == 1
     assert people() == before
 

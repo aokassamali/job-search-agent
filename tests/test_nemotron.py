@@ -317,7 +317,7 @@ def live(database, sample_data, postings, monkeypatch):
         return datetime.combine(day, time(hour, minute), pipe.schedule.zone).astimezone(UTC)
 
     def add(i, hours=1, text="Responsibilities\nAnalyze crop yields using Python and SQL.", location="Seattle, WA"):
-        job = replace(Job(**postings[0]), title=f"Data Analyst {i}", location=location,
+        job = replace(Job(**postings[0]), title=f"Data Analyst {i}", company=f"River Labs {i}", location=location,
                       posted_at=(at(2)-timedelta(hours=hours)).isoformat(), raw_text=text,
                       url=f"https://river.example/openings/{i}", dedupe_key=f"river-{i}")
         save_jobs(database, [job])
@@ -351,15 +351,15 @@ def live(database, sample_data, postings, monkeypatch):
     return SimpleNamespace(add=add, run=run, at=at, day=day, pipe=pipe, events=events, items=items, answers=answers)
 
 
-def test_finish_fresh_tier_rank_by_odds_then_age_and_leave_older_unscored(database, live):
+def test_finish_preferred_week_rank_by_odds_then_age(database, live):
     for i in range(1, 7):
         live.add(i, hours=i if i < 6 else 26)
         live.answers[i] = probabilities(odds=.6 + min(i, 4)*.08)
     run = live.run()
-    assert run.scored == 5 and run.shortlist_full and run.calls == 10
-    assert {i for i, _, _ in live.items} == {1, 2, 3, 4, 5}
+    assert run.scored == 6 and run.shortlist_full and run.calls == 12
+    assert {i for i, _, _ in live.items} == {1, 2, 3, 4, 5, 6}
     chosen = select_daily(database, live.pipe.config, set(), now=live.at(2))
-    assert [p.job_id for p in chosen.picks] == [4, 5, 3]
+    assert [p.job_id for p in chosen.picks] == [4, 5, 6]
     _, context, item = live.items[0]
     assert context["profile"] == asdict(triage.load_profile(live.pipe.profile))
     assert item["tracks"] == ("da",) and context["rubrics"]["da"]
@@ -839,7 +839,7 @@ def test_exact_end_of_allowance_prevents_another_provider_page(database, live):
                    VALUES('inference',?,'succeeded','{"scores":399}')""", (str(live.day),))
     live.add(1)
     live.answers[1] = probabilities(5, 4)
-    result = live.run(fresh_only=True)
+    result = live.run(before_search=True)
     assert result.scored == 1 and result.capped and not result.shortlist_full
 
 

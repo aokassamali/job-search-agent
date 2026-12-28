@@ -219,6 +219,7 @@ def test_scope_replaces_city_settings_and_detail_priority(nationwide, market_con
     assert legacy.location_status("Erlanger, KY", "") == "outside"
     cfg = json.loads(market_config.read_text())
     cfg["location"]["scope"] = "us"
+    cfg["location"]["preferred_markets"] = json.loads(nationwide.read_text())["location"]["preferred_markets"]
     market_config.write_text(json.dumps(cfg))
     policy = load_filter_policy(market_config)
     assert policy == load_filter_policy(nationwide)

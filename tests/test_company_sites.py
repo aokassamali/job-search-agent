@@ -325,7 +325,7 @@ def test_company_rescues_stale_board_and_apply(database, job, config, monkeypatc
 
 @pytest.mark.parametrize("mode", ["rules", "model"])
 @pytest.mark.parametrize("status", ["active", "unverified"])
-def test_unknown_only_fills_empty_seat_with_one_note(database, config, add_score, mode, status, monkeypatch):
+def test_stronger_unknown_leads_with_one_note(database, config, add_score, mode, status, monkeypatch):
     fresh = add_score(TITLE, company=NAME, posted=NOW.isoformat(), match=.98)
     older = add_score("Product Analyst", company="Fernfold", posted=(NOW - timedelta(days=5)).isoformat())
     with connect_db(database) as db:
@@ -336,7 +336,7 @@ def test_unknown_only_fills_empty_seat_with_one_note(database, config, add_score
     cfg["selection"]["max_daily_picks"] = 2
     config.write_text(json.dumps(cfg))
     result = select_daily(database, config, set(), now=NOW)
-    assert [p.job_id for p in result.picks] == [older, fresh]
+    assert [p.job_id for p in result.picks] == [fresh, older]
     save_delivery(database, result, NOW)
     card = today.respond(database, replace(load_filter_policy(config), notes=mode),
                          dict(action="detail", id=fresh), now=NOW)
@@ -348,7 +348,7 @@ def test_unknown_only_fills_empty_seat_with_one_note(database, config, add_score
 @pytest.mark.parametrize("kind", ["second", "stretch", "main"])
 def test_check_beyond_first_seat(database, config, add_score, kind):
     ids = [add_score(f"Data Analyst {i}", fit=6 if kind == "stretch" else 8, alignment=8,
-                     posted=(NOW-timedelta(days=i*3)).isoformat(), company=f"Twigveil {i}") for i in range(3)]
+                     posted=(NOW-timedelta(hours=i)).isoformat(), company=f"Twigveil {i}") for i in range(3)]
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET url='https://twigveil2.com/jobs/2' WHERE id=?", (ids[-1],))
         if kind == "second":
@@ -442,7 +442,7 @@ def test_unreadable_extra_site_does_not_veto_positive_match(database, job, monke
 
 def test_timeout_and_other_failures_do_not_stop_next_job(database, config, add_score, monkeypatch):
     add_score(TITLE, posted=NOW.isoformat(), company=NAME)
-    direct = add_score("Analyst, Product", company="Fernfold")
+    direct = add_score("Analyst, Product", company="Fernfold", posted=NOW.isoformat())
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET url='https://fernfold.com/jobs/2' WHERE id=?", (direct,))
     def fail(*args, **kw):
@@ -786,7 +786,7 @@ def test_five_minutes_shared_across_main_and_stretch_use_only_current_links(
     # Each unsuccessful search costs its full 20 seconds. At the deadline
     # a cached stretch can still qualify. A stale or closed link cannot.
     ids = [add_score(f"Data Analyst {i}", fit=6 if i >= 16 else 8, alignment=8, company=f"Cedarloom {i}",
-                     posted=(NOW - timedelta(hours=i)).isoformat(), match=.99 - .01*i)
+                     posted=(NOW - timedelta(hours=i)).isoformat(), match=.99)
            for i in range(19)]
     _record_review_gap(database)
     with connect_db(database) as db:
@@ -837,7 +837,7 @@ def test_remaining_pass_time_bounds_last_request(database, job, monkeypatch):
 
 
 def test_deadline_fills_regular_seats_only_from_eligible_link_evidence(database, sample_data, add_score, monkeypatch):
-    ids = [add_score(f"Data Analyst {i}", company=NAME, posted=(NOW-timedelta(hours=i)).isoformat(),
+    ids = [add_score(f"Data Analyst {i}", company=f"{NAME} {i}", posted=(NOW-timedelta(hours=i)).isoformat(),
                      match=.9 if i < 4 else .6) for i in range(6)]
     with connect_db(database) as db:
         for key, status in zip(ids[1:], ["unverified", "active", "closed", "unverified", "active"]):

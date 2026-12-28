@@ -17,7 +17,9 @@ from jobagent.pipeline.matching import Requirements
 from jobagent.pipeline.us_locations import arrangement, resolve_us
 from jobagent.pipeline.qualifications import credential_gap
 from jobagent.release import RELEASED, SECOND_LOOK
-from jobagent.pipeline.selection import seat_tier, selection_pool, selection_rules, verify_finalists
+from jobagent.pipeline.selection import (
+    _rank_key, incomplete_jobs, preferred_place, priority, selection_pool, selection_rules, verify_finalists,
+)
 from jobagent.providers import nemotron
 from jobagent.providers.local import CompletionTimeout, ContextLimit, LocalModelError, local_base_url
 
@@ -140,13 +142,14 @@ def _reserve(path, day):
                                (day, NIGHTLY_LIMIT)).rowcount)
 
 
-def _incomplete(path, day, tiers):
-    """Keep a partially scored tier out of selection, including after interruption."""
+def _incomplete(path, day, ids):
+    """Protect only this batch, never previously completed scores in the same group."""
     with connect_db(path) as db:
         db.execute("""INSERT INTO runs(kind,run_date,status,counts)
-            VALUES('inference',?1,'succeeded',json_object('incomplete_tiers',json(?2)))
-            ON CONFLICT(kind,run_date) DO UPDATE SET counts=json_set(counts,'$.incomplete_tiers',json(?2))""",
-                   (day, json.dumps(tiers)))
+            VALUES('inference',?1,'succeeded',json_object('incomplete_jobs',json(?2)))
+            ON CONFLICT(kind,run_date) DO UPDATE SET counts=json_set(
+                json_remove(counts,'$.incomplete_tiers'),'$.incomplete_jobs',json(?2))""",
+                   (day, json.dumps(sorted(ids))))
 
 
 def _work_mode(decision):
@@ -179,7 +182,16 @@ def _input_key(job):
     return experiment.digest([SCORE_REVISION, job.posting.title, job.posting.raw_text])
 
 
-def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, fresh_only=False, rechecks_only=False):
+def _age(job, policy, now):
+    return freshness(job.posting.posted_at, job.first_seen_at, job.posting.source, now, policy.timezone)
+
+
+def _preferred(job, policy):
+    p = job.posting
+    return preferred_place(p.location, p.raw_text, None, policy)
+
+
+def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, rechecks_only=False):
     policy = policy.for_database(db_path)
     day = policy.pick_date(now)
     with connect_db(db_path, read_only=True) as db:
@@ -192,7 +204,7 @@ def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, fresh_onl
         visible = list(visible_jobs(db, day, now))
         released = dict(db.execute(f"""SELECT j.id,a.status FROM jobs j JOIN {RELEASED} r ON r.job_id=j.id
             LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url"""))
-    groups = {i: [] for i in range(SECOND_LOOK, 5)}
+    groups = {i: [] for i in range(SECOND_LOOK, 3)}
 
     def skip(job):
         return job.id in skip_ids or job.id in too_long and too_long[job.id] == _input_key(job)
@@ -223,21 +235,29 @@ def scoring_queue(db_path, policy, now, *, skip_ids=(), rescore=False, fresh_onl
                     continue
                 if rechecks_only:
                     continue
-                age = freshness(job.posting.posted_at, job.first_seen_at, job.posting.source, now, policy.timezone)
-                if not fresh_only or age.tier == 0:
-                    groups[age.tier].append(candidate)
+                age = _age(job, policy, now)
+                group = 2 if age.tier > 2 else 0 if _preferred(job, policy) else 1
+                groups[group].append(candidate)
+
+    def newest(candidate):
+        age = _age(candidate.job, policy, now)
+        return age.newest_first, candidate.job.id
+
+    for group, jobs in groups.items():
+        if group != -1:
+            jobs.sort(key=newest)
     return groups
 
 
 @serialized_stage
 def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=False, all_eligible=False,
                     now=None, server=None, report_calls=None, report_score=None, rechecks_only=False,
-                    fresh_only=False, skip_ids=(), report_deferred=None, run_timeouts=None):
+                    before_search=False, skip_ids=(), report_deferred=None, run_timeouts=None):
     now = now or datetime.now(UTC)
     policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     day = policy.pick_date(now)
     groups = scoring_queue(db_path, policy, now, skip_ids=skip_ids, rescore=rescore,
-                           fresh_only=fresh_only, rechecks_only=rechecks_only)
+                           rechecks_only=rechecks_only)
     attempted = saved = calls = invalid = deferred = 0
     failures = []
     capped = False
@@ -245,23 +265,41 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
         run_timeouts = []
     retry_id = None
 
-    def full(before):
-        verify_finalists(db_path, policy, rules, now, fresh_only=fresh_only)
+    def full(waiting=()):
+        verify_finalists(db_path, policy, rules, now)
         with connect_db(db_path, read_only=True) as db:
-            ranks, cached, _, _ = selection_pool(db, policy, rules, now)
-        return sum(seat_tier(r, now, policy.timezone) < before for r in cached) >= len(ranks)
+            ranks, cached, _, _ = selection_pool(db, policy, rules, now, checked_only=True)
+        if not ranks:
+            return True
+        if len(cached) < len(ranks):
+            return False
+        last = _rank_key(cached[len(ranks)-1], set(), now, policy)[:4]
+        for candidate in waiting:
+            job = candidate.job
+            age = _age(job, policy, now)
+            best = (*priority(1, _preferred(job, policy), age, policy.order), False, age.newest_first)
+            if best <= last:
+                return False
+        return True
 
     with ExitStack() as stack:
         model = None
-        pending = [t for t, jobs in groups.items() if t != -1 and jobs]
+        with connect_db(db_path, read_only=True) as db:
+            pending = incomplete_jobs(db, day, now, policy.timezone)
+        waiting = {c.job.id for tier, jobs in groups.items() if tier != -1 for c in jobs}
         if not rechecks_only:
+            if not waiting.intersection(pending):
+                pending.clear()
             _incomplete(db_path, day, pending)
         for tier, candidates in groups.items():
-            if not candidates:
+            if not candidates or before_search and tier > 0:
                 continue
-            # A later posting in this same tier could outrank every cached pass.
-            if tier >= 0 and not (all_eligible or rescore) and full(tier):
-                break
+            ids = {c.job.id for c in candidates}
+            if tier >= 0 and not (all_eligible or rescore or ids & pending) and full(candidates):
+                continue
+            protect = tier != -1 and not rechecks_only
+            if protect:
+                _incomplete(db_path, day, pending | ids)
             for candidate in candidates:
                 job = candidate.job
                 if limit is not None and attempted >= limit:
@@ -336,8 +374,10 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
                                         visible_at=now if tier == -1 else None, pick_date=day,
                                         expected_posting=p, on_saved=callback)
             else:
-                if tier != -1 and not rechecks_only:
-                    pending.remove(tier)
+                if protect:
+                    waiting.difference_update(ids)
+                    if not waiting.intersection(pending):
+                        pending.clear()
                     _incomplete(db_path, day, pending)
             if capped or limit is not None and attempted >= limit:
                 break
@@ -346,6 +386,6 @@ def triage_database(db_path, config_path, profile_path, *, limit=None, rescore=F
             report_deferred(retry_id, "rating timed out")
         else:
             failures.append((retry_id, "rating timed out"))
-    filled = not capped and full(1 if fresh_only else 5)
+    filled = not capped and full()
     return TriageRun(attempted, saved, tuple(failures), calls, invalid, filled, deferred,
                      capped or (not filled and _exhausted(db_path, day)))

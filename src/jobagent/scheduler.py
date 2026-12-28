@@ -17,8 +17,9 @@ from jobagent.pipeline import company_sites, contacts
 from jobagent.pipeline.discovery import excluded_count, fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_session, load_filter_policy, schedule_timezone
+from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.selection import (
-    delivery_picks, save_delivery, select_daily, seat_tier, selection_pool, selection_rules, verified_near_misses, verify_finalists,
+    delivery_picks, save_delivery, select_daily, selection_pool, selection_rules, verified_near_misses, verify_finalists,
 )
 from jobagent.pipeline.ranking import ranking_note
 from jobagent.pipeline.triage import RATING_OUTAGE, triage_database
@@ -337,12 +338,12 @@ class Pipeline:
         with connect_db(self.db, read_only=True) as conn:
             return conn.execute("SELECT COUNT(*) FROM job_scores WHERE score_revision=?", (SCORE_REVISION,)).fetchone()[0]
 
-    def vacancies(self, as_of, *, fresh_only=False):
+    def vacancies(self, as_of, *, before_search=False):
         policy = self.policy.for_database(self.db)
         with connect_db(self.db, read_only=True) as conn:
             ranks, qualified, _, _ = selection_pool(conn, policy, self.rules, as_of)
-        if fresh_only:
-            qualified = [r for r in qualified if seat_tier(r, as_of, self.policy.timezone) <= 0]
+        if before_search:
+            qualified = [r for r in qualified if row_age(r, as_of, policy.timezone).tier <= 2]
         return max(0, len(ranks) - len(qualified)), min(len(ranks), len(qualified))
 
     async def triage(self, night: Night, previous: dict, sources: int, inserted: int,
@@ -384,10 +385,10 @@ class Pipeline:
             night.save(stage, Result("running", counts))
 
         started = monotonic()
-        fresh_only = self.local_first and stage in ("local", "fallback")
+        before_search = self.local_first and stage in ("local", "fallback")
         try:
             run = await asyncio.to_thread(
-                triage_database, self.db, self.config, self.profile, now=as_of, server=night.server, fresh_only=fresh_only,
+                triage_database, self.db, self.config, self.profile, now=as_of, server=night.server, before_search=before_search,
                 report_calls=record_calls, report_score=record_score,
                 skip_ids=deferred_scores(night.stages), report_deferred=record_deferred, run_timeouts=night.timeouts,
             )
@@ -407,7 +408,7 @@ class Pipeline:
         counts.update(scored=total_scores - baseline, score_total=total_scores, pending=pending, shortlist_full=run.shortlist_full,
                       calls=previous.get("calls", 0) + run.calls, invalid=previous.get("invalid", 0) + run.invalid)
         if self.local_first and not run.capped:
-            counts["shortlist_full"] = self.vacancies(as_of, fresh_only=fresh_only)[0] == 0
+            counts["shortlist_full"] = self.vacancies(as_of, before_search=before_search)[0] == 0
         retry = pending and not counts["shortlist_full"]
         return Result("partial" if retry else "succeeded", counts,
                       f"{pending} postings still need a score" if retry else None)
@@ -460,41 +461,36 @@ class Pipeline:
         supplemental = None
         if self.local_first and night.stages.get("select") and night.clock() >= datetime.combine(night.day, self.schedule.post, self.schedule.zone):
             await asyncio.to_thread(import_cached, self.db, self.config, as_of)
-        await asyncio.to_thread(verify_finalists, self.db, self.policy, self.rules, as_of, fresh_only=self.local_first)
+        await asyncio.to_thread(verify_finalists, self.db, self.policy, self.rules, as_of)
         if self.local_first:
             async with night.reuse_server():
                 prior_local = night.stages.get("local")
-                lost_local = bool(prior_local and prior_local.counts.get("shortlist_full") and self.vacancies(as_of, fresh_only=True)[0])
+                lost_local = bool(prior_local and prior_local.counts.get("shortlist_full") and self.vacancies(as_of, before_search=True)[0])
                 local = await night.step("local", lambda prev: self.cached_triage(night, prev, as_of, "local"), refresh=lost_local)
-                if local.counts.get("startup_error"):
-                    return local, False
-                if local.counts.get("capped") or self.vacancies(as_of, fresh_only=True)[0] == 0:
-                    return local, True
-                if local.status != "succeeded":
-                    return local, False
-                prior = night.stages.get("fallback")
-                lost_matches = bool(prior and prior.counts.get("shortlist_full"))
-                supplemental = await night.step("fallback", lambda prev: self.fill_shortlist(night, prev, as_of),
-                                                refresh=lost_matches)
-                if supplemental.counts.get("capped") or self.vacancies(as_of, fresh_only=True)[0] == 0:
-                    return supplemental, True
-                if supplemental.status == "failed" or supplemental.counts.get("pending"):
-                    return supplemental, False
+                if local.status == "succeeded" and not local.counts.get("capped") and self.vacancies(as_of, before_search=True)[0]:
+                    prior = night.stages.get("fallback")
+                    lost_matches = bool(prior and prior.counts.get("shortlist_full"))
+                    supplemental = await night.step("fallback", lambda prev: self.fill_shortlist(night, prev, as_of),
+                                                    refresh=lost_matches)
 
         fetch = await night.step("fetch", lambda counts: self.fetch(counts, night.day))
+        if self.local_first and local.status != "succeeded":
+            return local, False
         sources = fetch.counts.get("ok", 0)
         inserted = sum(s["inserted"] for s in fetch.counts.get("sources", {}).values())
-        scored = supplemental
-        # Only after the scheduled discovery pass can older and undated
-        # matches fill vacancies, even when the board refresh returned no rows.
-        if sources or inserted or self.local_first:
-            prior = night.stages.get("triage")
-            new_work = prior and (sources > prior.counts.get("sources", 0) or inserted > prior.counts.get("inserted", 0))
-            if prior and prior.counts.get("shortlist_full") and self.vacancies(as_of)[0]:
-                new_work = True
-            scored = await night.step("triage", lambda prev: self.triage(night, prev, sources, inserted, as_of),
-                                      refresh=bool(new_work))
-        complete = (fetch.status == "succeeded" and scored is not None and scored.status == "succeeded"
+        if supplemental and (supplemental.status == "failed" or supplemental.counts.get("pending")):
+            return supplemental, False
+        if not (sources or inserted or self.local_first):
+            return None, False
+        # Even a full local shortlist competes with the scheduled search.
+        prior = night.stages.get("triage")
+        new_work = prior and (sources > prior.counts.get("sources", 0) or inserted > prior.counts.get("inserted", 0)
+                              or "incomplete_tiers" in night.stages.get("inference", Stage("pending")).counts)
+        if prior and prior.counts.get("shortlist_full") and self.vacancies(as_of)[0]:
+            new_work = True
+        scored = await night.step("triage", lambda prev: self.triage(night, prev, sources, inserted, as_of),
+                                  refresh=bool(new_work))
+        complete = (fetch.status == "succeeded" and scored.status == "succeeded"
                     and (supplemental is None or supplemental.status == "succeeded"))
         return scored, complete
 

@@ -192,7 +192,7 @@ def test_finish_entire_fresh_tier_even_with_three_passes(agent, monkeypatch):
         add_local(pipe, name, scored=False)
     monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *a: pytest.fail("unnecessary request"))
     assert tick(pipe)
-    assert sorted(events) == ["score excess", "score fourth", "score slow", "score third", "score weak-fit"]
+    assert sorted(events) == ["primary", "score excess", "score fourth", "score slow", "score third", "score weak-fit"]
     assert read_stages(pipe.db, DAY)["select"].counts["picks"] == 3
 
 
@@ -203,7 +203,7 @@ def test_nightly_page_reaches_suitable_roles_after_first_ten_rows(agent, monkeyp
     wire_sources(monkeypatch, events, rows, [])
     assert tick(pipe)
     assert events[:2] == ["freehire facets", "freehire search"]
-    assert sorted(events[2:]) == ["score match-0", "score match-1", "score match-2"]
+    assert sorted(events[2:]) == ["primary", "score match-0", "score match-1", "score match-2"]
     stages = read_stages(pipe.db, DAY)
     assert stages["select"].counts["picks"] == 3
     assert stages["fallback"].counts["providers"]["freehire"]["rows"] == 13
@@ -226,7 +226,7 @@ def test_default_recent_search_reports_eligible_yield_and_stops_early(agent, mon
     assert stages["select"].counts["picks"] == 3 and all("headcount" not in e for e in events)
 
 
-def test_three_local_including_pilot_cache_skip_all_discovery_and_post_once(agent, monkeypatch):
+def test_three_local_including_pilot_cache_skip_fallback_and_post_once(agent, monkeypatch):
     pipe, events = agent
     add_local(pipe, "cached-one", scored=True)
     add_local(pipe, "cached-two", scored=True)
@@ -237,10 +237,10 @@ def test_three_local_including_pilot_cache_skip_all_discovery_and_post_once(agen
     assert tick(pipe, deliver=deliver)
     assert tick(pipe, NOW + timedelta(hours=5), deliver)
     assert tick(pipe, NOW + timedelta(hours=6), deliver)
-    assert events == ["score from-manual-pilot"]
+    assert events == ["score from-manual-pilot", "primary"]
     deliver.assert_awaited_once()
     stages = read_stages(pipe.db, DAY)
-    assert stages["select"].counts["picks"] == 3 and "0 discovery requests" in stages["health"].counts["summary"]
+    assert stages["select"].counts["picks"] == 3 and "1/1 scheduled sources" in stages["health"].counts["summary"]
     with connect_db(pipe.db, read_only=True) as db:
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone() == (3,)
 
@@ -271,6 +271,7 @@ def test_fallback_stops_at_three_and_checks_both_cutoffs(agent, monkeypatch, fre
     expected = ["score unscored", "freehire facets", "freehire search", "score " + free_name]
     if not free_pass:
         expected += ["headcount count", "headcount jobs", "score third-from-headcount"]
+    expected.append("primary")
     assert events == expected
     with connect_db(pipe.db, read_only=True) as db:
         assert db.execute("SELECT count(*) FROM picks").fetchone() == (3,)
@@ -289,10 +290,10 @@ def test_optional_source_failure_does_not_block_other_provider_or_spend_more_aft
         add_local(pipe,name,scored=True)
     wire_sources(monkeypatch, events, [], [head_row("third")], free_error=503)
     assert tick(pipe)
-    assert events == ["freehire facets", "headcount count", "headcount jobs", "score third"]
+    assert events == ["freehire facets", "headcount count", "headcount jobs", "score third", "primary"]
     assert "HTTP 503" in read_stages(pipe.db,DAY)["health"].counts["summary"]
     assert tick(pipe, NOW+timedelta(hours=5))
-    assert len(events) == 4
+    assert len(events) == 5
 
 
 def test_budget_persists_across_restarts_and_monthly_cap_is_shared_with_manual_pilot(agent,monkeypatch):
@@ -477,12 +478,12 @@ def test_committed_source_page_survives_interruption_before_inventory_import(age
         raise RuntimeError("fixture interruption after saving page")
     monkeypatch.setattr(scheduler, "fetch_one_page", interrupted)
     assert not tick(pipe)
-    assert events == ["freehire facets", "freehire search"]
+    assert events == ["freehire facets", "freehire search", "primary"]
     with connect_db(pipe.db, read_only=True) as db:
         assert db.execute("SELECT count(*) FROM jobs").fetchone() == (2,)
     monkeypatch.setattr(scheduler, "fetch_one_page", fetch)
     assert tick(pipe, NOW + timedelta(minutes=16))
-    assert events == ["freehire facets", "freehire search", "score new"]
+    assert events == ["freehire facets", "freehire search", "primary", "score new"]
     assert read_stages(pipe.db, DAY)["select"].counts["picks"] == 3
 
 
@@ -514,10 +515,10 @@ def test_older_inventory_does_not_cancel_fresh_search_and_fills_remaining_slots(
     assert "score today" in events and "primary" in events
     with connect_db(pipe.db) as db:
         picks = db.execute("SELECT company FROM jobs JOIN picks ON jobs.id=picks.job_id ORDER BY rank").fetchall()
-    assert picks == [("old1",), ("old2",), ("old3",)]  # Confirmed Greenhouse jobs outrank a board.
+    assert picks == [("today",), ("old1",), ("old2",)]
 
 
-def test_unconfirmed_seats_stop_discovery_and_respect_retry_after(agent, monkeypatch):
+def test_unconfirmed_seats_stop_fallback_and_respect_retry_after(agent, monkeypatch):
     from jobagent.pipeline import availability
 
     pipe, events = agent
@@ -534,7 +535,7 @@ def test_unconfirmed_seats_stop_discovery_and_respect_retry_after(agent, monkeyp
     monkeypatch.setattr("jobagent.scheduler.fetch_one_page", lambda *a: pytest.fail("extra search"))
     assert tick(pipe)
     assert tick(pipe, NOW + timedelta(hours=5))
-    assert events == ["Data Analyst Cedar", "Data Analyst Spruce", "Data Analyst Fir"]
+    assert events == ["Data Analyst Cedar", "Data Analyst Spruce", "Data Analyst Fir", "primary"]
     stages = read_stages(pipe.db, DAY)
-    assert stages["local"].counts["shortlist_full"] and not {"fallback", "fetch"} & stages.keys()
+    assert stages["local"].counts["shortlist_full"] and "fallback" not in stages and stages["fetch"].status == "succeeded"
     assert stages["select"].counts["picks"] == stages["post"].counts["picks"] == 3

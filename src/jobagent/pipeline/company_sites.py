@@ -32,7 +32,6 @@ _SUFFIXES = ("com", "org", "io")
 @dataclass
 class Verification:
     stop: float
-    capped: bool = False
 
 
 _pass = ContextVar("verification_pass", default=None)
@@ -54,11 +53,6 @@ def verification_pass():
 def expired():
     state = _pass.get()
     return state is not None and time.monotonic() >= state.stop
-
-
-def limited():
-    state = _pass.get()
-    return state is not None and (state.capped or expired())
 
 
 class NotFound(ValueError):
@@ -412,8 +406,6 @@ def check(db, row, now, day):
                 ttl = _RETRY_AFTER
         except Limit:
             outcome, posting = UNKNOWN
-            if state:
-                state.capped = True
         except Exception:
             # Isolate a new response shape or a transport failure to this
             # employer. Never publish the exception or the response body.

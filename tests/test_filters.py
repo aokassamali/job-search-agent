@@ -465,7 +465,7 @@ def test_deal_title_rule_and_delivered_cache(stored_job, policy, phrase):
     "Customer Acquisition", "Data Acquisition", "Talent Acquisition", "User Acquisition",
     "Investor Relationships", "M&Able", "Team & Analytics", "Corporate Developmental",
     *[f"Corporate Development, {phrase}" for phrase in ("analytics", "data", "data science", "data scientist",
-                                                       "machine learning", "quantitative", "pricing", "forecasting")],
+                                                       "machine learning", "quantitative", "forecasting")],
 ])
 def test_deal_exceptions_and_unrelated_acquisitions(stored_job, policy, title):
     job = replace(stored_job, posting=replace(stored_job.posting, title=f"Business Analyst, {title}"))

@@ -9,7 +9,7 @@ from jobagent.release import RELEASED
 from jobagent.db import SCORE_REVISION, connect_db
 from jobagent.outreach_metrics import summary
 from jobagent.pipeline import contacts
-from jobagent.pipeline.freshness import row_age
+from jobagent.pipeline.freshness import Inventory, row_age
 
 
 _JOBS = f"""
@@ -76,8 +76,9 @@ def _job(row, history, now, zone):
             timing, eligible = _AGE[elapsed.tier], elapsed.outreach
         if shown:
             # Group by the local pick date, including legacy deliveries with no time of day.
-            if row_age(row, now, zone).tier != 4:
-                posted = datetime.fromtimestamp(row_age(row, now, zone).stamp, zone).date()
+            publication = row_age(row, now, zone)
+            if publication.tier != 4:
+                posted = datetime.fromtimestamp(publication.stamp, zone).date()
                 days = (datetime.fromisoformat(shown).date() - posted).days
                 age = "unknown" if days < 0 else "same day" if not days else "1–3d" if days <= 3 else "4–7d" if days <= 7 else "8+d"
         method = research_method(dict(row, closed=closed), now, zone, stamp, state in outreach.TERMINAL, row["pasted"])
@@ -124,9 +125,10 @@ def _jobs(db, now, zone, plans):
         for event in history:
             event.pop("cutoff", None)
     jobs = {}
+    inventory = Inventory(db)
     for query in (_JOBS, "SELECT link_key,url,applied_at submitted FROM application_links WHERE job_id IS NULL"):
         for record in db.execute(query):
-            row = dict(record)
+            row = dict(inventory.dated(record) if query == _JOBS else record)
             ref = str(row["id"]) if "id" in row else row["link_key"]
             job = jobs[ref] = _job(row, events.get(ref, []), now, zone)
             job.update(version=followups.revision(db, ref), **plans.get(ref, {}))

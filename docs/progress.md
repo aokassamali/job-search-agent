@@ -1221,3 +1221,57 @@ The following tests now expect the validated Workday link, including its languag
 **Review.** Live replays of 18 recent picks found problems the offline tests missed: careers pages that redirect to another domain, a listing without a location, a malformed search row, country-only locations and site names that differ only in capital letters. After three fix rounds, 12 picks were confirmed on the company's site. One closed job was caught, and three stayed unclear, two of them with closed links. Two recruiter jobs kept their note. A rehearsal upgrade on a database copy changed no existing value. A practice run of the next day's selection took 73 seconds and 85 requests. All 2,856 tests passed.
 
 **Live.** Running on the owner's PC since 2026-12-28 with schema 31. Record counts stayed the same and every page opened without errors. The first nightly run with these rules is 2026-12-29.
+
+## Site 4p
+
+**Match first, then place and age, 2026-12-28.** The revised nine levels put all Good matches ahead of Decent matches. The 50% floor sends lower scores to the last level and keeps them available. Rounded totals include the 24-hour and 72-hour bonuses. Confirmation and recruiter evidence break ties before posting time. The reviewer can only reorder peers tied through posting time. US eligibility, the 7 and 7 cutoffs, scorer, prompts, request caps and schema 31 are unchanged. Pricing terms left discovery and the sample business guide.
+
+Main picks, second looks, stretches, previews and misses share the order. The daily company limit uses normalized names, identified hiring tenants and employer domains. Only delivered ranks are fixed. Reservations compete again in a transaction and retained jobs keep their original reservation times. Today already reads saved ranks in order.
+
+The nightly run always attempts scheduled discovery. Waiting jobs compete with a perfect possible score before each group is skipped. The checkpoint stores job IDs so a partial batch cannot hide completed scores in the same group. On upgrade, the first unfinished legacy bucket and the most recent scoring stage start identify the interrupted work. Import detection uses the full inventory, including ineligible jobs. Three bulk queries read jobs, saved sites and URL aliases. Native company-feed dates, date-only values and midnight timestamps are preserved. Other clustered dates are masked in memory for filtering, ranking, verification, cards, tracking and contact eligibility.
+
+**Older tests and fixtures changed**
+
+| File and test or fixture | Reason |
+| --- | --- |
+| `test_selection.py` · `add_score` | Give separate seats distinct fictional employers by default. Tests can still specify aliases. |
+| `test_reviewer_only_reorders_first_three_and_does_not_repeat_calls` | Give the reviewer peers tied through posting time. |
+| `test_scheduled_rank_reaches_delivery_and_health` | Stub and expect the scheduled search with a full shortlist. |
+| `test_select_prioritizes_recency_then_breaks_ties_by_effort_and_target_without_track_quotas` | Use two target employers so the target tie-break still has an open seat. |
+| `test_select_requires_both_score_floors_and_orders_by_average` | Use a data scientist title after removing pricing search terms. |
+| `test_select_is_repeatable_and_remembers_prior_picks` | A stronger late job moves an undelivered reservation down. |
+| `test_one_independent_stretch_with_probability_threshold` | The older higher total wins. Skip it and still check the exact probability boundary. |
+| `test_preview_and_ranking_keep_odds_but_prefer_confirmed_copy` | Retain the verified copy and rank the three distinct jobs by total. |
+| `test_unconfirmed_morning_recheck_and_refill` | Probe the fourth job only when a higher total fails verification. |
+| `test_first_block_at_delivery_uses_each_reservation_time` | The late higher match leads before the age check at delivery. |
+| `test_company_sites.py` · `test_unknown_only_fills_empty_seat_with_one_note` (now `test_stronger_unknown_leads_with_one_note`) | A stronger Can't tell pick leads and retains one warning. |
+| `test_check_beyond_first_seat`, `test_timeout_and_other_failures_do_not_stop_next_job`, `test_five_minutes_shared_across_main_and_stretch_use_only_current_links` | Tie the totals so the next company check can change the result. Retain the original confirmation, timeout and deadline assertions. |
+| `test_deadline_fills_regular_seats_only_from_eligible_link_evidence` | Separate the employers to retain three independent seats. |
+| `test_discord_bot.py` · `add_pick`, `add_stretch` | Use independent employers for multiple cards and the separate stretch. |
+| `test_stretches_separate_verified_limited_and_actionable` | Stop after the first eligible stretch when the remaining totals are lower. |
+| `test_discovery_fallback.py` · `test_finish_entire_fresh_tier_even_with_three_passes`, `test_nightly_page_reaches_suitable_roles_after_first_ten_rows`, `test_fallback_stops_at_three_and_checks_both_cutoffs`, `test_optional_source_failure_does_not_block_other_provider_or_spend_more_after_full` | Expect one scheduled fetch after local or optional jobs fill all seats. |
+| `test_three_local_including_pilot_cache_skip_all_discovery_and_post_once` (now `test_three_local_including_pilot_cache_skip_fallback_and_post_once`), `test_unconfirmed_seats_stop_discovery_and_respect_retry_after` (now `test_unconfirmed_seats_stop_fallback_and_respect_retry_after`) | Only optional paging stops. Check the scheduled stage and retain delivery and retry checks. |
+| `test_committed_source_page_survives_interruption_before_inventory_import` | Scheduled discovery runs even when the optional page import fails. Recovery reuses both receipts. |
+| `test_older_inventory_does_not_cancel_fresh_search_and_fills_remaining_slots` | Today's bonus beats older confirmed jobs with equal match probabilities. |
+| `test_exclusions.py` · `test_nightly_and_coverage_count_local_and_cached_exclusions_once` | Expect the primary search as well as the three eligible scores. |
+| `test_filters.py` · `test_deal_exceptions_and_unrelated_acquisitions` | Pricing no longer exempts a deal title. The new suite checks the exclusion and a data scientist title with pricing work. |
+| `test_live_feedback.py` · `candidates`, `test_newest_first_scores_beyond_failed_verifications` | Assign distinct employers where several seats must fill. |
+| `test_finalists_backfill_cache_and_recheck_at_delivery` | Recheck in current order without prioritizing the reservation. |
+| `test_nemotron.py` · `live`, `test_finish_fresh_tier_rank_by_odds_then_age_and_leave_older_unscored` (now `test_finish_preferred_week_rank_by_odds_then_age`) | Use distinct employers and finish the preferred week, including the better 26-hour job. |
+| `test_exact_end_of_allowance_prevents_another_provider_page` | Exercise the replacement pre-search stage at the same 400-score boundary. |
+| `test_release.py` · `test_released_first_one_seat_by_odds_even_with_three_new_matches` (now `test_one_strong_second_look_competes_with_three_new_matches`) | Score newer second looks first and give the returning job enough merit to win the seat for the card and receipt checks. |
+| `test_link_failure_backfills_second_look_before_fresh` (now `test_link_failure_backfills_second_look_after_stronger_new_pick`) | The stronger new job leads the replacement second look. |
+| `test_contact_only_release_preserves_people_and_followups` | Inspect the returning queue without the removed freshness switch. |
+| `test_scheduler.py` · `test_full_shortlist_is_reserved_after_partial_fetch_and_delivered_at_seven`, `test_triage.py` · `test_concurrent_runs_score_each_job_in_the_tier_once` | Use independent employers for a full shortlist. |
+| `test_source_pilot.py` · `test_recent_groups_rotate_without_adding_unapproved_phrases` | Check the exact four remaining priority titles after removing pricing. Retain the size, rotation and validation checks. |
+| `test_us_locations.py` · `test_scope_replaces_city_settings_and_detail_priority` | Match preference lists when comparing two otherwise equivalent US policies. |
+
+**Hand checks and deferred verification.** A temporary inventory of 7,000 fictional jobs with 400 scored rows took about 0.07 seconds per warm selection-pool pass. This measures local ranking and filtering only. The owner-PC practice selection on a private copy remains deferred. No owner data, live sources, GPU, deployment or commits were used.
+
+**Verification.** All 39 tests in `tests/test_pick_order.py` passed. A focused run passed 1,355 tests. The single full run passed 2,893 tests and failed one old priority-title count in `test_source_pilot.py`. Only that test and this record changed afterward. The source-pilot and pick-order files then passed all 68 tests together. The existing Discord `audioop` deprecation warning remains. Test commands ran one at a time under `nice -n 19 ionice -c3`. An initial focused run stalled on the sandbox's blocked socket wakeups. Subsequent runs used temporary local pipes for the event loop and fake HTTP fixtures. `git diff --check` passed.
+
+**Shared hiring domains, 2026-12-28.** A fictional payroll vendor and five customers reproduced the loss of daily seats and the false bulk date flag on all six jobs. Inventory now resolves identified tenants first and checks names across subdomains before accepting a domain match. Known hiring vendors, portals, generic owner labels and unrelated customers cannot establish an alias through the domain. A single subsidiary can still match through a significant name word or a plain careers, jobs or www host. The three inventory queries are unchanged.
+
+**Follow-up verification.** All 707 tests in `test_pick_order.py`, `test_db.py`, `test_selection.py`, `test_company_sites.py`, `test_audit_misses.py`, `test_contacts.py`, `test_site_today.py` and `test_release.py` passed, including 16 new cases. The existing Discord `audioop` warning remains. Runs used one process at a time under `nice -n 19 ionice -c3` with temporary offline pipes. The full suite and owner-data checks were outside this review.
+
+**Review.** The full suite passed all 2,910 tests after the shared-domain fix. A practice selection on a private copy put three Good jobs in preferred places first, one per company, in 13 seconds. On real data, bulk detection masked 33 of 6,542 dates. The first build joined unrelated employers that share a hiring vendor's domain. One fix round corrected it.

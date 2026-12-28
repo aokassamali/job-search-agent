@@ -9,6 +9,7 @@ import re
 import sqlite3
 
 from jobagent.db import SCORE_REVISION, StoredJob, check_schema, connect_db
+from jobagent.pipeline.freshness import Inventory
 from jobagent.pipeline.filters import evaluate_job, load_filter_policy
 from jobagent.pipeline.gaps import GAPS, finished_gaps, fit_limits, gap_description, public_text, unfinished_check
 from jobagent.pipeline.matching import Requirements, terms
@@ -67,7 +68,9 @@ def _window(db_path, day, fit_scores=None):
         query = _SCORES
         if fit_scores is not None:
             query += " AND s.track <> 'other' AND s.fit IN (?, ?)"
-        yield from db.execute(query, (SCORE_REVISION, start, end, end, *(fit_scores or ())))
+        inventory = Inventory(db)
+        for row in db.execute(query, (SCORE_REVISION, start, end, end, *(fit_scores or ()))):
+            yield inventory.dated(row)
 
 
 def link_summary(status, reason, site=None):
@@ -306,7 +309,7 @@ def recent_misses(db_path, config, *, now=None):
         check_schema(db)
         selection_pool(db, policy, rules, current, near_misses=rows)
     lines = [f"Recent unshown · {len(rows)} at fit {rules.fit - 1}/10 · work threshold met · links not checked"]
-    for row in sorted(rows, key=lambda r: _rank_key(r, set(), current, policy.timezone)):
+    for row in sorted(rows, key=lambda r: _rank_key(r, set(), current, policy)):
         place = policy.display_location(row["location"], row["raw_text"], row["work_mode"])
         lines.append(f"#{row['id']} · {public_text(display_label(row['company']), 80)} · {public_text(display_label(row['title']), 120)} · "
                      f"work {row['work_alignment']}/10 · {public_text(place or 'Location unspecified', 90)}")

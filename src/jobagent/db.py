@@ -618,9 +618,12 @@ def read_stored_jobs(path: Path, *, include_scored: bool = False, pick_date: str
             """,
             {"skip_scored": not include_scored, "revision": SCORE_REVISION, "pick_date": pick_date},
         ).fetchall()
+        from jobagent.pipeline.freshness import Inventory
+        inventory = Inventory(connection)
     # End the read transaction before a caller starts screening this snapshot.
     names = [f.name for f in fields(Job)]
     for row in rows:
+        row = inventory.dated(row)
         yield StoredJob(row["id"], Job(**{name: row[name] for name in names}),
                         row["first_seen_at"], bool(row["already_seen"]))
 
@@ -639,6 +642,9 @@ def reservation_time(pick):
 def visible_jobs(connection, pick_date: str, now: datetime, job_id: int | None = None, *, unscored=True, policy=None):
     """Undecided deliveries still on Today. Repeat under the write lock before upgrading a score."""
     from jobagent.pipeline.availability import unconfirmed_pick
+    from jobagent.pipeline.freshness import Inventory
+
+    inventory = None
 
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
@@ -668,9 +674,12 @@ def visible_jobs(connection, pick_date: str, now: datetime, job_id: int | None =
     """, dict(job=job_id, day=pick_date, since=today_since(date.fromisoformat(pick_date)), now=now.timestamp(),
               unscored=unscored, revision=SCORE_REVISION))
     for row in rows:
-        if row["pick_date"] != pick_date and row["availability_status"] == "unverified" and not unconfirmed_pick(
-                row, policy, now, stretch=row["close"]):
-            continue
+        if row["pick_date"] != pick_date and row["availability_status"] == "unverified":
+            if not policy:
+                continue
+            inventory = inventory or Inventory(connection)
+            if not unconfirmed_pick(inventory.dated(row), policy, now, stretch=row["close"]):
+                continue
         posting = Job(**{f.name: row[f.name] for f in fields(Job)})
         yield StoredJob(row["id"], posting, row["first_seen_at"], True), row["track"]
 

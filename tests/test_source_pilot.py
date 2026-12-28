@@ -382,7 +382,8 @@ def test_recent_groups_rotate_without_adding_unapproved_phrases():
     day = NOW.date()
     first = priority_search(cfg, day, "freehire")
     other = priority_search(cfg, day, "headcount")
-    assert first.count("title:") == 5 and len(other) <= 200
+    assert first == 'title:"product analyst" OR title:"product analytics" OR title:"growth analyst" OR title:"decision scientist"'
+    assert "pricing" not in other and len(other) <= 200
     assert first.replace("title:", "") != other
     assert first.replace("title:", "") == priority_search(cfg, day + timedelta(days=1), "headcount")
     cfg["discovery_fallback"]["priority_titles"] = [["data analyst", "unapproved example"]]

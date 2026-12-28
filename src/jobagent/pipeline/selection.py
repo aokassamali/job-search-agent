@@ -1,4 +1,5 @@
 from dataclasses import dataclass, fields, replace
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
@@ -13,9 +14,10 @@ from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.duplicates import Openings
 from jobagent.pipeline.filters import (
     Effort, FilterPolicy, StretchRule, TitleExclusions, stretch_rule, application_effort, evaluate_job,
-    integer_setting, load_filter_policy, score_cutoffs,
+    filter_session, integer_setting, load_filter_policy, posting_timestamp, score_cutoffs,
 )
-from jobagent.pipeline.freshness import row_age
+from jobagent.pipeline.freshness import Inventory, row_age
+from jobagent.pipeline.markets import market_membership
 from jobagent.pipeline.gaps import gap_description
 from jobagent.pipeline.us_locations import resolve_us
 from jobagent.pipeline.normalize import Job, display_label
@@ -166,8 +168,50 @@ def _blocked(text, assessment):
     return selection_block(text, json.loads(assessment))
 
 
+def incomplete_jobs(db, day, now, zone):
+    record = db.execute("SELECT counts FROM runs WHERE kind='inference' AND run_date=?", (day,)).fetchone()
+    counts = json.loads(record[0]) if record else {}
+    if not (legacy := counts.get("incomplete_tiers")):
+        return set(counts.get("incomplete_jobs", ()))
+
+    # An interrupted pre-4p run saved the active age bucket followed by untouched
+    # buckets. Reconstruct only the active batch, excluding earlier cached scores.
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(f"""
+        SELECT j.id,j.source,j.posted_at,j.first_seen_at,r.first_shown FROM jobs j
+        LEFT JOIN {RELEASED} r ON r.job_id=j.id
+        LEFT JOIN job_scores s ON s.job_id=j.id AND s.score_revision=?
+        WHERE s.job_id IS NULL OR julianday(s.scored_at) >= (
+            SELECT max(julianday(started_at)) FROM runs
+            WHERE run_date=? AND kind IN ('local','fallback','triage'))
+    """, (SCORE_REVISION, day))
+    return {r["id"] for r in rows if (SECOND_LOOK if r["first_shown"] else row_age(r, now, zone).tier) == legacy[0]}
+
+
+def _delivered_companies(db, day, inventory):
+    return {inventory.employer[jid] for jid, in db.execute("""
+        SELECT job_id FROM picks WHERE pick_date=?1 AND delivered_at IS NOT NULL
+        UNION SELECT job_id FROM stretch_picks WHERE pick_date=?1 AND delivered_at IS NOT NULL
+    """, (day,))}
+
+
+def _daily_order(rows, inventory, taken, now, policy, targets, used):
+    result = []
+    seen = taken.copy()
+    for row in sorted(rows, key=lambda r: _rank_key(r, targets, now, policy)):
+        company = inventory.employer[row["id"]]
+        if company in seen or used and row["first_shown"]:
+            continue
+        seen.add(company)
+        used = used or bool(row["first_shown"])
+        result.append(row)
+    return result
+
+
 def selection_pool(
     connection: sqlite3.Connection, policy: FilterPolicy, rules: SelectionRules, now: datetime, *, pick_date: str | None = None,
+    targets=frozenset(), checked_only=False, attempted=frozenset(),
     blocked_links: list[sqlite3.Row] | None = None,
     near_misses: list[sqlite3.Row] | None = None,
     stretches: list[sqlite3.Row] | None = None,
@@ -179,34 +223,28 @@ def selection_pool(
     posting_cutoff = now - timedelta(days=policy.max_age_days)
     historical_end = None
     if pick_date != policy.pick_date(now):
-        historical_end = (datetime.fromisoformat(pick_date).replace(tzinfo=policy.timezone) + timedelta(days=1)).isoformat()
+        historical_end = datetime.fromisoformat(pick_date).replace(tzinfo=policy.timezone) + timedelta(days=1)
     tracks = {track.name for track in policy.tracks}
     openings = Openings(connection)
     released = {row["job_id"] for row in connection.execute(f"SELECT job_id FROM {RELEASED}")}
     used = any(job in released for job, in connection.execute(
         "SELECT job_id FROM picks WHERE pick_date=? AND delivered_at IS NOT NULL", (pick_date,)))
-    valid_pending = set()
+    inventory = Inventory(connection)
+    taken = _delivered_companies(connection, pick_date, inventory)
     reconsider = []
-    for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)):
+    for record in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)):
+        row = inventory.dated(record)
         if row["delivered_at"] is not None or not _reserved_eligible(row, policy, rules, now):
             continue
         if row["id"] in released:
             if used or not connection.execute(f"SELECT 1 WHERE {untracked_application('?1')}", (row["id"],)).fetchone():
                 continue
-        # A fallback reservation must still compete with newly confirmed jobs.
-        # Later reservations can move up if an earlier one lost confirmation.
-        if reconsider or _fallback(row, now):
-            reconsider.append(row)
-            continue
-        if openings.add(row):
-            if row["id"] in released:
-                used = True
-            valid_pending.add(row["id"])
+        reconsider.append(row)
     occupied, release = set(), set()
     for rank, job_id, delivered in connection.execute("""
         SELECT rank,job_id,delivered_at FROM picks WHERE pick_date=?
         AND (score_revision=? OR delivered_at IS NOT NULL)""", (pick_date, SCORE_REVISION)):
-        if delivered is not None or job_id in valid_pending:
+        if delivered is not None:
             occupied.add(rank)
         else:
             release.add(job_id)
@@ -214,15 +252,11 @@ def selection_pool(
     available = [rank for rank in range(1, rules.max_picks + 1) if rank not in occupied][:remaining]
     shortfall = None
     qualified = []
-    if available or stretches is not None:
-        barrier = connection.execute("""
-            SELECT json_extract(counts,'$.incomplete_tiers') FROM runs WHERE kind='inference' AND run_date=?
-        """, (pick_date,)).fetchone()
-        unfinished = set(json.loads(barrier[0])) if barrier and barrier[0] else set()
+    if available or stretches is not None or near_misses is not None:
+        unfinished = incomplete_jobs(connection, pick_date, now, policy.timezone)
         candidates = connection.execute(
             _SCORED_JOBS + f"""
             WHERE julianday(score.scored_at) >= julianday(:cutoff)
-              AND (:historical_end IS NULL OR julianday(COALESCE(jobs.posted_at,jobs.first_seen_at)) < julianday(:historical_end))
               AND (jobs.expires_at IS NULL OR jobs.expires_at > :now)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE picks.job_id = jobs.id AND {PICK_BLOCKS_RESELECTION})
               AND {no_decision("jobs.id")}
@@ -230,16 +264,21 @@ def selection_pool(
               AND NOT EXISTS (SELECT 1 FROM stretch_picks WHERE job_id = jobs.id AND delivered_at IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM picks WHERE job_id=jobs.id AND delivered_at IS NOT NULL)
             """,
-            {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp(), "historical_end": historical_end},
+            {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp()},
         )
         below_alignment = below_fit = below_both = 0
         one_below_fit = closed = unverified = not_listed = 0
         returning = [r for r in reconsider if r["first_shown"] and not used]
         qualified.extend(r for r in reconsider if not r["first_shown"])
-        for row in candidates:
+        for record in candidates:
+            row = inventory.dated(record)
             if row["first_shown"] and used:
                 continue
-            if unfinished and seat_tier(row, now, policy.timezone) in unfinished:
+            if historical_end:
+                posted = posting_timestamp(row["posted_at"], row["first_seen_at"])
+                if not posted or posted >= historical_end:
+                    continue
+            if row["id"] in unfinished:
                 continue
             if row["track"] not in tracks or not _passes_filters(row, policy, posting_cutoff):
                 continue
@@ -277,16 +316,21 @@ def selection_pool(
                 returning.append(row)
             else:
                 qualified.append(row)
-        # A board copy must never bypass the one-seat rule, even when the
-        # original is blocked, waiting for its score or already reserved.
+
+        def usable(row):
+            return _ready(row, now) or (not checked_only and (row["id"], row["url"]) not in attempted)
+
+        # Board copies cannot bypass the one-second-look limit.
         if released:
-            returning = openings.unique(returning, now, policy.timezone)
+            returning = openings.unique(filter(usable, returning), now, policy.timezone)
             openings.include_released(connection)
-        qualified = openings.unique(qualified, now, policy.timezone)
-        if returning:
-            qualified.append(min(returning, key=lambda r: _rank_key(r, set(), now, policy.timezone)))
+        qualified = openings.unique(filter(usable, qualified), now, policy.timezone)
+        qualified = _daily_order(qualified + returning, inventory, taken, now, policy, targets, used)
         if stretches is not None:
-            stretches[:] = openings.unique(stretches, now, policy.timezone)
+            main = reconsider or qualified[:len(available)]
+            taken.update(inventory.employer[r["id"]] for r in main)
+            near = openings.unique(filter(usable, stretches), now, policy.timezone)
+            stretches[:] = _daily_order(near, inventory, taken, now, policy, targets, False)
         if len(qualified) < len(available):
             shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both,
                                        policy.secondary_alignment, one_below_fit, closed, unverified, not_listed)
@@ -304,10 +348,9 @@ def _ready(row, now):
 
 
 def _fallback(row, now):
-    if company_sites.current(row, now):
-        return row["site_status"] == "unknown"
-    # At the cap an unchecked board link can compete for a fallback seat.
-    return company_sites.limited() and recruiter_evidence(row["company"], row["raw_text"]) is None
+    # An unchecked row can still be confirmed. Rank it optimistically until probed.
+    return (company_sites.current(row, now) and row["site_status"] == "unknown" and availability.current_check(row, now)
+            and recruiter_evidence(row["company"], row["raw_text"]) is None)
 
 
 def _link_ok(row, policy, now, *, stretch=False):
@@ -339,25 +382,17 @@ def _reserved_eligible(row, policy, rules, now, *, pending=True):
 
 @serialized_stage
 @company_sites.verification_pass()
-def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, pick_date=None, fresh_only=False):
+@filter_session()
+def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, pick_date=None):
     policy = policy.for_database(db_path)
     day = pick_date or policy.pick_date(now)
     with connect_db(db_path) as conn:
         conn.row_factory = sqlite3.Row
-        for row in conn.execute(_SAVED_PICKS, (day, SCORE_REVISION, False)).fetchall():
-            if row["delivered_at"] is None and _reserved_eligible(row, policy, rules, now):
-                if not _ready(row, now):
-                    company_sites.check(conn, row, now, policy.pick_date(now))
         checked = set()
         while True:
-            ranks, candidates, _, _ = selection_pool(conn, policy, rules, now, pick_date=day)
-            finalists = sorted(candidates, key=lambda item: _rank_key(item, target_names, now, policy.timezone))
-            if fresh_only:
-                finalists = [r for r in finalists if seat_tier(r, now, policy.timezone) <= 0]
-            # Unchecked rows compete at their best possible rank. A fallback
-            # drops behind every unchecked candidate on the next pass.
-            pending = [row for row in finalists[:len(ranks)] if (row["id"], row["url"]) not in checked
-                       and not _ready(row, now)]
+            ranks, finalists, _, _ = selection_pool(conn, policy, rules, now, pick_date=day,
+                                                    targets=target_names, attempted=checked)
+            pending = [row for row in finalists[:len(ranks)] if not _ready(row, now)]
             if not pending:
                 break
             for row in pending:
@@ -374,6 +409,7 @@ def _passes_filters(row: sqlite3.Row, policy: FilterPolicy, cutoff: datetime) ->
 
 @serialized_stage
 @company_sites.verification_pass()
+@filter_session()
 def select_daily(
     db_path: Path,
     config_path: Path,
@@ -396,16 +432,15 @@ def select_daily(
     with connect_db(db_path) as connection:
         connection.row_factory = sqlite3.Row
         def finalists():
-            available, qualified, shortfall, release = selection_pool(connection, policy, rules, current, pick_date=pick_date)
-            qualified = [row for row in qualified if _ready(row, current)]
-            qualified.sort(key=lambda item: _rank_key(item, target_names, current, policy.timezone))
+            available, qualified, shortfall, release = selection_pool(
+                connection, policy, rules, current, pick_date=pick_date, targets=target_names, checked_only=True)
             return available, qualified[:len(available)], shortfall, release
 
         connection.execute("BEGIN IMMEDIATE")
         check_schema(connection)
         available, rows, shortfall, release = finalists()
         for backend in reviewer.providers:
-            if sum("rank" not in row.keys() for row in rows) < 2:
+            if len(rows) < 2:
                 break
             request = review_input(rows, policy, target_names, backend)
             call_day = policy.pick_date(datetime.now(UTC))
@@ -424,8 +459,8 @@ def select_daily(
                 """, (outcome, json.dumps(order) if outcome == "ranked" else None, latency, json.dumps(flagged), review_id))
                 trace_review(db_path, backend, request, outcome, order, latency, flagged)
             if outcome == "ranked":
-                # Only break ties in tier and match probability.
-                rows.sort(key=lambda row: (_rank_key(row, target_names, current, policy.timezone)[:3], order.index(row["id"])))
+                # The reviewer cannot override level, total, confirmation or recency.
+                rows.sort(key=lambda row: (_rank_key(row, target_names, current, policy)[:4], order.index(row["id"])))
                 break
             if outcome in ("daily call limit reached", "finalists changed during review"):
                 break
@@ -441,16 +476,19 @@ def select_daily(
                 """,
                 (row["id"], pick_date, row["track"], rank, SCORE_REVISION),
             )
-        if rows and policy.unconfirmed:
+        if (rows or release) and policy.unconfirmed:
             # A confirmed pick can become blocked too. Keep each new seat's time
-            # with the nightly tier checkpoint, without moving it on retries.
-            stamps = {row["id"]: row["reserved_at"] or current.isoformat() for row in rows}
+            # with the nightly checkpoint, without moving it on retries.
+            stamps = dict.fromkeys(release)
+            stamps.update({row["id"]: row["reserved_at"] or current.isoformat() for row in rows})
             connection.execute("""INSERT INTO runs(kind,run_date,status,counts)
                 VALUES('inference',?,'succeeded',?) ON CONFLICT(kind,run_date)
                 DO UPDATE SET counts=json_patch(counts,excluded.counts)""",
                 (pick_date, json.dumps(dict(reserved_at=stamps))))
 
-        picks = tuple(_as_pick(row, policy, rules, current) for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False))
+        inventory = Inventory(connection)
+        saved = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, False))
+        picks = tuple(_as_pick(row, policy, rules, current) for row in map(inventory.dated, saved)
                       if _reserved_eligible(row, policy, rules, current, pending=False))
         return DailySelection(pick_date, picks, shortfall, ranking_note(connection, pick_date))
 
@@ -460,9 +498,8 @@ def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
     now = datetime.now(UTC)
     policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     with connect_db(db_path, read_only=True) as conn:
-        ranks, rows, _, _ = selection_pool(conn, policy, rules, now, blocked_links=blocked_links)
-        checked = [row for row in rows if _ready(row, now)]
-        return sorted(checked, key=lambda r: _rank_key(r, set(), now, policy.timezone))[:len(ranks)]
+        ranks, rows, _, _ = selection_pool(conn, policy, rules, now, blocked_links=blocked_links, checked_only=True)
+        return rows[:len(ranks)]
 
 
 def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
@@ -474,7 +511,8 @@ def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
 
 @serialized_stage
 @company_sites.verification_pass()
-def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
+@filter_session()
+def _verified_stretches(db_path, policy, rules, current, blocked_links=None, *, targets=frozenset()):
     """Verify one additional stretch independently of the number of open seats."""
     day = policy.pick_date(current)
     checked = set()
@@ -483,29 +521,22 @@ def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
         while True:
             # Re-read after each probe. The URL, a score, feedback or a main
             # pick can change while waiting for the application destination.
-            near, active = [], []
-            _, _, shortfall, _ = selection_pool(conn, policy, rules, current, stretches=near)
+            near = []
+            _, _, shortfall, _ = selection_pool(conn, policy, rules, current, stretches=near, attempted=checked, targets=targets)
             shown, = conn.execute("SELECT count(*) FROM stretch_picks WHERE pick_date=? AND delivered_at IS NOT NULL", (day,)).fetchone()
             if shown >= rules.stretch.limit:
                 return [], shown, shortfall
-            for row in sorted(near, key=lambda row: _rank_key(row, set(), current, policy.timezone)):
-                key = row["id"], row["url"]
-                if _ready(row, current):
-                    active.append(row)
-                    if len(active) + shown == rules.stretch.limit:
-                        return active, shown, shortfall
-                elif key not in checked:
-                    checked.add(key)
-                    company_sites.check(conn, row, current, day)
-                    if blocked_links is not None:
-                        status = conn.execute("""SELECT coalesce(nullif(c.status,'unknown'),a.status)
-                            FROM job_availability a LEFT JOIN company_checks c USING(job_id,url)
-                            WHERE a.job_id=?""", (row["id"],)).fetchone()
-                        if status and status[0] not in ("active", "confirmed"):
-                            blocked_links.append((row["id"], status[0]))
-                    break
-            else:
-                return active, shown, shortfall
+            if not near or _ready(near[0], current):
+                return near[:1], shown, shortfall
+            row = near[0]
+            checked.add((row["id"], row["url"]))
+            company_sites.check(conn, row, current, day)
+            if blocked_links is not None:
+                status = conn.execute("""SELECT coalesce(nullif(c.status,'unknown'),a.status)
+                    FROM job_availability a LEFT JOIN company_checks c USING(job_id,url)
+                    WHERE a.job_id=?""", (row["id"],)).fetchone()
+                if status and status[0] not in ("active", "confirmed"):
+                    blocked_links.append((row["id"], status[0]))
 
 
 def read_daily_picks(
@@ -523,7 +554,8 @@ def read_daily_picks(
     with connect_db(db_path, read_only=True) as connection:
         check_schema(connection)
         connection.row_factory = sqlite3.Row
-        rows = connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)).fetchall()
+        inventory = Inventory(connection)
+        rows = [inventory.dated(r) for r in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True))]
         picks = tuple(_as_pick(row, policy, rules, current) for row in rows
                       if _reserved_eligible(row, policy, rules, current, pending=False))
         delivered = {row["id"]: row["delivered_at"] for row in rows if row["delivered_at"] is not None}
@@ -531,6 +563,7 @@ def read_daily_picks(
 
 
 @company_sites.verification_pass()
+@filter_session()
 def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_companies=frozenset()):
     live_at = live_at or datetime.now(UTC)
     selected = select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
@@ -539,7 +572,8 @@ def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_compa
     policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     if not rules.stretch.limit or saved.date != policy.pick_date(live_at):
         return saved, receipts
-    rows, shown, shortfall = _verified_stretches(db_path, policy, rules, live_at)
+    rows, shown, shortfall = _verified_stretches(
+        db_path, policy, rules, live_at, targets={words(company) for company in target_companies})
     if not rows:
         return replace(saved, shortfall=shortfall or saved.shortfall), receipts
     def reason(row):
@@ -566,15 +600,20 @@ def save_delivery(db_path: Path, selection: DailySelection, now: datetime) -> di
         db.execute("BEGIN IMMEDIATE")
         db.row_factory = sqlite3.Row
         openings = Openings(db)
+        inventory = Inventory(db)
+        taken = _delivered_companies(db, day, inventory)
 
         def unique(pick):
             row = db.execute("SELECT title,raw_text,location FROM jobs WHERE id=?", (pick.job_id,)).fetchone()
-            return row is not None and openings.add(row)
+            if row is None or inventory.employer[pick.job_id] in taken or not openings.add(row):
+                return False
+            taken.add(inventory.employer[pick.job_id])
+            return True
 
         db.executemany("""UPDATE picks SET delivered_at=?
-            WHERE job_id=? AND pick_date=? AND score_revision=? AND delivered_at IS NULL
+            WHERE job_id=? AND pick_date=? AND score_revision=? AND rank=? AND delivered_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM latest_decisions f WHERE f.job_id=picks.job_id AND (action IN ('skip','applied') OR reopened))""",
-            ((stamp, pick.job_id, day, SCORE_REVISION) for pick in selection.picks if unique(pick)))
+            ((stamp, pick.job_id, day, SCORE_REVISION, pick.rank) for pick in selection.picks if unique(pick)))
         picks, = db.execute("SELECT count(*) FROM picks WHERE pick_date=? AND delivered_at IS NOT NULL",
                             (day,)).fetchone()
         db.executemany("""INSERT INTO stretch_picks(job_id,pick_date,rank,delivered_at)
@@ -590,19 +629,35 @@ def save_delivery(db_path: Path, selection: DailySelection, now: datetime) -> di
     return counts
 
 
-def seat_tier(row, now, zone):
-    """The returning seat counts before fresh inventory for paging and stopping."""
-    return SECOND_LOOK if row["first_shown"] else row_age(row, now, zone).tier
+def preferred_place(location, text, mode, policy):
+    workplace = resolve_us(location, text, mode)
+    return (workplace.nationwide_remote
+            or not policy.preferred_markets.isdisjoint(market_membership(location or ""))
+            or not policy.preferred_markets.isdisjoint(market_membership(workplace.label)))
 
 
-def _rank_key(row, target_names, now, zone):
-    age = row_age(row, now, zone)
+def priority(match, preferred, age, order):
+    if match < order.minimum_match:
+        level = 9
+    else:
+        level = 1 if match >= order.good_match else 5
+        if age.tier > 2:
+            level += 2
+        if not preferred:
+            level += 1
+    bonus = (order.bonus_24h, order.bonus_72h, 0, 0, 0)[age.tier]
+    total = (Decimal(str(match)) + Decimal(str(bonus))) * 100
+    return level, -int(total.to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _rank_key(row, target_names, now, policy):
+    age = row_age(row, now, policy.timezone)
+    preferred = preferred_place(row["location"], row["raw_text"], row["work_mode"], policy)
+    match = json.loads(row["assessment"]).get("match", 0)
     _, effort = application_effort(row["url"], row["ats"] or row["source"])
-    # Keep existing reservations stable within each confirmation group.
-    prior = row["rank"] if "rank" in row.keys() else 4
     return (
-        (_fallback(row, now), prior),
-        SECOND_LOOK if row["first_shown"] else age.tier, -json.loads(row["assessment"]).get("match", 0), -age.stamp,
+        *priority(match, preferred, age, policy.order), _fallback(row, now),
+        age.newest_first,
         -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
         words(row["company"]) not in target_names, row["id"],
     )

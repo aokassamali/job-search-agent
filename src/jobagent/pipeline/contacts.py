@@ -11,7 +11,7 @@ import httpx
 from jobagent import contact_cards, outreach
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
 from jobagent.pipeline import availability, exclusions
-from jobagent.pipeline.freshness import row_age
+from jobagent.pipeline.freshness import Inventory, row_age
 from jobagent.providers.contacts import Directory, LIMITS, configured, limit
 from jobagent.pipeline.contact_rank import Contact, opening_key, research as _research, work_email as _work_email
 from jobagent.pipeline.professional import resume
@@ -40,7 +40,7 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False, excluded=ex
               AND (j.expires_at IS NULL OR j.expires_at>?)
               AND NOT EXISTS (SELECT 1 FROM latest_decisions WHERE job_id=j.id AND action='skip')
         """, (now.timestamp(), job_id, SCORE_REVISION, now.timestamp())).fetchone()
-    if not row or row["status"] == "closed" or (manual and not row_age(row, now, zone).outreach):
+    if not row or row["status"] == "closed" or (manual and not row_age(Inventory(db).dated(row), now, zone).outreach):
         return None
     if excluded.check(row["company"], row["title"], row["raw_text"]).excluded or outreach.terminal(db, row["id"]):
         return None

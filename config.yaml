@@ -8,11 +8,12 @@
   "followups": {"void_after_days": 14, "reject_after_days": 90},
   "selection": {
     "notes": "rules",
+    "order": {"good_match": 0.80, "bonus_24h": 0.05, "bonus_72h": 0.03, "minimum_match": 0.50},
     "quiet_tools": ["Excel", "spreadsheets", "Tableau"],
     "include_freelance_gigs": false,
     "title_exclusions": {
       "terms": ["corporate development", "corp dev", "M&A", "mergers and acquisitions", "investor relations"],
-      "unless": ["analytics", "data", "data science", "data scientist", "machine learning", "quantitative", "pricing", "forecasting"]
+      "unless": ["analytics", "data", "data science", "data scientist", "machine learning", "quantitative", "forecasting"]
     },
     "posting_max_age_days": 30,
     "unshown_retention_days": 14,
@@ -30,7 +31,14 @@
       "max_daily": 1
     }
   },
-  "location": {"scope": "us"},
+  "location": {
+    "scope": "us",
+    "preferred_markets": [
+      "nyc", "central_nj", "south_jersey", "seattle", "boston", "chicago", "nova", "dc",
+      "austin", "dallas", "houston", "raleigh", "atlanta", "los_angeles", "orange_county",
+      "san_diego", "twin_cities", "denver", "boulder", "colorado_springs", "fort_collins", "sf_bay"
+    ]
+  },
   "nextplay": {
     "enabled": true,
     "phrases": ["data analyst", "data scientist", "product analyst", "product analytics", "growth analyst", "decision scientist", "business operations", "strategic finance", "machine learning engineer", "operations research analyst"]
@@ -44,7 +52,7 @@
     "requests_per_source_per_night": 8,
     "page_size": 100,
     "priority_titles": [
-      ["product analyst", "product analytics", "growth analyst", "pricing analyst", "decision scientist"],
+      ["product analyst", "product analytics", "growth analyst", "decision scientist"],
       ["data analyst", "data scientist", "risk analyst", "forecasting analyst", "operations research analyst"]
     ]
   },
@@ -56,15 +64,15 @@
   "tracks": {
     "da": {
       "discovery_phrases": ["data analyst", "product analyst", "business analyst", "risk analyst", "BI analyst", "business intelligence analyst"],
-      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"BI analyst\" OR \"business intelligence analyst\" OR \"operations analyst\" OR \"analytics analyst\" OR \"analytics associate\" OR \"product analytics\" OR \"growth analyst\" OR \"risk analyst\" OR \"pricing analyst\" OR \"forecasting analyst\" OR \"marketing analyst\" OR \"data solutions analyst\" OR \"analyst data analytics\" OR \"marketing insights analyst\"",
-      "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior", "credit performance", "risk analytics", "pricing strategy", "experiment design", "write SQL", "metric definitions", "self serve reporting", "self service analytics"],
+      "title_query": "\"data analyst\" OR \"product analyst\" OR \"business analyst\" OR \"BI analyst\" OR \"business intelligence analyst\" OR \"operations analyst\" OR \"analytics analyst\" OR \"analytics associate\" OR \"product analytics\" OR \"growth analyst\" OR \"risk analyst\" OR \"forecasting analyst\" OR \"marketing analyst\" OR \"data solutions analyst\" OR \"analyst data analytics\" OR \"marketing insights analyst\"",
+      "description_terms": ["product analytics", "funnel analysis", "cohort analysis", "event instrumentation", "activation funnels", "product metrics", "product experiments", "growth analytics", "customer behavior", "credit performance", "risk analytics", "experiment design", "write SQL", "metric definitions", "self serve reporting", "self service analytics"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/da.md"
     },
     "ds": {
       "discovery_phrases": ["data scientist", "operations research analyst", "quantitative analyst"],
-      "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"decision science\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\" OR \"marketing science\" OR \"pricing scientist\" OR \"forecasting scientist\" OR \"ML scientist\"",
-      "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects", "optimization models", "credit risk models", "pricing experiments", "causal measurement", "quasi experimental methods"],
+      "title_query": "\"data scientist\" OR \"applied scientist\" OR \"decision scientist\" OR \"decision science\" OR \"quantitative analyst\" OR \"machine learning scientist\" OR \"operations research analyst\" OR \"marketing science\" OR \"forecasting scientist\" OR \"ML scientist\"",
+      "description_terms": ["causal inference", "predictive models", "statistical modeling", "demand forecasting", "hypothesis testing", "A/B tests", "controlled experiments", "statistical models", "treatment effects", "optimization models", "credit risk models", "causal measurement", "quasi experimental methods"],
       "deny_title_terms": ["intern", "internship", "director", "staff", "principal", "distinguished"],
       "rubric": "rubrics/ds.md"
     },

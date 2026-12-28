@@ -104,8 +104,8 @@ class Links(HTMLParser):
                 self.sites.add(Site(site.kind, site.host, site.key))
 
 
-_LEGAL_ENDINGS = {"inc", "corp", "llc", "ltd", "company", "co", "incorporated", "corporation"}
-_DOTTED_ENDINGS = {tuple(s) for s in ("inc", "corp", "llc", "ltd", "co")}
+_LEGAL_ENDINGS = {"inc", "corp", "llc", "ltd", "company", "co", "incorporated", "corporation", "lp", "llp", "plc", "limited"}
+_DOTTED_ENDINGS = {tuple(s) for s in ("inc", "corp", "llc", "ltd", "co", "lp", "llp", "plc")}
 
 
 def employer_name(value):

@@ -305,7 +305,7 @@ def test_nightly_and_coverage_count_local_and_cached_exclusions_once(agent, caps
     save_cached(pipe, free_row("Maple", description="Analyze WX/QZ orders."))
     assert import_cached(pipe.db, pipe.config, NOW) == 0
     assert tick(pipe)
-    assert len(events) == 3
+    assert events == ["score Cedar", "score Juniper", "score Willow", "primary"]
     stages = read_stages(pipe.db, DAY)
     summary = stages["health"].counts["summary"]
     assert "Employer exclusions 2" in summary

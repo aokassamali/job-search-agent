@@ -81,6 +81,24 @@ class TitleExclusions:
 
 
 @dataclass(frozen=True)
+class PickOrder:
+    good_match: float = .80
+    bonus_24h: float = .05
+    bonus_72h: float = .03
+    minimum_match: float = .50
+
+    @classmethod
+    def load(cls, selection):
+        options = selection.get("order", {})
+        if not isinstance(options, dict) or options.keys() - cls.__annotations__.keys():
+            raise ValueError("Invalid selection.order settings.")
+        for key, value in options.items():
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                raise ValueError(f"selection.order.{key} must be between zero and one.")
+        return cls(**options)
+
+
+@dataclass(frozen=True)
 class FilterPolicy:
     max_age_days: int
     tracks: tuple[TrackRule, ...]
@@ -105,6 +123,9 @@ class FilterPolicy:
     unconfirmed: UnconfirmedRule | None = None
     backups_enabled: bool = False
     title_exclusions: TitleExclusions = TitleExclusions()
+
+    preferred_markets: frozenset[str] = frozenset()
+    order: PickOrder = PickOrder()
 
     def for_database(self, path):
         return replace(self, excluded=exclusions.load(path))
@@ -204,6 +225,9 @@ def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
     location = config.get("location", {})
     if not isinstance(location, dict) or location.get("scope", "markets") not in ("us", "markets"):
         raise ValueError("location.scope must be us or markets.")
+    preferred = location.get("preferred_markets", [])
+    if not isinstance(preferred, list) or any(not isinstance(m, str) or m not in SEARCH_LOCATIONS for m in preferred):
+        raise ValueError("location.preferred_markets contains an unknown metro.")
     scope = location.get("scope", "markets")
     if scope == "us":
         location = {}  # No radius, market list or secondary work cutoff applies.
@@ -270,6 +294,7 @@ def load_filter_policy(path: Path, db_path: Path | None = None) -> FilterPolicy:
                         *score_cutoffs(config["selection"]), notes, gigs, scope,
                         exclusions.load(db_path) if db_path else exclusions.EMPTY,
                         quiet_tools=_quiet_tools(config["selection"].get("quiet_tools", [])),
+                        preferred_markets=frozenset(preferred), order=PickOrder.load(config["selection"]),
                         title_exclusions=TitleExclusions.load(config["selection"]),
                         unconfirmed=UnconfirmedRule.load(config["selection"]), backups_enabled="backups" in config)
 
@@ -358,6 +383,9 @@ _checks = ContextVar("jobagent_content_checks", default=None)
 @contextmanager
 def filter_session():
     """Share pure posting checks across pages in one run. Never cache eligibility or actions."""
+    if _checks.get() is not None:
+        yield
+        return
     # Exclusions, posting content and credential checks share the same lifetime.
     @lru_cache(maxsize=3 * 8192)
     def cache(check, *args):

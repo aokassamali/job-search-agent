@@ -30,14 +30,17 @@ def _enable_review(monkeypatch, review, *, fallback="local"):
 @pytest.fixture
 def add_score(database, postings):
     posting = Job(**postings[0])
+    serial = 0
 
     def add(
-        name, *, track="da", fit=8, alignment=7, ats="greenhouse", company="Example Works",
+        name, *, track="da", fit=8, alignment=7, ats="greenhouse", company=None,
         posted="2026-12-06T00:00:00Z", scored=NOW, location="San Francisco, CA", match=None,
     ):
+        nonlocal serial
+        serial += 1
         job = replace(
             posting, title=name, raw_text="Responsibilities\nAnalyze activation funnels and product metrics.", url=f"https://example.com/jobs/{name.replace(' ', '-')}",
-            dedupe_key=name, ats=ats, company=company, posted_at=posted, location=location,
+            dedupe_key=name, ats=ats, company=company or f"Example Works {serial}", posted_at=posted, location=location,
         )
         assert save_jobs(database, [job]) == 1
         with connect_db(database) as connection:
@@ -63,8 +66,8 @@ def _score(database, job_id, model, track, fit, date, *, alignment=7, match=None
 
 def test_reviewer_only_reorders_first_three_and_does_not_repeat_calls(database, sample_data, add_score, monkeypatch):
     config = sample_data.parent / "config.yaml"
-    # The reviewer can reorder peers in the same publication window.
-    ids = [add_score(f"Data Analyst Candidate {i}", posted=(NOW - timedelta(hours=i+1)).isoformat()) for i in range(4)]
+    # The reviewer can reorder peers with identical publication times.
+    ids = [add_score(f"Data Analyst Candidate {i}", posted=(NOW - timedelta(hours=1)).isoformat()) for i in range(4)]
     add_score("Data Analyst Below Fit", posted="2026-12-09", fit=6)
     add_score("Data Analyst Below Alignment", posted="2026-12-09", alignment=5)
     with connect_db(database) as conn:
@@ -231,6 +234,7 @@ else:
     binary.chmod(0o700)
     monkeypatch.delenv("JOBAGENT_SHORTLIST_PROVIDER")  # Exercise the shipped Codex-first configuration.
     monkeypatch.setenv("JOBAGENT_CODEX_BIN", str(binary))
+    monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, feeds: [])
     pipeline = Pipeline(database, config, [], sample_data / "master_resume.yaml")
     deliveries = []
 
@@ -244,7 +248,7 @@ else:
         assert asyncio.run(pipeline.tick(deliver, report, clock=lambda: NOW))
     assert deliveries == [ids if limited else ids[::-1]]
     stages = read_stages(database, pipeline.schedule.cycle(NOW))
-    assert "fetch" not in stages and "fallback" not in stages
+    assert stages["fetch"].status == "succeeded" and "fallback" not in stages
     note = stages["select"].counts["ranking"]
     assert ("codex_cli rate limited" if limited else "ranked by codex_cli") in note
     assert note in report.await_args.args[1]
@@ -274,12 +278,12 @@ def test_schema_eleven_upgrade_preserves_saved_rank_score_feedback_and_receipt(d
 
 
 def test_select_prioritizes_recency_then_breaks_ties_by_effort_and_target_without_track_quotas(database, sample_data, add_score):
-    newest = add_score("Data Analyst Recent Workday", ats="workday", posted="2026-12-09T00:00:00Z", company="Target")
+    newest = add_score("Data Analyst Recent Workday", ats="workday", posted="2026-12-09T00:00:00Z", company="Other Target")
     add_score("Data Analyst Older Target", company="Target", posted="2026-12-05T00:00:00Z")
     unlisted = add_score("Data Analyst Unlisted")
     chosen = add_score("Data Analyst Tied Target", company="Target")
 
-    result = select_daily(database, sample_data.parent / "config.yaml", {"Target"}, now=NOW)
+    result = select_daily(database, sample_data.parent / "config.yaml", {"Target", "Other Target"}, now=NOW)
 
     assert result.date == "2026-12-09"
     assert [pick.job_id for pick in result.picks] == [newest, chosen, unlisted]
@@ -289,7 +293,7 @@ def test_select_prioritizes_recency_then_breaks_ties_by_effort_and_target_withou
 
 
 def test_select_requires_both_score_floors_and_orders_by_average(database, sample_data, add_score):
-    first = add_score("Pricing Scientist", track="ds", fit=9, alignment=7, ats="workday")
+    first = add_score("Data Scientist", track="ds", fit=9, alignment=7, ats="workday")
     second = add_score("Product Analyst", track="da", fit=8, alignment=8)
     third = add_score("Strategic Finance Associate", track="biz", fit=8, alignment=7)
     add_score("Poor Work Alignment", fit=9, alignment=5)
@@ -367,8 +371,8 @@ def test_select_is_repeatable_and_remembers_prior_picks(database, sample_data, a
     next_day = select_daily(database, config, set(), now=NOW + timedelta(days=1))
 
     assert original.picks[0].job_id == first
-    assert same_day.picks[0] == original.picks[0]
-    assert same_day.picks[1].job_id == better
+    assert same_day.picks[0].job_id == better
+    assert same_day.picks[1] == replace(original.picks[0], rank=2)
     assert next_day.picks == ()
     assert database_counts(database)["picks"] == 2
 
@@ -782,6 +786,10 @@ def test_one_independent_stretch_with_probability_threshold(database, sample_dat
             db.execute("UPDATE job_scores SET assessment=? WHERE job_id=?", (json.dumps(assessment), key))
     selection, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
     assert len(selection.picks) == seats
+    assert [p.job_id for p in selection.stretches] == [seats+4]
+    with connect_db(database) as db:
+        db.execute("INSERT INTO feedback(job_id,action) VALUES(?, 'skip')", (seats+4,))
+    selection, _ = delivery_picks(database, cfg, now=NOW, live_at=NOW)
     assert [p.job_id for p in selection.stretches] == [seats+1]
     assert save_delivery(database, selection, NOW) == {"picks": seats, "stretches": 1}
     cards = today.respond(database, load_filter_policy(cfg), {"action": "list"}, now=NOW)["picks"]
@@ -866,8 +874,8 @@ def test_preview_and_ranking_keep_odds_but_prefer_confirmed_copy(database, sampl
     report = capsys.readouterr().out
     assert "3 jobs (2 unconfirmed)" in report and report.count("Opening unconfirmed") == 2
     assert "excluded" not in report and f"#{preferred} ·" not in report
-    assert report.index(f"#{copy} ·") < report.index(f"#{strong} ·") < report.index(f"#{older} ·")
-    assert [p.job_id for p in select_daily(database, cfg, set(), now=now).picks] == [copy, strong, older]
+    assert report.index(f"#{older} ·") < report.index(f"#{strong} ·") < report.index(f"#{copy} ·")
+    assert [p.job_id for p in select_daily(database, cfg, set(), now=now).picks] == [older, strong, copy]
     assert len(calls) == 4
 
 
@@ -907,7 +915,7 @@ def test_unconfirmed_morning_recheck_and_refill(database, sample_data, add_score
     expected = [first, *others[:2]] if keep else others
     assert [p.job_id for p in selected.picks] == expected
     assert [stamp for title, stamp in calls if title == "Data Analyst"] == [night.timestamp(), morning.timestamp()]
-    assert len(calls) == 8
+    assert len(calls) == (6 if keep else 7)
     assert save_delivery(database, selected, morning) == {"picks": 3, "stretches": 0}
     policy = load_filter_policy(cfg)
     cards = today.respond(database, policy, dict(action="list"), now=morning)["picks"]
@@ -928,7 +936,7 @@ def test_first_block_at_delivery_uses_each_reservation_time(database, sample_dat
     assert [p.job_id for p in select_daily(database, cfg, set(), now=night).picks] == [early]
     late = add_score("Data Analyst Fields", posted=posted, match=.9)
     both = select_daily(database, cfg, set(), now=night + timedelta(hours=2))
-    assert [p.job_id for p in both.picks] == [early, late]
+    assert [p.job_id for p in both.picks] == [late, early]
     monkeypatch.setattr(availability, "probe", lambda url, *a: availability.Availability("unverified", "HTTP 403", url))
     selected, _ = delivery_picks(database, cfg, now=night, live_at=night + timedelta(hours=5))
     assert [p.job_id for p in selected.picks] == [early]

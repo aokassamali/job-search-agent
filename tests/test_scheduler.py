@@ -175,7 +175,7 @@ def test_full_shortlist_is_reserved_after_partial_fetch_and_delivered_at_seven(p
     base = Job(**postings[0])
     day = datetime.now(ZONE).date()
     for i in range(3):
-        assert save_jobs(pipeline.db, [replace(base, title=f"Data Analyst {i}", url=f"https://example.test/{i}", dedupe_key=str(i))]) == 1
+        assert save_jobs(pipeline.db, [replace(base, company=f"River {i}", title=f"Data Analyst {i}", url=f"https://example.test/{i}", dedupe_key=str(i))]) == 1
         assert save_job_score(pipeline.db, i+1, "fixture", dict(track="da", fit=8, work_alignment=7, reason="Fixture",
                               evidence=[], flags=[], years_required=None, work_mode="remote"))
     monkeypatch.setattr("jobagent.scheduler.fetch_sources", lambda db, boards: [

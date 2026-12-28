@@ -64,7 +64,7 @@ def test_twenty_fixture_postings_save_valid_scores(database, postings, sample_da
 
 def test_concurrent_runs_score_each_job_in_the_tier_once(database, postings, sample_data, monkeypatch):
     base = Job(**postings[0])
-    save_jobs(database, [replace(base, title=f"Data Analyst {i}", url=f"https://example.test/{i}", dedupe_key=str(i)) for i in range(8)])
+    save_jobs(database, [replace(base, company=f"River {i}", title=f"Data Analyst {i}", url=f"https://example.test/{i}", dedupe_key=str(i)) for i in range(8)])
     requests = mock_scorer(monkeypatch)
     def review(_):
         return triage_database(database, sample_data.parent / "config.yaml", sample_data / "master_resume.yaml")

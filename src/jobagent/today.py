@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from jobagent import applications, backups, contact_cards, outreach, followups
 from jobagent.db import SCORE_REVISION, SKIP_REASONS, connect_db, reservation_time, save_feedback, today_since
 from jobagent.pipeline import availability, notes
-from jobagent.pipeline.freshness import row_age
+from jobagent.pipeline.freshness import Inventory, row_age
 from jobagent.pipeline.gaps import GAPS, brief_requirement, posting_quote, unfinished_check, warnings
 from jobagent.pipeline.matching import fact_excerpt, terms
 from jobagent.pipeline.note_evidence import passage, skills
@@ -64,8 +64,9 @@ _JOBS = f"""
 
 def _jobs(db, now, day, job=None, *, policy=None, recover=None, tracked=False):
     args = dict(revision=SCORE_REVISION, since=today_since(day), day=str(day), job=job, recover=job if tracked else recover, tracked=tracked)
+    inventory = Inventory(db)
     for record in db.execute(_JOBS, args):
-        row = dict(record)
+        row = dict(inventory.dated(record))
         row["closed"] = (row["availability_status"] == "closed" and row["site_status"] != "confirmed") or (
             row["expires_at"] is not None and row["expires_at"] <= now.timestamp())
         blocked = row["availability_status"] == "unverified" and row["site_status"] != "confirmed"

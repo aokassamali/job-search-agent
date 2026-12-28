@@ -83,6 +83,7 @@ class Workplace:
     mode: str | None = None
     sites: tuple[Site, ...] = ()
     remote_city: str = ""
+    nationwide_remote: bool = False
 
 
 def _clean(value):
@@ -399,4 +400,5 @@ def resolve_us(location: str | None, description: str, saved_mode=None) -> Workp
     status = "us_office" if offices else "us_remote"
     city = allowed[0][1].city_name if not offices and not (residence or nationwide) else ""
     return Workplace(status, "; ".join(dict.fromkeys(display)), offices[0][2] if offices else "remote", tuple(sites),
-                     "New York City" if city == "New York" else city)
+                     "New York City" if city == "New York" else city,
+                     bool(allowed) and (nationwide or any(not s.state and not s.city for _, s in allowed)))

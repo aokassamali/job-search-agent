@@ -295,7 +295,7 @@ Remember a found site or a definite search miss for seven days. Retry an interru
 - When a list is too long to read, search it by title. A search can confirm a role, never reject one.
 - When the company's list has the role, a stale or blocked board link does not matter. The job is Confirmed.
 
-**4. Order.** Confirmed jobs come first, across all ages. Can't tell jobs only fill seats that are still empty. The existing order applies inside each group. The same rule applies to a second look and to the daily stretch. Keep checking down the list until the seats have confirmed jobs, the candidates end or the cap is reached. Existing age and match limits for blocked links still apply.
+**4. Order.** (Replaced by 4p.) Confirmed jobs come first, across all ages. Can't tell jobs only fill seats that are still empty. The existing order applies inside each group. The same rule applies to a second look and to the daily stretch. Keep checking down the list until the seats have confirmed jobs, the candidates end or the cap is reached. Existing age and match limits for blocked links still apply.
 
 **5. Recruiter jobs.** The employer is not named, so there is no site to check. They keep the recruiter note and their current place in the order, beside Confirmed jobs. Never look for the role on the agency's own site to reject it.
 
@@ -308,6 +308,46 @@ Remember a found site or a definite search miss for seven days. Retry an interru
 **7. Limits.** At most 40 employers and 300 requests a day, reserved before each request, and 20 seconds per job. Protect the last 60 requests and six employers for saved, undelivered picks. At the cap, fill remaining seats under the existing link rules. Give the whole verification pass five minutes. After that use only current evidence. Keep the existing spacing per host, public-address check and User-Agent. Send only the public title or company name. Retry a transport error, timeout or HTTP 5xx once within the same budget. Count the retry. Skip retries for HTTP 403 and 429. A result normally lasts four hours, including a cap. If network trouble or server errors prevent a decision, check again after 30 minutes. Recheck expired picks from 02:00 before the 07:00 message. Not listed lasts seven days, but a new posting link is checked fresh. A failure here never stops the other jobs, the search or the message.
 
 Health shows the counts of confirmed, not listed and can't tell. `jobagent misses` gives the reason for a job that was not listed.
+
+### Match first, then place and age
+
+Site 4p, approved 2026-12-28. This order replaces every earlier rule about pick order, including "confirmed jobs come first" in 4o. The scorer code, its prompts, the trained head, the 7 and 7 cutoffs and the contact request caps do not change.
+
+**1. Words.**
+
+- **Good:** a match probability of at least 80%. **Decent:** any other job that passes the cutoffs.
+- **This week:** posted at most 7 days ago. **Older:** more than 7 days, or no reliable date.
+- **Preferred place:** a job in one of the configured metro areas, or a job that is remote across the US. For a job with several locations, one preferred location is enough. A bare state or "United States" without remote is not a preferred place.
+
+**2. Levels.** Match matters most. Place is a preference. Age raises the chance of a reply. A lower level always goes first.
+
+| Level | Match | Place | Age |
+| --- | --- | --- | --- |
+| 1 | Good | Preferred | This week |
+| 2 | Good | Other | This week |
+| 3 | Good | Preferred | Older |
+| 4 | Good | Other | Older |
+| 5 | Decent | Preferred | This week |
+| 6 | Decent | Other | This week |
+| 7 | Decent | Preferred | Older |
+| 8 | Decent | Other | Older |
+| 9 | Below 50% | Any | Any |
+
+The 50% minimum is a config value. Level 9 jobs still pass the cutoffs, so they can fill a seat that would otherwise be empty.
+
+**3. Inside a level.** Sort by match plus a small age bonus: 5 points up to 24 hours, 3 points up to 3 days, otherwise 0. The bonus never changes Good to Decent or the reverse. Round the total to a whole percent. For equal totals, put jobs confirmed on the company's site, and recruiter jobs, before Can't tell jobs. Then use the newer posting and the existing tie-breaks.
+
+**4. Everything uses this order.** Main picks, second looks, the daily stretch, previews, the replacement of a closed job and `jobagent misses` share one ranking function. A second look has no head start. The limits of one second look and one stretch a day remain. An undelivered reservation has no head start either: a better job found later in the night replaces it. Delivered picks never change. Not listed and closed jobs still cannot take a seat, and the current limits for unconfirmed links stay.
+
+**5. One job per company per day.** Main picks and the stretch together contain at most one job per employer. Keep the best one. The others stay eligible for later days. Ignore legal suffixes and capital letters, and treat two names as one employer when they share an identified company hiring site or employer domain. Never treat a shared job board or hiring system as an employer.
+
+**6. Bulk imports.** When one source gives five or more jobs from one employer publication times within two minutes of each other, that time shows an import, not a posting. Treat the date as unknown everywhere the age is used, including the card. A plain date without a time, or exactly midnight, is not evidence of an import. A date from the company's own page still counts.
+
+**7. Nightly work.** A good match can be several days old, so a full set of jobs from the last 24 hours no longer ends the night. Run the scheduled search every night. Score waiting jobs in this order: second looks, preferred places from this week, other places from this week, then older jobs. Newest go first in each group. Stop only when no waiting job could outrank the current picks, even with a perfect match. Keep the 400-score cap, the 06:30 limit, retries, partial-group protection and the GPU rules.
+
+**8. Search words.** Remove pricing titles and pricing phrases from the searches, the priority titles and the title-exclusion exceptions. Remove pricing from the business scoring guide in `sample_data/rubrics/biz.md`. Do not add a pricing exclusion: a data science job that includes pricing work still counts.
+
+**9. On the site.** Show jobs in the saved order. No new badge or label is needed.
 
 ### Follow-ups and outcomes
 
@@ -531,6 +571,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4m | Contacts at the right level and deal-focused jobs | `pytest tests/test_contacts.py tests/test_contact_ranking.py tests/test_filters.py tests/test_notes.py` or the matching files cover levels, places, weak matches, older picks, the title rule and its exceptions, unchanged delivered jobs and the notice. `tests/contact_scenarios.py` keeps zero false suggestions. Replay the title rule on the owner's PC |
 | 4n | Job posters, recruiter jobs and people abroad | `pytest tests/test_contacts.py tests/test_contact_ranking.py tests/test_notes.py` and the availability tests cover the poster section, hostile and changed pages, one poster on several jobs, recruiter jobs with and without a poster, places abroad and a slow email run. `tests/contact_scenarios.py` keeps zero false suggestions. Read one real posting on the owner's PC |
 | 4o | Openings checked on the company's own site | `pytest tests/test_company_sites.py` covers each hiring system, the three results, identity, partial lists, close titles, order, recruiter jobs, caps, the 07:00 recheck, one note and the upgrade. On the owner's PC, replay recent picks against the live sites |
+| 4p | Match first, then place and age | `pytest tests/test_pick_order.py` covers all nine levels, the 50%, 80% and 7-day edges, the bonus, ties, places, one job per company, replaced reservations, bulk import dates and the nightly stop rule. On the owner's PC: a practice selection on a private copy puts strong metro and remote matches first |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |
