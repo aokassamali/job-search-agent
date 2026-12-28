@@ -1118,3 +1118,5 @@ Monid email runs and status checks get 60 seconds each. Other waits are unchange
 **Verification.** The affected run passed 979 tests. The final focused run passed 348. The full suite ran once. All 2,642 tests passed with five existing deprecation warnings for `audioop` and `fork()`. Each test command ran separately under `nice -n 19 ionice -c3`. Temporary pipes handled event loop wakeups and local HTTP fixtures. `git diff --check` passed.
 
 **Review.** The new reader found the poster on two real LinkedIn postings on the owner's PC. A rehearsal upgrade on a database copy changed no existing value. Recruiter detection over 2,454 recent postings gained one correct match and lost none. All 2,642 tests passed again.
+
+**Live.** Running on the owner's PC since 2026-12-27 with schema 30. Record counts stayed the same and every page opened without errors. The first nightly run with these rules is 2026-12-28.
