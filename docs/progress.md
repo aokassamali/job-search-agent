@@ -1275,3 +1275,5 @@ The nightly run always attempts scheduled discovery. Waiting jobs compete with a
 **Follow-up verification.** All 707 tests in `test_pick_order.py`, `test_db.py`, `test_selection.py`, `test_company_sites.py`, `test_audit_misses.py`, `test_contacts.py`, `test_site_today.py` and `test_release.py` passed, including 16 new cases. The existing Discord `audioop` warning remains. Runs used one process at a time under `nice -n 19 ionice -c3` with temporary offline pipes. The full suite and owner-data checks were outside this review.
 
 **Review.** The full suite passed all 2,910 tests after the shared-domain fix. A practice selection on a private copy put three Good jobs in preferred places first, one per company, in 13 seconds. On real data, bulk detection masked 33 of 6,542 dates. The first build joined unrelated employers that share a hiring vendor's domain. One fix round corrected it.
+
+**Live.** Running on the owner's PC since 2026-12-28 with schema 31. Record counts stayed the same and every page opened without errors. The 235 saved scores were refreshed. The first nightly run with this order is 2026-12-29.
