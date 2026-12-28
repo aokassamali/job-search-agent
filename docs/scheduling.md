@@ -75,7 +75,7 @@ Once the rollout is approved, update the checkout to the clean release. Before r
 python3 ops/upgrade-wsl.py
 ```
 
-The script accepts schemas 24 through the checked-out version (currently 29). It stops the service, verifies a private SQLite backup and checks that no tracked table lost rows and the count of distinct applied jobs stayed the same. It starts the scheduler and checks for HTTP 200 on the saved loopback port without sending the access key. Keep the backup directory private. Its `release` file records the **upgrade commit**. New installations accept exit status 143 after SIGTERM. The upgrade also handles older units that report this exit as failed with no remaining main process.
+The script accepts schemas 24 through the checked-out version (currently 30). It stops the service and verifies a private SQLite backup. It checks for lost rows, including link checks and contact cards. The count of distinct applied jobs must stay the same. It starts the scheduler and checks for HTTP 200 on the saved loopback port without sending the access key. Keep the backup directory private. Its `release` file records the **upgrade commit**. New installations accept exit status 143 after SIGTERM. The upgrade also handles older units that report this exit as failed with no remaining main process.
 
 Once the service is ready, the upgrade runs `jobagent scorer check --quick` in the systemd user environment. A failed check, a 30-second timeout or a missing `systemd-run` prints a warning. The new service stays up and the upgrade exits successfully. After [troubleshooting Nemotron](setup.md#install-the-nemotron-scorer), repeat the check from the checkout.
 

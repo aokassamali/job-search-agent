@@ -80,14 +80,28 @@ def suggest(db, job, profile, category, shared, stamp):
     return link_for(db, job, profile)
 
 
-def excluded(db, job):
+def contacted_elsewhere(db, job, profile):
+    return db.execute("""
+        SELECT 1 FROM contact_openings o JOIN contact_people p ON p.id=o.person
+        JOIN contact_events e ON e.link=o.id
+        WHERE o.job_id!=?1 AND p.profile=?2 AND e.action='contacted'
+          AND (e.receipt IS NULL OR e.receipt NOT IN (SELECT receipt FROM tracking_undos))
+        UNION ALL SELECT 1 FROM contact_cache WHERE job_id!=?1 AND profile=?2 AND contacted_at IS NOT NULL
+        LIMIT 1""", (job, profile)).fetchone() is not None
+
+
+def excluded(db, job, *, poster=False):
     return {r[0] for r in db.execute("""SELECT p.profile FROM contact_people p
-        JOIN contact_openings o ON p.id=o.person WHERE
-        (o.job_id=? AND o.state='dismissed') OR EXISTS
+        JOIN contact_openings o ON p.id=o.person WHERE (?2=0 OR o.job_id=?1) AND (
+        (o.job_id=?1 AND o.state='dismissed') OR EXISTS
         (SELECT 1 FROM contact_events WHERE link=o.id AND action IN ('contacted','declined','closed')
                     AND (receipt IS NULL OR receipt NOT IN (SELECT receipt FROM tracking_undos)))
         OR EXISTS (SELECT 1 FROM contact_feedback WHERE link=o.id
-                   AND value IN ('wrong person','incorrect employer','outdated profile','dismiss'))""", (job,))}
+                   AND value IN ('wrong person','incorrect employer','outdated profile','dismiss')))""", (job, poster))}
+
+
+def blocked(db, row):
+    return row["profile"] in excluded(db, row["job_id"], poster=row["category"] == "job poster")
 
 
 def after_business_days(now, days, zone=ZONE):
@@ -181,7 +195,9 @@ def record(path, job_id, profile, action, receipt=None, channel="unspecified", z
     with stage_lock(path, "contacts"), connect_db(path) as db:
         db.execute("BEGIN IMMEDIATE")
         link = link_for(db, job_id, profile)
-        if not link or profile in excluded(db, job_id) or link["state"] not in ("suggested", "reviewed"):
+        if not link or link["state"] not in ("suggested", "reviewed"):
+            return False
+        if profile in excluded(db, job_id, poster=link["category"] == "job poster"):
             return False
         current = db.execute("""SELECT result FROM contact_cache JOIN picks USING(job_id)
                                 WHERE job_id=? AND delivered_at IS NOT NULL""", (job_id,)).fetchone()
@@ -245,7 +261,7 @@ def update(path, ident, version, action, receipt, *, now=None, channel="unspecif
             return False
         if (reminder or action == "snooze") and ident not in {r["id"] for r in reminders(db, now, zone=zone, void_after_days=void_after_days)}:
             return False
-        if action == "contacted" and row["profile"] in excluded(db, row["job_id"]):
+        if action == "contacted" and blocked(db, row):
             return False
         return transition(db, row, action, now, channel=channel, receipt=receipt, zone=zone)
 

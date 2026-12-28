@@ -33,9 +33,19 @@ Run `PYTHONPATH=src python tests/contact_scenarios.py` on an isolated test worke
 
 The employer, function and team denominators count useful returns plus errors explicitly tagged for that dimension. Team cases include an acceptable specialist recruiter without a team assertion. Other errors, such as the unsafe title, count against overall usefulness. The fixed set is small, hand authored, visible during development and concentrated on known failure modes. The two providers receive unequal scripted fixtures. This is a regression check, not an estimate of production precision or relative provider yield. The additional profile reads represent targeted attempts to corroborate employment and history. The matching and contract suites passed 51 tests on the CPU worker.
 
-A named hiring manager comes first. Other contacts rank by the number of warnings about seniority and location. General recruiters come last. The contact score breaks ties.
+A **job poster** comes first. The link check reads one name, LinkedIn profile and optional title from the recruiter section of an open LinkedIn job. It makes no extra page request. An ambiguous section gives no poster. A new poster replaces an untouched suggestion, even during the cache period. The agent skips both people searches. It can check one work email within the existing limit. A missing key, failed lookup or exhausted budget still leaves the poster visible.
 
-The card flags senior leaders, including directors for junior and analyst openings. For office jobs it flags different known states, even within a shared metro. Remote jobs and unknown locations carry no location penalty. A senior, lead, staff or principal colleague in the same function can appear when the posting names no team or product. The card says the team is unconfirmed. A different named team still rules the person out.
+The same poster can appear on several jobs. The card warns if you contacted that person about another job. Dismissing them on one job keeps them off that job.
+
+A recruiter notice also changes the contact search. Without a poster, only a recruiter or recruitment consultant at the agency who covers the job’s function qualifies. The agency’s managers and colleagues stay out. The question is **Ask who the employer is and what they need first.**
+
+For other searches a named hiring manager comes first. Other contacts rank by the number of warnings about seniority and location. General recruiters come last. The contact score breaks ties.
+
+The card flags senior leaders, including directors for junior and analyst openings. For office jobs it flags different known states, even within a shared metro. Remote jobs ignore state differences. An unknown location carries no penalty.
+
+The agent skips people based abroad, even for remote jobs. Conflicting US and foreign reports count as a weaker match. A named hiring manager or job poster stays eligible. In each of these exceptions the card says **May be based outside the US.** A state can disambiguate a city such as Paris, Texas. These rules only affect contacts.
+
+A senior, lead, staff or principal colleague in the same function can appear when the posting names no team or product. The card says the team is unconfirmed. A different named team still rules the person out.
 
 Corporate development and M&A share a search function. Data science and analytics take priority when the title also names those functions.
 
@@ -54,6 +64,8 @@ You can also list past employers under a top-level `employment` field alongside 
 Only contact matching reads this field. It stays local and has no effect on scoring or **Check first** notes. The matcher skips malformed entries, projects and advisory work. Names must match exactly after ignoring case, punctuation and a legal suffix. Lantern Maps Capital remains distinct from Lantern Maps, as does Bain Capital from Bain & Company. An organization name takes priority over an alias. An alias shared by two employers cannot establish a match on its own. The card shows the organization name and quotes the person's work history.
 
 For work and education, an end date after the lookup day does not count as completion. A year or month counts once it begins. A start with an explicit null end indicates a current job or an unfinished degree. A start alone cannot establish current employment.
+
+Monid gets 60 seconds for an email run and each status check. Other runs and their status checks get 20 seconds. Catalog, inspection and Exa calls get six seconds. The morning notice waits at most 60 seconds. The lookup can still finish and save afterward.
 
 ## 10C · Private contact review
 
@@ -105,6 +117,7 @@ The owner separately records contact after sending. The private confirmation rea
 - Coverage uses linked applications with a known eligible posting age at application and a suggestion recorded for that job. Historical availability at the instant of application cannot always be reconstructed. The follow-up completion comparison covers people with a sent or currently due follow-up. Explicitly dismissed and future reminders are excluded. A good suggestion or correct person counts as accepted. A scheduled conversation or referral also counts as a positive reply. Median response hours use the first recorded contact and first recorded response. Activity recorded late can distort elapsed times.
 - A person can appear in multiple role, channel and affiliation segments. Do not add overlapping groups. Counts of unique people and jobs are separate. Fourteen days is a descriptive observation window, not a response deadline. An interview requires an interview event even if an offer is recorded. Application and outreach correlations can reflect selection and exposure time. They do not identify causal effects.
 - Request caching lasts 24 hours for a match, six hours for a miss and one hour after failure. Schema 28 stores cards separately. Untouched or merely viewed suggestions expire after seven days. Applying, recording contact or adding or editing details retains the card until 90 days after rejection, withdrawal or acceptance. Reopening or recording a late reply stops that countdown. An offer keeps the application open. Shared identifiers stay while any linked job still qualifies.
+- Schema 30 stores the poster with the exact job URL. A failed check of that URL keeps the evidence without restarting its seven days. A new URL drops it. Card history follows the rules above. For dismissals, a hash lets the agent recognize the same profile after cleanup without keeping its URL.
 - The site hides expired cards immediately. Daily maintenance removes personal details and preserves outcome counts, timing, channel, category and broad affiliation buckets. Stopping the service defers physical cleanup. Local backups can contain private history. Protect them like the live database.
 
 ### Original outreach release verification
@@ -126,7 +139,7 @@ The suite used the clean tracked baseline plus the release edits. Unpublished re
 
 For the current site release, use the [WSL upgrade](scheduling.md#upgrade-an-installed-service) and [manual recovery commands](scheduling.md#upgrade-recovery).
 
-These deployment and rollback steps describe the schema 26 outreach release only. Use the [WSL upgrade](scheduling.md#upgrade-an-installed-service) for schema 29. Any normal database-opening command may migrate it. Plan a quiet interval outside the nightly search and morning delivery. Let any active run finish and close other clients. Check the service log privately before stopping it. On another installation, update its checkout only after saving unrelated edits and taking the database backup.
+These deployment and rollback steps describe the schema 26 outreach release only. Use the [WSL upgrade](scheduling.md#upgrade-an-installed-service) for schema 30. Any normal database-opening command may migrate it. Plan a quiet interval outside the nightly search and morning delivery. Let any active run finish and close other clients. Check the service log privately before stopping it. On another installation, update its checkout only after saving unrelated edits and taking the database backup.
 
 Run in the repository root. Keep the backup path and release commit. The backup uses SQLite's online backup API and refuses to replace an existing file. The read-only source must already exist.
 

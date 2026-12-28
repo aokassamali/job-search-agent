@@ -432,7 +432,7 @@ def test_upgrade_keeps_old_applications_and_rolls_back(database, postings, versi
     initialize_db(database)
     with connect_db(database) as db:
         stamp, = db.execute("SELECT stamp FROM followup_upgrade").fetchone()
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 29
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 30
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
     initialize_db(database)
     with connect_db(database) as db:

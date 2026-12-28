@@ -7,6 +7,7 @@ import re
 from jobagent.pipeline.contact_fields import email as valid_email, handles
 from jobagent.pipeline.professional import (BAIN, BERKELEY, affiliation_key, affiliation_names, areas,
                                             company, contains, opening, position, profile, rows, text, topics)
+from jobagent.pipeline.recruiters import recruiter_evidence
 from jobagent.providers.contacts import EMAIL, PROFILE, SEARCH
 
 WEIGHTS = {"team": 30, "function": 20, "hiring": 15, "shared": 15, "evidence": 10, "question": 10}
@@ -15,6 +16,9 @@ SENIOR = re.compile(r"\b(general manager|gm|[es]?vp|vice[ -]president|head|manag
 PEER = re.compile(r"\b(senior|sr|lead|staff|principal)\b", re.I)
 JUNIOR = re.compile(r"\b(junior|jr|entry[ -]level|associate|analyst|coordinator|specialist|intern|trainee)\b", re.I)
 RECRUIT = re.compile(r"\b(recruit\w*|talent acquisition|talent partner)\b", re.I)
+AGENCY_RECRUITER = re.compile(r"\b(?:recruiter|recruit(?:ment|ing) consultant)\b", re.I)
+AGENCY_QUESTION = "Ask who the employer is and what they need first."
+ABROAD = "May be based outside the US."
 EXEC = re.compile(r"\b(founder|cofounder|ceo|chief executive|(?<!vice )(?<!vice-)president|owner)\b", re.I)
 PERSONAL_MAIL = {"gmail", "icloud", "proton", "protonmail", "hotmail", "outlook",
                  "aol", "live", "yahoo", "mail", "fastmail", "gmx"}
@@ -46,8 +50,11 @@ class Contact:
 
 def opening_key(row):
     data = dict(row)
-    return sha256("\0".join(str(data.get(key) or "") for key in
-                             ("url", "company", "title", "raw_text", "posted_at")).encode()).hexdigest()
+    fields = [str(data.get(k) or "") for k in ("url", "company", "title", "raw_text", "posted_at")]
+    # Older direct-employer recommendations do not establish agency coverage.
+    if recruiter_evidence(data.get("company") or "", data.get("raw_text") or "") is not None:
+        fields.append("agency")
+    return sha256("\0".join(fields).encode()).hexdigest()
 
 
 def work_email(output, url, employer):
@@ -100,6 +107,13 @@ def points(**fractions):
     return result
 
 
+def question(context):
+    if context["agency"]:
+        return AGENCY_QUESTION
+    topic = next(iter(context["topics"]), context["discipline"]) or "the role"
+    return f"Ask which {topic} problem the new hire would tackle first."
+
+
 def evaluate(url, positions, context, affiliations, stamp, opening_url):
     """Never combine a name, employer and job from different incomplete records."""
     family = context["discipline"]
@@ -117,6 +131,9 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     best = max(complete, key=lambda x: (x.explicit, bool(x.team), len(x.role)))
     role, name = best.role, best.name
     manager = name.casefold() == context["manager"].casefold()
+    countries = {p.country for p in positions}
+    if "abroad" in countries and "us" not in countries and not manager:
+        return None, "based outside the US"
     recruiter = bool(RECRUIT.search(role))
     title = context["title"]
     junior = JUNIOR.search(title) and not (PEER.search(title) or LEAD.search(title) or SENIOR.search(title))
@@ -129,6 +146,8 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     detail = " ".join(f"{p.role} {p.team}" for p in complete)
     precise = contains(detail, focus) or bool(focus == "experimentation" and focus in topics(detail))
     relevant = bool(family and family in areas(detail))
+    if context["agency"] and (not relevant or not AGENCY_RECRUITER.search(role)):
+        return None, "no specialist recruiter at the agency"
     specified = context["team"] or context["product"]
     if any(areas(p.role) and family not in areas(p.role) and not contains(p.team, family)
            and not (recruiter and precise) for p in complete):
@@ -187,15 +206,31 @@ def evaluate(url, positions, context, affiliations, stamp, opening_url):
     note = f"{category.capitalize()} · {why}" + ("" if manager else " · hiring responsibility unconfirmed")
     if not specified and category == "relevant team member":
         note += " · Team unconfirmed."
-    topic = next(iter(context["topics"]), family) or "the role"
-    angle = f"Ask which {topic} problem the new hire would tackle first."
+    angle = question(context)
     return Contact(note, url, name, role, angle=angle, category=category, employer=context["company"],
                    sources=" + ".join(dict.fromkeys(p.source for p in complete)),
                    shared=shared, evidence=evidence_rows, breakdown=score), ""
 
 
-def research(directory, row, blocked):
+def _poster_contact(directory, row, ctx, poster):
+    url = poster["profile"]
+    note = "Posted this job on LinkedIn."
+    output = directory.read(EMAIL, url=url)
+    records = rows(output)
+    accounts = {handle for item in records for handle in handles(item, url)}
+    if any(position(item, "Monid email").country == "abroad" for item in records
+           if profile(item) == url or (len(records) == 1 and not profile(item))):
+        note += " " + ABROAD
+    return Contact(note, url, poster["name"], poster["role"], category="job poster",
+                   sources="LinkedIn", employer=ctx["company"], angle=question(ctx),
+                   email=work_email(output, url, ctx["company"]), opening_key=opening_key(row),
+                   x=next(iter(accounts)) if len(accounts) == 1 else "")
+
+
+def research(directory, row, blocked, *, poster=None):
     ctx = opening(row)
+    if poster:
+        return _poster_contact(directory, row, ctx, poster)
     employer, family = ctx["company"], ctx["discipline"]
     if not company(employer) or not re.fullmatch(r"[\w .,&'’()+-]{2,90}", employer):
         return Contact("Could not identify the employer.")
@@ -253,6 +288,7 @@ def research(directory, row, blocked):
                 reasons.add("conflicting identities")
                 del candidates[url]
     ranked = []
+    key = opening_key(row)
     groups = {}
     for url in candidates:
         choice, reason = assess(url)
@@ -260,12 +296,14 @@ def research(directory, row, blocked):
             warnings = []
             if choice.category == "senior leader":
                 warnings.append("May be too senior for this role.")
+            if any(p.country == "abroad" for p in candidates[url]):
+                warnings.append(ABROAD)
             states = {p.state for p in candidates[url] if p.state}
             if ctx["state"] and len(states) == 1 and ctx["state"] not in states:
                 warnings.append(f"Based in {states.pop()}. The job is in {ctx['state']}.")
-            groups[url] = {"confirmed hiring manager": -1, "general recruiter": 3}.get(choice.category, len(warnings))
+            groups[url] = {"confirmed hiring manager": -1, "general recruiter": 4}.get(choice.category, len(warnings))
             note = " · ".join([choice.note, *warnings])
-            ranked.append(replace(choice, note=note, opening_key=opening_key(row)))
+            ranked.append(replace(choice, note=note, opening_key=key))
         else:
             reasons.add(reason)
     ranked.sort(key=lambda c: (groups[c.profile], -sum(c.breakdown.values()), c.profile))

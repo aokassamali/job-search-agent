@@ -103,7 +103,7 @@ def test_legacy_403_recovers_in_preview_without_rescoring_or_consuming_a_pick(da
                           years_required=None, reason="fixture", evidence=[], flags=[], assessment={"criteria_version": 2}))
     with connect_db(database) as db:
         db.execute("INSERT INTO himalayas_listings VALUES (?,1)", (guid,))
-        db.execute("INSERT INTO job_availability VALUES(1,?,'unverified','HTTP 403',?,?,?)",
+        db.execute("INSERT INTO job_availability VALUES(1,?,'unverified','HTTP 403',?,?,?,NULL)",
                    (guid, guid, stamp - 60, stamp + 3540))
         original = db.execute("SELECT * FROM job_scores").fetchall()
     calls = []
@@ -330,7 +330,7 @@ def test_known_older_opening_overrules_recent_update_and_active_cache(database, 
         assert save_job_score(database, i, "fixture", dict(track="da", fit=8, work_alignment=7, work_mode="remote",
                               years_required=None, reason="fixture", evidence=[], flags=[]))
     with connect_db(database) as db:
-        db.execute("INSERT INTO job_availability SELECT id,url,'active','fixture',url,?,? FROM jobs",
+        db.execute("INSERT INTO job_availability SELECT id,url,'active','fixture',url,?,?,NULL FROM jobs",
                    (stamp - 60, stamp + 600))
         scores = db.execute("SELECT * FROM job_scores").fetchall()
     monkeypatch.setattr(availability, "probe", lambda *a: pytest.fail("unexpected network request"))

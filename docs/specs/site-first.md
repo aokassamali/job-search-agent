@@ -240,6 +240,31 @@ Site 4m, approved 2026-12-26. Three changes, with no change to the scorer, its p
 - Remove the "corporate development" discovery phrase, since those results would now be discarded.
 - For jobs that remain, add one **Check first** notice when a large part of the work is investor relations or M&A: "A large part of this job is investor relations." or the same with "mergers and acquisitions", with a quote from the posting. A large part means a duties heading that names it with a share of at least 25%, a duties heading that names it followed by at least two duties, or at least three separate duties that name it. Ignore the company description, benefits and preferred qualifications. The notice leaves room for all three requirement checks and does not change scores or order.
 
+### Job posters, recruiter jobs and people abroad
+
+Site 4n, approved 2026-12-27. The scorer, saved scores, pick order and request caps do not change.
+
+**1. The person who posted the job.**
+
+- The link check already opens public LinkedIn job pages. When that page has a "message the recruiter" section with one person, read the name, the `/in/` profile link and, when shown, the title. Make no extra request. A blocked, failed or changed page gives no poster and does not affect the link status.
+- Treat the page as untrusted. Accept the poster only from an active result on `www.linkedin.com/jobs/view/`, from that section alone, through the existing name and profile checks. Several different people in the section means no poster. Names with accents are valid and their percent-encoded profile links must work.
+- Save the poster with the link check for the exact job URL. A later check of the same URL that cannot read the page keeps it. A changed URL drops it. Delete posters on the schedule for untouched suggestions.
+- The poster is the first contact, in the category "job poster", with the note "Posted this job on LinkedIn." Skip the people searches. Still make the one email lookup within its cap. A poster found after a contact was already saved replaces an untouched suggestion.
+- One person can be the poster of several jobs. The rule that hides people already suggested for another job does not apply to posters. If the owner already contacted them about another job, show them with "You already contacted this person about another job." A person the owner dismissed for this job stays dismissed.
+
+**2. Jobs posted by a recruiter.**
+
+- Detect these with the same rule as the recruiter notice. Extend that rule to an agency "partnering with", "partnered with" or "working with" a described business "to hire" a role, in third person as well as first person. Ordinary partnerships that hire nobody stay out.
+- Without a poster, suggest only a recruiter or recruitment consultant at the agency who covers the job's function. Never call an agency employee a likely direct manager or team member. With no such person, suggest nobody.
+- For every recruiter job, the opening question is "Ask who the employer is and what they need first."
+
+**3. People outside the US.**
+
+- Classify a provider location as US, abroad or unknown. Recognize countries generally, and large cities that profiles list without a country. Keep this list for contacts only, so job filters do not change.
+- Leave out a person who is abroad. When provider rows disagree, keep them as a weaker match with the note "May be based outside the US." A job poster or a named hiring manager stays, with the same note. An unknown location is still not a weakness.
+
+**4. Slow email lookups.** The provider can take more than 20 seconds the first time it looks a person up. Allow 60 seconds for the email run and its status checks. Other waits stay as they are. The morning notice still goes out after at most 60 seconds, and a lookup in progress still finishes and saves.
+
 ### Follow-ups and outcomes
 
 An application is in one of three stages. The site works out the first two from dates, so the owner never has to answer "How did it end?".
@@ -460,6 +485,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4k | Nightly backups | `pytest tests/test_backups.py` covers one copy per day, catching up, interrupted and failed copies, keeping seven, another database, links, a save during a copy, the Today line and a full restore including a missing data folder. On the owner's PC, restore the first real copy to a private folder and compare every table |
 | 4l | Contacts that show up | `pytest tests/test_contacts.py tests/test_contact_contracts.py tests/test_contact_ranking.py` covers a slow run, the unchanged short waits and caps, both date spellings, unfinished jobs and degrees, past employers with aliases, near-miss names, malformed entries and an unchanged scorer input. `tests/contact_scenarios.py` keeps its totals. On the owner's PC, replay one saved search and confirm a suggested person |
 | 4m | Contacts at the right level and deal-focused jobs | `pytest tests/test_contacts.py tests/test_contact_ranking.py tests/test_filters.py tests/test_notes.py` or the matching files cover levels, places, weak matches, older picks, the title rule and its exceptions, unchanged delivered jobs and the notice. `tests/contact_scenarios.py` keeps zero false suggestions. Replay the title rule on the owner's PC |
+| 4n | Job posters, recruiter jobs and people abroad | `pytest tests/test_contacts.py tests/test_contact_ranking.py tests/test_notes.py` and the availability tests cover the poster section, hostile and changed pages, one poster on several jobs, recruiter jobs with and without a poster, places abroad and a slow email run. `tests/contact_scenarios.py` keeps zero false suggestions. Read one real posting on the owner's PC |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

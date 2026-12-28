@@ -232,3 +232,22 @@ def test_schema_14_upgrades_preserving_regular_receipts(database, postings):
         assert db.execute("SELECT job_id,discord_message_id FROM picks").fetchall() == [(job_id, "9876")]
         assert db.execute("SELECT * FROM stretch_picks").fetchall() == []
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_schema_29_gains_only_nullable_poster(database, suggestions):
+    def contents(db):
+        return {name: db.execute(f'SELECT * FROM "{name}" ORDER BY rowid').fetchall()
+                for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    with connect_db(database) as db:
+        db.execute("ALTER TABLE job_availability DROP COLUMN poster")
+        db.execute("PRAGMA user_version=29")
+        before = contents(db)
+        assert before["job_availability"] and before["contact_cache"]
+    initialize_db(database)
+    initialize_db(database)
+    with connect_db(database) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (30,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        before["job_availability"] = [(*row, None) for row in before["job_availability"]]
+        assert contents(db) == before

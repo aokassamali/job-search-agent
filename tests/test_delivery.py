@@ -398,7 +398,7 @@ def test_upgrade_keeps_delivery_and_owner_history(database, postings, version):
     assert applications.history(database) == history and len(history) == 1
     assert card_job(database, 111) == 1 and card_job(database, 333) == 3
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (29,)
+        assert db.execute("PRAGMA user_version").fetchone() == (30,)
         assert db.execute("SELECT job_id,rank,delivered_at FROM picks ORDER BY rank").fetchall() == [
             (1, 1, str(DAY)), (2, 2, None)]
         assert db.execute("SELECT job_id,rank,delivered_at FROM stretch_picks").fetchall() == [
@@ -437,3 +437,42 @@ def test_notice_counts_three_picks_and_one_stretch_separately(morning, add):
         add(i, fit=6 if i == 4 else 7)
     assert tick()
     assert channel.posts[0].content.startswith("<@101> 3 jobs and 1 stretch are ready.")
+
+
+def test_poster_email_finishes_and_saves_after_morning_notice(database, morning, add, monkeypatch):
+    from jobagent import scheduler
+    from jobagent.pipeline import availability
+    from jobagent.providers.contacts import EMAIL
+
+    assert scheduler.CONTACT_WAIT == 60
+    monkeypatch.setattr(scheduler, "CONTACT_WAIT", .1)
+    tick, channel = morning
+    add()
+    poster = dict(name="Mira Example", profile="https://www.linkedin.com/in/mira-example", role="")
+    monkeypatch.setattr(availability, "probe", lambda url, *args:
+                        availability.Availability("active", "test", url, poster=poster))
+    started, sent = Event(), Event()
+    original = channel.send
+
+    def slow(self, kind, **kwargs):
+        assert kind == EMAIL and kwargs == {"url": poster["profile"]}
+        started.set()
+        assert sent.wait(3)
+        return {"verified": True, "workEmail": "mira@privatecompany1.example"}
+
+    async def send(**kwargs):
+        assert started.is_set()
+        post = await original(**kwargs)
+        sent.set()
+        return post
+
+    # The scheduler's clock and the contact worker's clock share this fictional morning.
+    research = contacts.research
+    monkeypatch.setattr(contacts, "research", lambda path, ids, zone: research(path, ids, zone, clock=lambda: NOW))
+    monkeypatch.setattr(contacts.Directory, "read", slow)
+    monkeypatch.setattr(channel, "send", send)
+    assert tick() and sent.is_set()
+    assert "TimeoutError" in read_stages(database, DAY)["contacts"].error
+    with connect_db(database) as db:
+        assert db.execute("SELECT json_extract(card,'$.email') FROM contact_openings").fetchone() == (
+            "mira@privatecompany1.example",)

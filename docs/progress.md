@@ -1079,3 +1079,42 @@ The title screen runs before scoring and at selection. It covers pending picks a
 **Review.** A read-only replay on the owner's PC matched the intended titles and no others. The notice appeared only on postings with a large investor relations section. A replay with invented people put a local manager ahead of a distant or more senior person. All 2,557 tests passed again.
 
 **Live.** Running on the owner's PC since 2026-12-26. Record counts stayed the same. Every page opened without errors. The first nightly run with these rules is 2026-12-27.
+
+## Site 4n
+
+**Job posters, recruiter jobs and people abroad, 2026-12-27.** Schema 30 adds a nullable poster to the link check. The existing LinkedIn response can supply one person. A failed check of the same URL keeps the original expiry. A new URL drops the poster. The upgrade from 29 kept every other row and value. Tests restored backups from both versions. The WSL upgrade also checks the counts for link checks and contact cards.
+
+The poster takes priority over cached suggestions. Both people searches are skipped. One capped email lookup can still run. A poster can appear on several jobs. The site and Discord flag earlier contact elsewhere. A dismissal applies to that job. Cleanup removes the profile URL and keeps a hash for matching the dismissal.
+
+The recruiter notice and the contact search use the same evidence. Without a poster, only an agency recruiter or recruitment consultant covering the function qualifies. The card asks who the employer is and what they need first. People abroad are left out. Conflicting US evidence, named managers and posters get a warning instead. Job location filters, scoring, pick order and caps are unchanged.
+
+Monid email runs and status checks get 60 seconds each. Other waits are unchanged. A test held the email result until the morning notice went out. The worker then saved the address.
+
+**Fictional replay.** All 25 suggestions were useful. There were zero false suggestions and zero duplicates. All 24 answerable jobs kept their preferred choice. The other 16 had no suggestion. The 40 cases used 116 simulated calls.
+
+**Existing tests changed.** These names refer to the original tests.
+
+| Test or fixture | Reason |
+| --- | --- |
+| `test_upgrade_preserves_old_applied_and_resolved_destination` | Give the old link check a null poster. |
+| `test_score_pass_explains_cached_outcome_without_rechecking_or_leaking_text` | Give the cached checks null posters. |
+| `test_recent_review_uses_current_shortfall_not_one_day_and_makes_no_calls` | Give the unverified check a null poster. |
+| `test_legacy_403_recovers_in_preview_without_rescoring_or_consuming_a_pick` | Give the blocked check a null poster. |
+| `test_known_older_opening_overrules_recent_update_and_active_cache` | Give the active checks null posters. |
+| `test_no_returning_pass_leaves_three_fresh_seats` | Give the closed check a null poster. |
+| `test_unshown_eligible_examples_only_no_repeat_or_extra_search` | Give the closed check a null poster. |
+| `test_only_visible_undecided_jobs_can_upgrade` | Give the blocked checks null posters. |
+| `test_decision_during_close_match_inference_wins` | Give the closed checks null posters. |
+| `suggestions` and `delivered` fixtures | Keep the existing people searches by using null posters. |
+| `test_upgrade_keeps_delivery_and_owner_history` | Expect schema 30 after the delivery upgrade. |
+| `test_upgrade_keeps_old_applications_and_rolls_back` | Expect schema 30 after the application upgrade. |
+| `test_schema_28_preserves_history_and_rolls_back_all_changes` | Expect schema 30 after the card upgrade. |
+| `test_upgrade_from_26_to_29` | Renamed to `test_upgrade_from_26_to_30`. Verify the new version and both added table counts. |
+| `test_other_supported_schemas_and_growth` and the `install` fixture | Exercise version 29 without the poster column. Keep the current version case. |
+| `test_loss_or_changed_application_count_blocks_restart` | Confirm that a failed verification leaves schema 30 in place. |
+
+**Hand checks deferred.** Read one real public LinkedIn posting on the owner’s PC. Check live provider timing and real sockets there. This session used only offline fixtures. No service or owner database was changed.
+
+**Verification.** The affected run passed 979 tests. The final focused run passed 348. The full suite ran once. All 2,642 tests passed with five existing deprecation warnings for `audioop` and `fork()`. Each test command ran separately under `nice -n 19 ionice -c3`. Temporary pipes handled event loop wakeups and local HTTP fixtures. `git diff --check` passed.
+
+**Review.** The new reader found the poster on two real LinkedIn postings on the owner's PC. A rehearsal upgrade on a database copy changed no existing value. Recruiter detection over 2,454 recent postings gained one correct match and lost none. All 2,642 tests passed again.

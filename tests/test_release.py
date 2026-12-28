@@ -217,7 +217,7 @@ def test_no_returning_pass_leaves_three_fresh_seats(database, config, sample_dat
     add(7, days=6)
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET raw_text='Required qualifications\nActive CPA license.' WHERE id=6")
-        db.execute("INSERT INTO job_availability SELECT id,url,'closed','fixture',url,0,? FROM jobs WHERE id=7",
+        db.execute("INSERT INTO job_availability SELECT id,url,'closed','fixture',url,0,?,NULL FROM jobs WHERE id=7",
                    (NOW.timestamp()+300,))
     assert release_undecided(database, yes=True) == 4
     result, calls = score(database, config, sample_data, {5:(8, 6, .6), 6:(9, 9, .9)}, all_eligible=True)

@@ -24,6 +24,7 @@ from jobagent.pipeline.matching import Requirements
 from jobagent.pipeline.qualifications import (
     clearance_check, degree_warning, document_gap, documented_degree, documented_years, missing_ownership, uncertain_credential,
 )
+from jobagent.pipeline.recruiters import recruiter_evidence
 from jobagent.pipeline.review_sections import _heading
 from jobagent.pipeline.selection import load_filter_policy, verified_near_misses, selection_rules
 from jobagent.pipeline.triage import _load_settings, load_profile
@@ -235,45 +236,6 @@ def rules(text, profile, quiet_tools=frozenset()):
     return [dict(line=line) for line in main[:6]], warnings
 
 
-_AGENCY = re.compile(
-    r"\b(?:staffing|recruitment|recruiting|recruiters|resourcing)(?: (?:agency|group|services|solutions|partners))?"
-    r"(?:,? (?:inc|llc|ltd|corp)\.?)?$", re.I,
-)
-_AGENCY_DESCRIPTION = re.compile(
-    r"(?:an?|the) (?:(?!(?:of|for|with|to|by) )[\w-]{1,32} ){0,5}"
-    r"(?:recruitment|recruiting|staffing|executive search) (?:agency|firm|company|consultancy)\b"
-)
-_EMPLOYER = r"an? (?:[\w-]{1,32} ){0,5}(?:company|firm|startup|organization|business)"
-_ASIDE = r"(?:, [^,.!?]{1,80},)?"
-# Require a role or an invitation to join when a consulting project could fit the wording.
-_CANDIDATE = r"an? (?:[\w-]{1,32} ){0,5}(?:analyst|scientist|engineer|developer|manager|[\w-]{1,32} to join)"
-_HIRING = rf"(?:hiring|(?:seeking|looking for) {_CANDIDATE})"
-_CLIENT = re.compile(
-    r"\b(?:our client is(?! not\b)|"
-    rf"our client{_ASIDE} (?:seeks|needs|is (?:seeking|hiring|looking for))|"
-    rf"my client{_ASIDE} (?:is {_HIRING}|(?:seeks|needs) {_CANDIDATE})|"
-    r"(?:on behalf of|(?:hiring|recruiting) for) (?:our|a) client|"
-    r"partnering with our client to (?:hire|recruit)|"
-    rf"(?:hiring|recruiting) for (?:[\w-]{{1,32}} ){{1,8}}on behalf of {_EMPLOYER}|"
-    rf"we(?:['’]re| are) (?:partner(?:ed|ing) with {_EMPLOYER}|"
-    rf"working with {_EMPLOYER},? (?:to hire|{_HIRING})))\b", re.I,
-)
-
-
-def _recruiter_sentence(company, text):
-    name = " ".join(company.split()).casefold()
-    description = ""
-    for paragraph in text.splitlines():
-        for sentence in _SENTENCE.split(paragraph):
-            line = " ".join(_clean(sentence).split())
-            if _CLIENT.search(line):
-                return line
-            subject, _, about = line.casefold().partition(" is ")
-            if not description and subject == name and _AGENCY_DESCRIPTION.match(about):
-                description = line
-    return description
-
-
 _DEALS = re.compile(r"\b(investor relations)\b|\b(?:m\s*&\s*a|mergers (?:and|&) acquisitions)\b", re.I)
 _SHARE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%")
 _COMPANY_SECTION = re.compile(r"^(?:company (?:overview|description|profile)|our company|about the business)\b", re.I)
@@ -338,10 +300,10 @@ def posting_notes(company, text, unconfirmed):
     if unconfirmed:
         notices.append(dict(line="We couldn't confirm this is still open"))
     message = "Posted by a recruiter. Ask who the employer is before you apply."
-    sentence = _recruiter_sentence(company, text)
-    if sentence and (quote := posting_quote(sentence, " ".join(text.split()))):
+    quote = recruiter_evidence(company, text)
+    if quote:
         notices.append(dict(line=message, note=f"“{quote}”"))
-    elif _AGENCY.search(company.strip()):
+    elif quote is not None:
         notices.append(dict(line=message))
     if deal := _deal_notice(text):
         topic, line = deal

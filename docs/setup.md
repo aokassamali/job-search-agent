@@ -50,7 +50,9 @@ The default daily limit stays at three. Each pick must meet the work, fit, eligi
 
 Date-only postings use midnight in the configured time zone and are labeled. First discovery and Himalayas updates do not prove when a job was posted. Outreach statistics still use the seven-day window at application. The optional final reviewer can break ties at equal match odds within one window. Existing delivered ranks stay stable. A night with just older matches can use more of the existing discovery budget. None of the source caps change.
 
-For optional contact research, add Monid or Exa keys to the WSL environment file and restart the service. The [contact guide](discord.md#private-contact-research) covers usage limits, which job information leaves WSL, and how to record outreach.
+The job poster can appear without a key. Schema 30 saves the poster with the link check for up to seven days. The agent reads the public LinkedIn job page it already opened. It skips people searches for a poster. A capped Monid email lookup can take 60 seconds per run or status check. The morning notice still waits at most 60 seconds.
+
+For optional provider searches, add Monid or Exa keys to the WSL environment file and restart the service. The [contact guide](discord.md#private-contact-research) covers usage limits, which job information leaves WSL, and how to record outreach.
 
 ## Track applications
 
@@ -72,7 +74,7 @@ Open the complete link once in the browser you use for Discord links. The browse
 
 On **Today**, open a pick to see pay, posting age, work and fit, the scorer and the saved description. **Main requirements** quotes up to six required lines or, when there are none, duties. **Check first** flags up to three issues with credentials, years, absent required tools or ownership. An uncertain credential prompts you to check whether it is required. A separate **Stretch** can appear beside the picks. Open the employer page or posting to apply yourself. **I applied**, **Later** and **Skip** advance to the next job. Use **Undo** in the confirmation to reverse the last decision while it is still safe. Earlier undecided jobs stay available for 14 days, including jobs marked **Later**.
 
-The contact card shows the evidence for a suggestion. Copy the address, check the profile and write and send any message yourself. **I reached out** records LinkedIn, Email or X and starts the existing follow-up timer. Use **Add someone** when you find a person independently. The notice for due follow-ups opens Applied.
+The contact card shows the evidence for a suggestion. The same poster can appear on several jobs. A warning flags previous contact. The agent skips people abroad unless they posted the job, are the named hiring manager or have conflicting US location evidence. The card flags these exceptions. Copy the address, check the profile and write and send any message yourself. **I reached out** records LinkedIn, Email or X and starts the existing follow-up timer. Use **Add someone** when you find a person independently. The notice for due follow-ups opens Applied.
 
 Use **Log an application** on **Applied** to paste posting links. Search by company, title or person and open a job for its history and contact card. **Find a contact** checks eligible postings. **People** lists conversations and follow-ups. You send each message yourself.
 
@@ -285,7 +287,7 @@ The supplied `selection.unconfirmed` settings in `config.yaml` let a regular pic
 
 In both notes modes, **We couldn't confirm this is still open** comes first under **Check first**. Use **Open posting** to check the original link. An undecided pick stays in **Still to decide** during the usual 14-day window unless it closes. A successful check clears the warning.
 
-If the posting describes hiring for a client, Today shows **Posted by a recruiter. Ask who the employer is before you apply.** It quotes the relevant sentence. A staffing or recruitment company name alone triggers the same reminder without a quote. The agent cannot check an unnamed employer against your exclusion list. The reminder leaves scores and ranking unchanged.
+If the posting describes hiring for a client, Today shows **Posted by a recruiter. Ask who the employer is before you apply.** It quotes the relevant sentence. This includes an agency working with a business to hire someone. Ordinary partnerships do not count. Without a poster, the agent only suggests a recruiter or recruitment consultant at the agency who covers the role. A staffing or recruitment company name alone triggers the same reminder without a quote. The agent cannot check an unnamed employer against your exclusion list. The reminder leaves scores and ranking unchanged.
 
 Today also quotes the posting when investor relations or mergers and acquisitions make up a large part of the job. A duties heading must name that work and give it at least 25% or list two duties. Three separate duties naming the work also qualify. These notices leave room for all three requirement checks.
 

@@ -236,7 +236,7 @@ def seed(path, *, now=None):
                 db.execute("""INSERT INTO picks(job_id,pick_date,rank,track,score_revision,delivered_at)
                               VALUES(?,?,?,?,?,?)""",
                            (job, day, job if age == 0 else 1, track, SCORE_REVISION, delivered.isoformat()))
-            db.execute("INSERT INTO job_availability VALUES(?,?,'active','demo',?,?,?)",
+            db.execute("INSERT INTO job_availability VALUES(?,?,'active','demo',?,?,?,NULL)",
                        (job, url, url, now.timestamp(), now.timestamp() + 86400))
             if job == 4:
                 db.execute("INSERT INTO feedback(job_id,action,created_at) VALUES(4,'later',?)", (delivered.isoformat(),))

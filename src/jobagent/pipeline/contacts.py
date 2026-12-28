@@ -21,7 +21,7 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False, excluded=ex
     db.row_factory = sqlite3.Row
     if manual:
         row = db.execute("""
-            SELECT j.*,p.track,a.status,a.retry_after FROM jobs j
+            SELECT j.*,p.track,a.status,a.retry_after,a.poster,a.checked_at AS link_checked FROM jobs j
             LEFT JOIN picks p ON p.job_id=j.id
             LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
             WHERE j.id=? AND EXISTS(SELECT 1 FROM application_links WHERE job_id=j.id)
@@ -31,7 +31,7 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False, excluded=ex
         """, (job_id, now.timestamp())).fetchone()
     else:
         row = db.execute("""
-            SELECT j.*,p.track,a.status,a.retry_after
+            SELECT j.*,p.track,a.status,a.retry_after,a.poster,a.checked_at AS link_checked
             FROM picks p JOIN jobs j ON j.id=p.job_id
             JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
             WHERE p.job_id=? AND p.delivered_at IS NOT NULL AND p.score_revision=?
@@ -43,14 +43,57 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False, excluded=ex
     if excluded.check(row["company"], row["title"], row["raw_text"]).excluded or outreach.terminal(db, row["id"]):
         return None
     if refresh and (row["retry_after"] is None or row["retry_after"] <= now.timestamp()):
-        return row if availability.cached_check(db, row, now) == "active" else None
+        if availability.cached_check(db, row, now) != "active":
+            return None
+        # Read the evidence saved by this check, including a newly visible poster.
+        return _eligible(db, job_id, now, zone, manual=manual, excluded=excluded)
     return row if row["status"] == "active" else None
 
 
 def _lookup(path, job_id, directory, zone):
     result = _provider_result(path, job_id, directory, zone)
     with connect_db(path, read_only=True) as db:
-        return contact_cards.overrides(db, result)
+        return contact_cards.overrides(db, job_id, result)
+
+
+def _poster(row, now):
+    if not row["poster"]:
+        return None
+    person = json.loads(row["poster"])
+    if person.get("found_at", row["link_checked"]) <= now.timestamp() - 7 * 86400:
+        return None
+    return person
+
+
+def _search_plan(db, row, now, prior, dismissed):
+    contacted = {r[0] for r in db.execute("SELECT profile FROM contact_cache WHERE contacted_at IS NOT NULL")}
+    suppressed = contacted | outreach.excluded(db, row["id"])
+    if dismissed:
+        suppressed.add(dismissed)
+    changed = False
+    if prior and prior.category != "job poster":
+        choices = [p for p in prior.choices() if p.profile not in suppressed]
+        if not prior.profile:
+            return prior, None, False
+        if not choices:
+            return Contact("You already reviewed or contacted these people."), None, False
+        changed = any(p.opening_key != opening_key(row) for p in choices)
+        if not changed:
+            return replace(choices[0], alternatives=[asdict(p) for p in choices[1:]]), None, False
+    # A correction may prompt a Monid replacement. It never buys another Exa search.
+    correction = db.execute("""SELECT 1 FROM contact_feedback f JOIN contact_openings o ON o.id=f.link
+        WHERE o.job_id=? AND o.state='dismissed' AND f.stamp>?""",
+                            (row["id"], int(now.timestamp()) - 86400)).fetchone()
+    blocked = suppressed | {r[0] for r in db.execute("""
+        SELECT profile FROM contact_cache WHERE job_id!=? AND (contacted_at IS NOT NULL OR retry_after>?)
+    """, (row["id"], now.timestamp()))}
+    blocked.update(r[0] for r in db.execute("""SELECT p.profile FROM contact_openings o
+        JOIN contact_people p ON o.person=p.id WHERE o.job_id!=? AND o.state='reviewed'
+        AND o.suggested>?""", (row["id"], int(now.timestamp()) - 7*86400)))
+    for raw, in db.execute("SELECT result FROM contact_cache WHERE job_id!=? AND retry_after>?",
+                           (row["id"], now.timestamp())):
+        blocked.update(p.profile for p in Contact(**json.loads(raw)).choices())
+    return None, blocked, changed or bool(correction)
 
 
 def _provider_result(path, job_id, directory, zone):
@@ -61,40 +104,29 @@ def _provider_result(path, job_id, directory, zone):
         if row is None:
             return Contact("The opening must be confirmed active. Main picks have no age limit. Pasted jobs must be at most seven days old.")
         saved = db.execute("SELECT * FROM contact_cache WHERE job_id=?", (row["id"],)).fetchone()
-        contacted = {r[0] for r in db.execute("SELECT profile FROM contact_cache WHERE contacted_at IS NOT NULL")}
-        suppressed = contacted | outreach.excluded(db, row["id"])
-        if saved and saved["profile"] in contacted:
+        poster = _poster(row, now)
+        dismissed = None
+        if poster and contact_cards.dismissed_poster(db, job_id, poster["profile"]):
+            dismissed, poster = poster["profile"], None
+        if poster and poster["profile"] in outreach.excluded(db, job_id, poster=True):
+            return Contact("You already reviewed or contacted this person.")
+        if saved and saved["contacted_at"] is not None:
             return Contact("You already marked this person as contacted.")
-        changed = False
-        if saved and now.timestamp() < saved["retry_after"]:
-            prior = Contact(**json.loads(saved["result"]))
-            choices = [p for p in prior.choices() if p.profile not in suppressed]
-            if not prior.profile:
+        prior = Contact(**json.loads(saved["result"])) if saved and now.timestamp() < saved["retry_after"] else None
+        if poster:
+            if (prior and prior.category == "job poster" and prior.opening_key == opening_key(row)
+                    and all(getattr(prior, key) == poster[key] for key in ("profile", "name", "role"))):
                 return prior
-            if not choices:
-                return Contact("You already reviewed or contacted these people.")
-            changed = any(p.opening_key != opening_key(row) for p in choices)
-            if not changed:
-                return replace(choices[0], alternatives=[asdict(p) for p in choices[1:]])
-        # A correction may prompt a Monid replacement. It never buys another Exa search.
-        correction = db.execute("""SELECT 1 FROM contact_feedback f JOIN contact_openings o ON o.id=f.link
-            WHERE o.job_id=? AND o.state='dismissed' AND f.stamp>?""",
-                                (row["id"], int(now.timestamp()) - 86400)).fetchone()
-        blocked = suppressed | {r[0] for r in db.execute("""
-            SELECT profile FROM contact_cache WHERE job_id!=? AND (contacted_at IS NOT NULL OR retry_after>?)
-        """, (row["id"], now.timestamp()))}
-        blocked.update(r[0] for r in db.execute("""SELECT p.profile FROM contact_openings o
-            JOIN contact_people p ON o.person=p.id WHERE o.job_id!=? AND o.state='reviewed'
-            AND o.suggested>?""", (row["id"], int(now.timestamp()) - 7*86400)))
-        for raw, in db.execute("SELECT result FROM contact_cache WHERE job_id!=? AND retry_after>?",
-                               (row["id"], now.timestamp())):
-            blocked.update(p.profile for p in Contact(**json.loads(raw)).choices())
-    if not configured():
+            blocked = set()
+        else:
+            cached, blocked, directory.replacement = _search_plan(db, row, now, prior, dismissed)
+            if cached:
+                return cached
+    if not poster and not configured():
         return Contact("No contact provider configured in the service.")
     directory.notes.clear()
     try:
-        directory.replacement = changed or bool(correction)
-        result = _research(directory, row, blocked)
+        result = _research(directory, row, blocked, poster=poster)
     except (ValueError, AttributeError, TypeError, KeyError, IndexError):
         result = Contact("Could not validate provider data.")
         directory.notes.append("unexpected response")
@@ -105,7 +137,7 @@ def _provider_result(path, job_id, directory, zone):
     with connect_db(path) as db:
         db.execute("BEGIN IMMEDIATE")
         checked = _eligible(db, job_id, now, zone, manual=directory.manual)
-        if not checked or any(row[k] != checked[k] for k in ("url", "company", "title", "raw_text")):
+        if not checked or any(row[k] != checked[k] for k in ("url", "company", "title", "raw_text", "poster")):
             return Contact("This job is no longer eligible for outreach.")
         db.execute("""INSERT INTO contact_cache(job_id,checked_at,retry_after,result,profile) VALUES (?,?,?,?,?)
             ON CONFLICT(job_id) DO UPDATE SET checked_at=excluded.checked_at,retry_after=excluded.retry_after,
@@ -140,14 +172,15 @@ def warm(path, now, zone):
     with connect_db(path) as db:
         db.execute("BEGIN IMMEDIATE")
         contact_cards.prune(db, now)
-        if not configured():
-            return
         db.row_factory = sqlite3.Row
         day = now.astimezone(zone).date().isoformat()
         ids = [row["id"] for row in db.execute("""
             SELECT p.job_id AS id FROM picks p
-            WHERE p.pick_date=? AND p.delivered_at IS NOT NULL AND p.score_revision=? ORDER BY p.rank
-        """, (day, SCORE_REVISION))]
+            WHERE p.pick_date=? AND p.delivered_at IS NOT NULL AND p.score_revision=?
+              AND (? OR EXISTS(SELECT 1 FROM job_availability a JOIN jobs j ON a.job_id=j.id AND a.url=j.url
+                               WHERE a.job_id=p.job_id AND a.poster IS NOT NULL))
+            ORDER BY p.rank
+        """, (day, SCORE_REVISION, bool(configured())))]
     if ids:
         research(path, ids, zone)
 

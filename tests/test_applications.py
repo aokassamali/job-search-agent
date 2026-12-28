@@ -80,7 +80,7 @@ def test_upgrade_preserves_old_applied_and_resolved_destination(database, postin
     save_jobs(database, [replace(Job(**postings[0]), url=FEED)])
     with connect_db(database) as db:
         db.execute("INSERT INTO feedback(job_id,action) VALUES(1,'applied')")
-        db.execute("INSERT INTO job_availability VALUES(1,?,'active','test',?,0,1)", (FEED, JOB))
+        db.execute("INSERT INTO job_availability VALUES(1,?,'active','test',?,0,1,NULL)", (FEED, JOB))
         db.execute("DELETE FROM job_aliases WHERE alias LIKE 'tracker:%'")
         db.execute("DROP TABLE application_links")
         db.execute("DROP TABLE card_ratings")

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import json
+import sqlite3
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -55,7 +56,7 @@ def delivered(database):
                        (i, f"https://example.org/{i}", str(i), (NOW - timedelta(hours=hours)).isoformat()))
             db.execute("INSERT INTO picks VALUES(?1,?2,'ds',1,?3,?4,?2)",
                        (i, f"2026-12-{i:02}", str(100+i), SCORE_REVISION))
-            db.execute("INSERT INTO job_availability SELECT id,url,'active','link',url,?,? FROM jobs WHERE id=?",
+            db.execute("INSERT INTO job_availability SELECT id,url,'active','link',url,?,?,NULL FROM jobs WHERE id=?",
                        (NOW.timestamp(), NOW.timestamp()+7200, i))
         return i
     add()
@@ -371,3 +372,170 @@ def test_only_weak_contact_survives_storage_and_both_cards(database, delivered, 
     for note in (detail["people"][0]["note"], discord_bot._contact_text(saved)):
         assert "May be too senior for this role." in note and "Based in Minnesota. The job is in Georgia." in note
         assert "Private Place" not in note
+
+
+POSTER = dict(profile=PERSON, name="Zoë Example", role="Recruitment Consultant")
+
+
+def save_poster(db, job=1):
+    db.execute("UPDATE job_availability SET poster=? WHERE job_id=?",
+               (json.dumps(dict(POSTER, found_at=NOW.timestamp())), job))
+
+
+def test_poster_skips_searches_and_slow_email_survives_both_interfaces(database, delivered, monkeypatch, sample_data):
+    from jobagent import discord_bot, today
+    from jobagent.pipeline.filters import load_filter_policy
+    from test_site import site_script
+
+    monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
+    monkeypatch.setenv("EXA_API_KEY", "exa-test-key")
+    monkeypatch.setattr("jobagent.providers.contacts.time.sleep", lambda _: None)
+    with connect_db(database) as db:
+        save_poster(db)
+        db.execute("UPDATE jobs SET raw_text='Our client is hiring a Data Scientist.'")
+        db.execute("UPDATE picks SET pick_date='2026-12-17'")
+    calls, waits = [], []
+
+    def slow(request):
+        path = request.url.path
+        waits.append(request.extensions["timeout"]["read"])
+        if path == "/v1/runs/email1":
+            return httpx.Response(200, json={"status": "COMPLETED", "output": dict(
+                WORK, linkedinUrl=PERSON, location="Hyderabad")})
+        response = transport(calls)(request)
+        if path == "/v1/run":
+            return httpx.Response(202, json={"status": "RUNNING", "runId": "email1"})
+        return response
+
+    lead, = lookup(database, slow)
+    assert calls == ["/v1/discover", "/v1/inspect", EMAIL] and waits == [6, 6, 60, 60]
+    assert lead.category == "job poster" and lead.email == WORK["workEmail"]
+    assert lead.name == POSTER["name"] and not lead.alternatives
+    assert lookup(database, lambda _: pytest.fail("cached poster")) == [lead]
+    policy = load_filter_policy(sample_data.parent / "config.yaml")
+    detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
+    card, = detail["people"]
+    assert card["category"] == lead.category and card["available"]
+    for output in (discord_bot._contact_text(lead), card["note"] + card["angle"]):
+        assert "Posted this job on LinkedIn." in output
+        assert "Ask who the employer is and what they need first." in output
+        assert "May be based outside the US." in output and "Hyderabad" not in output
+    site_script("", """
+        const panel = contact(job, 0);
+        assert.ok(panel.textContent.includes("Posted this job on LinkedIn."));
+        assert.ok(panel.textContent.includes("Ask who the employer is and what they need first."));
+    """, job=detail)
+
+
+@pytest.mark.parametrize("cached", ["miss", "suggestion"])
+def test_refresh_poster_overrides_valid_cache(database, delivered, monkeypatch, cached):
+    from jobagent import today
+    from jobagent.pipeline import availability
+
+    monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
+    # Use a different profile for the old suggestion.
+    first = dict(ROLE, linkedinUrl=PERSON + "-other")
+    def earlier(request):
+        if request.url.path == "/v1/run" and json.loads(request.content)["endpoint"] == EMAIL:
+            return httpx.Response(200, json={"status": "COMPLETED", "output": []})
+        return transport([], results=[first] if cached == "suggestion" else [])(request)
+
+    prior, = lookup(database, earlier)
+    assert bool(prior.profile) == (cached == "suggestion")
+    monkeypatch.setattr(availability, "probe", lambda url, *a:
+                        availability.Availability("active", "open", url, poster=POSTER))
+    calls = []
+    later = NOW + timedelta(hours=3)
+    lead, = lookup(database, transport(calls), now=later)
+    assert lead.profile == PERSON and calls == ["/v1/discover", "/v1/inspect", EMAIL]
+    with connect_db(database) as db:
+        db.row_factory = sqlite3.Row
+        assert [c["profile"] for c in today._people(db, later, 1)] == [PERSON]
+
+
+def test_two_picks_keep_poster_and_warn_even_after_cache_hit(database, delivered, monkeypatch):
+    from jobagent import discord_bot, tracking
+
+    delivered(2)
+    delivered(3)
+    monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
+    with connect_db(database) as db:
+        for i in range(1, 4):
+            save_poster(db, i)
+    calls = []
+    a, b = lookup(database, transport(calls), [1, 2])
+    assert a.note == b.note == "Posted this job on LinkedIn."
+    assert calls == ["/v1/discover", "/v1/inspect", EMAIL]
+    assert contacts.mark_contacted(database, 1, PERSON)
+    warning = "You already contacted this person about another job."
+    for i in (2, 3):
+        lead, = lookup(database, transport(calls), [i])
+        assert lead.profile == PERSON and warning in discord_bot._contact_text(lead)
+    cards = {c["job_id"]: c for c in tracking.snapshot(database, NOW, ZONE)["contacts"]}
+    assert not cards[1]["available"] and warning not in cards[1]["note"]
+    assert cards[2]["available"] and warning in cards[2]["note"]
+    assert contacts.mark_contacted(database, 2, PERSON)
+    assert not contacts.mark_contacted(database, 2, PERSON)
+    assert not lookup(database, lambda _: pytest.fail("already contacted"), [2])[0].profile
+
+
+def test_poster_dismissal_is_local_and_email_cap_never_hides_them(database, delivered, monkeypatch):
+    from jobagent import outreach, tracking
+
+    delivered(2)
+    monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
+    monkeypatch.setenv("JOBAGENT_CONTACT_EMAIL", "0")
+    with connect_db(database) as db:
+        save_poster(db)
+        save_poster(db, 2)
+    calls = []
+    lead, = lookup(database, transport(calls))
+    assert lead.profile == PERSON and not lead.email and EMAIL not in calls
+    assert outreach.record(database, 1, PERSON, "dismiss")
+    assert not lookup(database, transport(calls))[0].profile
+    assert lookup(database, transport(calls), [2])[0].profile == PERSON
+    cards = tracking.snapshot(database, NOW, ZONE)["contacts"]
+    assert [c["job_id"] for c in cards if c["available"]] == [2]
+    assert EMAIL not in calls
+
+
+def test_poster_without_keys_and_retained_owner_history(database, delivered, monkeypatch):
+    from jobagent import tracking
+
+    delivered(2)
+    with connect_db(database) as db:
+        db.execute("UPDATE picks SET pick_date='2026-12-17',rank=job_id")
+        for i in (1, 2):
+            save_poster(db, i)
+    original = contacts.research
+    monkeypatch.setattr(contacts, "research", lambda path, ids, zone: original(path, ids, zone, clock=lambda: NOW))
+    contacts.warm(database, NOW, ZONE)
+    assert contacts.mark_contacted(database, 1, PERSON)
+    late = NOW + timedelta(days=8)
+    contacts.warm(database, late, ZONE)
+    cards = tracking.snapshot(database, late, ZONE)["contacts"]
+    assert [c["job_id"] for c in cards if c.get("name")] == [1]
+    with connect_db(database) as db:
+        assert not db.execute("SELECT 1 FROM job_availability WHERE poster IS NOT NULL").fetchall()
+        assert not db.execute("SELECT * FROM contact_usage").fetchall()
+
+
+def test_dismissed_poster_stays_dismissed_after_cleanup_and_fresh_check(database, delivered, monkeypatch):
+    from jobagent import outreach
+    from jobagent.pipeline import availability
+
+    with connect_db(database) as db:
+        save_poster(db)
+    assert lookup(database, transport([]))[0].profile == PERSON
+    assert outreach.record(database, 1, PERSON, "dismiss")
+    late = NOW + timedelta(days=8)
+    contacts.warm(database, late, ZONE)
+    with connect_db(database) as db:
+        dump = str(list(db.iterdump()))
+        assert PERSON not in dump and POSTER["name"] not in dump
+    monkeypatch.setattr(availability, "probe", lambda url, *a:
+                        availability.Availability("active", "open", url, poster=POSTER))
+    monkeypatch.setenv("MONID_API_KEY", "monid-test-key")
+    calls = []
+    assert not lookup(database, transport(calls), now=late)[0].profile
+    assert EMAIL not in calls

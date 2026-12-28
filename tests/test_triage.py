@@ -230,7 +230,7 @@ def test_only_visible_undecided_jobs_can_upgrade(database, sample_data, postings
         if block == "undelivered":
             db.execute("UPDATE stretch_picks SET delivered_at=NULL,discord_message_id=NULL")
         elif block in ("closed", "unverified earlier"):
-            db.execute("INSERT INTO job_availability SELECT id,url,?,'test',url,0,0 FROM jobs", (block.split()[0],))
+            db.execute("INSERT INTO job_availability SELECT id,url,?,'test',url,0,0,NULL FROM jobs", (block.split()[0],))
         elif block == "expired":
             job = replace(job, expires_at=int(now.timestamp()))
             db.execute("UPDATE jobs SET expires_at=?", (job.expires_at,))
@@ -300,7 +300,7 @@ def test_decision_during_close_match_inference_wins(database, postings, sample_d
     def answer():
         if action == "closed":
             with connect_db(database) as db:
-                db.execute("INSERT INTO job_availability SELECT id,url,'closed','fixture',url,0,0 FROM jobs")
+                db.execute("INSERT INTO job_availability SELECT id,url,'closed','fixture',url,0,0,NULL FROM jobs")
         else:
             assert save_discord_feedback(database, job_id=1, interaction_id="new", action=action,
                                          reason="pay" if action == "skip" else None) == (action, True)

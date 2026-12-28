@@ -18,6 +18,7 @@ from jobagent.applications import index_link, public_link
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.identity import generic_link, safe_url
 from jobagent.pipeline.normalize import Job
+from jobagent.pipeline.professional import clean, person_name, profile
 from jobagent.pipeline.titles import words
 from jobagent.sources import himalayas
 from jobagent.sources.common import BoardFetchError, USER_AGENT, retry_after_timestamp
@@ -31,6 +32,7 @@ class Availability:
     retry_after: float = 0
     valid_until: float | None = None
     listing: Job | None = None
+    poster: dict | None = None
 
 
 _CLOSED = re.compile(
@@ -147,10 +149,87 @@ def _download(client, request, headers, extensions, hostname):
         return response.status_code, response.headers, body.decode("utf-8", errors="replace")
 
 
+_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+
+
+class _PosterSection:
+    """Collect only complete, unambiguous cards inside the recruiter section."""
+
+    def __init__(self):
+        self.stack = []
+        self.card = None
+        self.field = None
+        self.failed = False
+        self.person = None
+
+    def start(self, tag, data):
+        classes = (data.get("class") or "").split()
+        if self.failed or (not self.stack and "message-the-recruiter" not in classes):
+            return
+        if self.field:
+            # Markup inside a name must not turn into a plausible plain name.
+            self.failed = True
+            return
+        if tag in _VOID:
+            return
+        self.stack.append(tag)
+        if "base-main-card" in classes:
+            if self.card is not None:
+                self.failed = True
+                return
+            self.card = {}
+            self.depth = len(self.stack)
+        if self.card is None:
+            if "base-card__full-link" in classes:
+                self.failed = True
+            return
+        if tag == "a" and "base-card__full-link" in classes:
+            href = data.get("href") or ""
+            url = profile({"url": href})
+            if ("profile" in self.card or not url.startswith("https://www.linkedin.com/in/")
+                    or ".." in href):
+                self.failed = True
+            self.card["profile"] = url
+        if tag == "h3" and "base-main-card__title" in classes:
+            self.field = "name"
+        if tag == "h4" and "base-main-card__subtitle" in classes:
+            self.field = "role"
+        if self.field:
+            if self.field in self.card:
+                self.failed = True
+            self.card[self.field] = []
+
+    def text(self, value):
+        if self.field and not self.failed:
+            self.card[self.field].append(value)
+
+    def end(self, tag):
+        if self.failed or not self.stack or tag in _VOID:
+            return
+        if tag != self.stack[-1]:
+            self.failed = True
+            return
+        if self.field:
+            self.card[self.field] = " ".join("".join(self.card[self.field]).split())
+            self.field = None
+        if self.card is not None and len(self.stack) == self.depth:
+            name = person_name(self.card.get("name", ""))
+            self.card["role"] = clean(self.card.get("role", ""), 150)
+            if (" " not in name or not any(c.isalpha() for c in name) or not self.card.get("profile")
+                    or self.person and self.person != self.card):
+                self.failed = True
+            self.person, self.card = self.card, None
+        self.stack.pop()
+
+    def result(self):
+        return None if self.failed or self.stack else self.person
+
+
 class _Page(HTMLParser):
     def __init__(self, *, review=False):
         super().__init__()
         self.review = review
+        self.poster = _PosterSection()
         self.text = []
         self.structured = []
         self.script = None
@@ -164,6 +243,7 @@ class _Page(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         data = dict(attrs)
+        self.poster.start(tag, data)
         if tag in ("script", "style"):
             self.hidden = True
             if (data.get("type") or "").lower() == "application/ld+json":
@@ -189,6 +269,7 @@ class _Page(HTMLParser):
             )
 
     def handle_data(self, data):
+        self.poster.text(data)
         if self.script is not None:
             self.script.append(data)
         if not self.hidden and data.strip():
@@ -199,6 +280,7 @@ class _Page(HTMLParser):
                 self.control.append(data.strip())
 
     def handle_endtag(self, tag):
+        self.poster.end(tag)
         if tag in ("script", "style"):
             if self.script is not None:
                 try:
@@ -384,6 +466,9 @@ def _page_status(body, url, title, now, page=None):
             "matching posting with application control",
             url,
             valid_until=deadline(matches[0].get("validThrough")) if matches else None,
+            poster=page.poster.result() if (parts.scheme == "https" and parts.netloc.lower() == "www.linkedin.com"
+                                            and re.fullmatch(r"/jobs/view/[^/]+/?", parts.path)
+                                            and ".." not in parts.path) else None,
         )
     if page.apply and page.headings and not heading_match:
         return Availability("unverified", "posting title changed", url)
@@ -655,15 +740,19 @@ def cached_check(connection, row, now):
                 url = result.destination
             else:
                 result = Availability("unverified", "Himalayas listing unconfirmed", result.destination)
+        poster = json.dumps(dict(result.poster, found_at=stamp)) if result.status == "active" and result.poster else None
         receipt = connection.execute(
             """
-            INSERT INTO job_availability(job_id,url,status,reason,destination,checked_at,retry_after)
-            SELECT id,url,?,?,?,?,? FROM jobs WHERE id=? AND url=?
+            INSERT INTO job_availability(job_id,url,status,reason,destination,checked_at,retry_after,poster)
+            SELECT id,url,?,?,?,?,?,? FROM jobs WHERE id=? AND url=?
             ON CONFLICT(job_id) DO UPDATE SET url=excluded.url,status=excluded.status,reason=excluded.reason,
-            destination=excluded.destination,checked_at=excluded.checked_at,retry_after=excluded.retry_after
+            destination=excluded.destination,checked_at=excluded.checked_at,retry_after=excluded.retry_after,
+            poster=CASE WHEN job_availability.url=excluded.url AND excluded.status='unverified'
+                             AND excluded.reason!='posting title changed'
+                        THEN job_availability.poster ELSE excluded.poster END
             WHERE job_availability.url != excluded.url OR job_availability.checked_at <= excluded.checked_at
         """,
-            (result.status, result.reason, result.destination, stamp, until, row["id"], url),
+            (result.status, result.reason, result.destination, stamp, until, poster, row["id"], url),
         )
         if result.status == "active" and receipt.rowcount:
             index_link(connection, row["id"], result.destination)

@@ -344,3 +344,88 @@ def test_deal_function_and_technical_precedence(title):
     assert opening(dict(row, title="Data Scientist, " + title))["discipline"] == "data science"
     assert ranked(person("M&A Manager"), title=title).profile
     assert not ranked(person("Strategy Manager"), title=title).profile
+
+
+@pytest.mark.parametrize("place", [
+    "Bengaluru, Karnataka, India", "Hyderabad", "London, United Kingdom", "Toronto, Canada",
+    "Dhaka", "São Paulo", "Riga, Latvia", "Manama, Bahrain", "Córdoba, Argentina",
+    "Casablanca, Morocco", "Kathmandu, Nepal", "Auckland", "Dubai", "Singapore",
+])
+def test_abroad_is_a_refusal_even_for_remote_and_unknown_is_not_a_vote(place):
+    candidate = person("Analytics Manager", location=place)
+    assert position(candidate, "Monid").country == "abroad"
+    assert not ranked(candidate, dict(candidate, location="Unknown"), work_mode="remote").profile
+
+
+@pytest.mark.parametrize("place,state", [
+    ("Dublin, OH", "Ohio"), ("Paris, Texas", "Texas"), ("Cambridge, MA", "Massachusetts"),
+    ("New Mexico", "New Mexico"), ("Greater Minneapolis-St. Paul Area", "Minnesota"),
+    ("London, Kentucky", "Kentucky"), ("Ontario, CA", "California"), ("United States", ""),
+])
+def test_us_contact_places_override_shared_city_names(place, state):
+    candidate = person("Analytics Manager", location=place)
+    role = position(candidate, "Monid")
+    assert (role.country, role.state) == ("us", state)
+    assert ranked(candidate, work_mode="remote").profile
+
+
+def test_conflicting_countries_rank_lower_and_named_manager_stays():
+    away = person("Analytics Manager", location="Hyderabad")
+    local = dict(away, location="Atlanta, GA")
+    known = person("Analytics Manager", "zed", location="Unknown")
+    assert position(known, "Exa").country == "unknown"
+    assert ranked(away, local, known).profile == known["url"]
+    job = case("location", [], task="Data Analyst")[1]
+    mixed = research(Replay([away], [local]), job, set())
+    named = ranked(known, away, extra="Hiring manager: Ada Example")
+    assert named.category == "confirmed hiring manager"
+    for lead in (named, mixed):
+        assert lead.profile == away["url"] and "May be based outside the US." in lead.note
+        assert "Hyderabad" not in str(lead)
+    assert "outside" not in ranked(known).note
+    assert not ranked(away, dict(local, company="Other Example")).profile
+
+
+@pytest.mark.parametrize("sentence", [
+    "Example Talent is partnering with a growing, private equity-backed business in the residential real estate sector to hire a Lead Data Analyst.",
+    "We're partnered with a fast-growing healthcare technology company that's adding staff.",
+    "Example Talent partnered with a software company to hire an analyst.",
+    "Example Talent is working with an established business in the sports industry to hire a data analyst.",
+    "We are working with a software firm to hire a manager.",
+    "Our client is hiring a data analyst.",
+])
+def test_same_recruiter_evidence_for_cards_and_notice(sentence):
+    from jobagent.pipeline.notes import posting_notes
+
+    notice, = posting_notes(EMPLOYER, sentence, False)
+    assert notice["note"] == f"“{sentence}”"
+    manager = person("Analytics Manager")
+    assert not ranked(manager, extra=sentence + "\nHiring manager: Ada Example").profile
+    for title in ("Analytics Recruiter", "Recruitment Consultant, Analytics"):
+        lead = ranked(manager, person(title, "kai"), extra=sentence)
+        assert lead.category == "specialist recruiter" and not lead.alternatives
+        assert lead.angle == "Ask who the employer is and what they need first."
+
+
+@pytest.mark.parametrize("title", ["Recruiter", "Finance Recruiter", "Senior Analytics Consultant",
+                                   "Senior Analytics Analyst", "Analytics Manager", "Head of Analytics",
+                                   "Recruiting Manager, Analytics"])
+def test_agency_name_alone_requires_recruiter_covering_this_function(title):
+    agency = "Fictional Staffing"
+    assert not ranked(person(title, company=agency), company=agency).profile
+    assert not ranked(person("Analytics Recruiter"), company=agency).profile
+
+
+@pytest.mark.parametrize("sentence", [
+    "Example Talent is working with a business in the real estate sector to build homes.",
+    "Example Talent partnered with a healthcare company to launch a product.",
+    "We're partnering with a software company to improve billing.",
+    "We are working with a company. We want to hire an analyst.",
+    "Example Talent is partnering with a business " + "in " * 10000 + "to hire an analyst.",
+])
+def test_ordinary_partnership_neither_warns_nor_blocks_manager(sentence):
+    from jobagent.pipeline.notes import posting_notes
+
+    assert not posting_notes(EMPLOYER, sentence, False)
+    lead = ranked(person("Analytics Manager"), extra=sentence)
+    assert lead.category == "likely direct manager" and "who the employer" not in lead.angle

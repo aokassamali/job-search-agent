@@ -180,7 +180,7 @@ def _outreach(db, data, receipt, now, policy):
         return None
     if action in outreach.ACTIONS and outreach.terminal(db, ref):
         return None
-    if action == "contacted" and row["profile"] in outreach.excluded(db, row["job_id"]):
+    if action == "contacted" and outreach.blocked(db, row):
         return None
     if action == "snooze":
         item = followups.pending(followups.plan(db, now, policy.timezone, policy.void_after_days)).get(ref)

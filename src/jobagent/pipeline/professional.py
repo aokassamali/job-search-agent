@@ -6,7 +6,9 @@ import re
 from urllib.parse import urlsplit
 
 from jobagent.pipeline.markets import _STATE_NAMES
-from jobagent.pipeline.us_locations import _CITIES, arrangement, resolve_us, us_site
+from jobagent.pipeline.recruiters import recruiter_evidence
+from jobagent.pipeline.titles import words
+from jobagent.pipeline.us_locations import _CITIES, _US, arrangement, foreign, resolve_us, state_code, us_site
 from jobagent.privacy import PHONE
 
 AREAS = {
@@ -111,7 +113,8 @@ def opening(row):
     level = re.search(r"\b(junior|senior|sr|staff|principal|director|manager|lead|intern)\b", title, re.I)
     market = clean(row.get("location")) or field("location|market")
     state, place = office(market, body, row.get("work_mode"))
-    return dict(company=clean(row["company"], 90), title=clean(title), discipline=family,
+    return dict(agency=recruiter_evidence(row["company"], body) is not None,
+                company=clean(row["company"], 90), title=clean(title), discipline=family,
                 parent=field("parent company|subsidiary of"), department=department, team=team,
                 product=area, focus=team or area or (specific or methods or [""])[0],
                 topics=list(dict.fromkeys(specific + methods)), technologies=[x for x in TECH if contains(body, x)],
@@ -284,6 +287,54 @@ def affiliation_names(affiliations):
     return names
 
 
+# Supplement the job filter's foreign labels here only. A US state suffix
+# disambiguates cities such as Paris and Dublin on professional profiles.
+_ABROAD = re.compile(
+    r"\b(?:afghanistan|albania|algeria|andorra|angola|antigua|argentina|armenia|azerbaijan|bahamas|"
+    r"bahrain|bangladesh|barbados|belarus|belize|benin|bhutan|bolivia|bosnia|botswana|brunei|bulgaria|"
+    r"burkina faso|burundi|cabo verde|cape verde|cambodia|cameroon|central african republic|chad|"
+    r"comoros|congo|cote d ivoire|ivory coast|croatia|cuba|cyprus|czech republic|djibouti|dominica|"
+    r"dominican republic|east timor|el salvador|eritrea|eswatini|ethiopia|fiji|gabon|gambia|ghana|"
+    r"grenada|guatemala|guinea|guyana|haiti|honduras|iceland|iran|iraq|jamaica|jordan|kazakhstan|"
+    r"kiribati|kosovo|kuwait|kyrgyzstan|laos|lebanon|lesotho|liberia|libya|liechtenstein|luxembourg|"
+    r"macau|macao|macedonia|madagascar|malawi|maldives|mali|malta|marshall islands|mauritania|mauritius|"
+    r"micronesia|moldova|monaco|mongolia|montenegro|morocco|mozambique|myanmar|namibia|nauru|nepal|"
+    r"nicaragua|niger|oman|palau|palestine|panama|paraguay|russia|rwanda|saint kitts|saint lucia|"
+    r"saint vincent|(?<!american )samoa|san marino|sao tome|senegal|serbia|seychelles|sierra leone|slovakia|slovenia|"
+    r"solomon islands|somalia|sri lanka|sudan|suriname|syria|tajikistan|tanzania|timor leste|togo|tonga|"
+    r"trinidad|tunisia|turkiye|turkmenistan|tuvalu|uganda|uruguay|uzbekistan|vanuatu|vatican|venezuela|"
+    r"yemen|zambia|zimbabwe|wales|great britain|"
+    r"dhaka|karachi|lahore|islamabad|colombo|gurgaon|kochi|jaipur|indore|kolkata|chandigarh|surat|"
+    r"beijing|shanghai|shenzhen|taipei|osaka|hanoi|ho chi minh city|bangkok|jakarta|kuala lumpur|"
+    r"abu dhabi|riyadh|doha|istanbul|moscow|kyiv|prague|milan|rome|frankfurt|hamburg|copenhagen|"
+    r"vienna|brussels|budapest|bucharest|oslo|helsinki|manchester|leeds|edinburgh|glasgow|lagos|nairobi|johannesburg|"
+    r"cape town|cairo|sao paulo|rio de janeiro|buenos aires|bogota|lima|santiago|guadalajara)\b"
+)
+
+
+def contact_location(location):
+    value = clean(location)
+    if not value:
+        return "unknown", ""
+    suffix = value.rsplit(",", 1)[-1].strip()
+    state = state_code(suffix)
+    if not state and "," not in value:
+        # A postal abbreviation may follow the city without a comma.
+        tail = value.split()[-1]
+        if len(tail) == 2 and tail.isupper():
+            state, suffix = state_code(tail), tail
+    if state and not (state == "GA" and "tbilisi" in words(value)):
+        return "us", _STATE_NAMES[state].title()
+    if not _US.search(value) and (foreign(value) or _ABROAD.search(words(value))):
+        return "abroad", ""
+    site = us_site(value)
+    return ("us", _STATE_NAMES.get(site.state, "").title()) if site else ("unknown", "")
+
+
+def person_name(name):
+    return name if re.fullmatch(r"[\w.'’ -]{2,85}", name) and clean(name) else ""
+
+
 @dataclass(frozen=True)
 class Position:
     source: str
@@ -297,6 +348,7 @@ class Position:
     publication: tuple | None = None
     excerpts: tuple = ()
     state: str = ""
+    country: str = "unknown"
 
 
 def position(row, source, today=None):
@@ -359,11 +411,10 @@ def position(row, source, today=None):
         reason = "missing current employment evidence"
     if role and not clean(role, 150):
         reason = "unsupported provider schema"
-    if name and (not re.fullmatch(r"[\w.'’ -]{2,85}", name) or not clean(name)):
+    if name and not person_name(name):
         reason = "unsupported provider schema"
     facts = tuple((key, excerpt) for key, excerpt in excerpts.items() if key and excerpt)
     location = clean(person.get("location")) or clean(row.get("location"))
-    place = us_site(location) if location else None
-    state = _STATE_NAMES.get(place.state, "").title() if place else ""
+    country, state = contact_location(location)
     return Position(source, name, clean(org), clean(role, 150), clean(team), tuple(key for key, _ in facts),
-                    reason, bool(active), publication(person, name), facts, state)
+                    reason, bool(active), publication(person, name), facts, state, country)

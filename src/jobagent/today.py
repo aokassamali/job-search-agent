@@ -196,7 +196,7 @@ def _people(db, now, job):
     cards = [c for c in contact_cards.entries(db, now, job)
              if c.get("name") and (c["available"] or c["state"] not in ("suggested", "reviewed")
                                    or outreach.terminal(db, job))]
-    return sorted(cards, key=lambda c: (not c["added"], c["slot"]))
+    return sorted(cards, key=lambda c: (c["category"] != "job poster", not c["added"], c["slot"]))
 
 
 def _detail(db, row, policy, now, resume_path):
@@ -225,7 +225,7 @@ def _detail(db, row, policy, now, resume_path):
     gaps = (gaps + reminders)[:3] if missing_profile else gaps[:3 - len(reminders)] + reminders
     gaps = notes.posting_notes(row["company"], row["raw_text"], row["unconfirmed"]) + gaps
     fields = ("id", "evidence", "version", "profile", "name", "role", "note", "shared", "email", "x",
-              "emailAdded", "xAdded", "state", "available")
+              "emailAdded", "xAdded", "state", "available", "category", "angle")
     events = outreach.histories(db, row["id"])
     people = [dict({key: card[key] for key in fields}, history=events[card["id"]])
               for card in _people(db, now, row["id"])]

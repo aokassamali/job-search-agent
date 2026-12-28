@@ -135,7 +135,7 @@ class Directory:
         self.manual = False
         self.replacement = False
 
-    def _request(self, operation, path, body):
+    def _request(self, operation, path, body, *, timeout=6):
         exa = operation == "exa"
         name = "Exa" if exa else "Monid"
         if name in self.disabled:
@@ -144,7 +144,6 @@ class Directory:
         host = "https://api.exa.ai" if exa else "https://api.monid.ai/v1"
         headers = {"x-api-key": token} if exa else {"Authorization": "Bearer " + token}
         headers["User-Agent"] = USER_AGENT
-        timeout = 20 if path == "/run" or operation == "poll" else 6
         _reserve(self.db_path, self.clock().date().isoformat(), operation)
         response = self.client.request("GET" if body is None else "POST", host + path, headers=headers,
                                        json=body, follow_redirects=False, timeout=timeout)
@@ -203,7 +202,8 @@ class Directory:
         target, contract = self._contract(endpoint)
         operation = {SEARCH: "search", PROFILE: "profile", EMAIL: "email"}[endpoint]
         params = _params(contract, company, topic, url)
-        result = self._request(operation, "/run", {**target, "input": params})
+        timeout = 60 if endpoint == EMAIL else 20
+        result = self._request(operation, "/run", {**target, "input": params}, timeout=timeout)
         for _ in range(2):
             if result.get("status") not in ("QUEUED", "PENDING", "RUNNING", "PROCESSING", "ACCEPTED"):
                 break
@@ -211,7 +211,7 @@ class Directory:
             if not isinstance(run, str) or not re.fullmatch("[A-Za-z0-9_-]{1,120}", run):
                 break
             time.sleep(1)
-            result = self._request("poll", "/runs/" + run, None)
+            result = self._request("poll", "/runs/" + run, None, timeout=timeout)
         if result.get("status") != "COMPLETED" or any(result.get(k, v) != v for k, v in target.items()):
             raise Unavailable("incomplete response")
         if "price" in result and not _priced(result):

@@ -619,6 +619,7 @@ function contact(job, index) {
     el("div", "row person", el("div", "face", initials), el("div", "", el("h3", "", person.name),
       el("p", "small muted", [person.role, job.company].filter(Boolean).join(", ")))),
     el("p", "small about", person.note),
+    person.angle && el("p", "small", person.angle),
     person.shared.length > 0 && el("p", "small", "Shared background: " + person.shared.join(", ")),
     links, person.evidence?.length > 0 && el("details", "history small",
       el("summary", "", "Evidence"), ...person.evidence.map(item => el("p", "", item.excerpt || item.kind,

@@ -161,7 +161,7 @@ def test_score_pass_explains_cached_outcome_without_rechecking_or_leaking_text(
     with connect_db(database) as db:
         db.execute("UPDATE jobs SET title='Data Scientist'")
         db.execute("""INSERT INTO job_availability
-                      SELECT id,url,?,?,url,strftime('%s',?),strftime('%s',?)+3600 FROM jobs""",
+                      SELECT id,url,?,?,url,strftime('%s',?),strftime('%s',?)+3600,NULL FROM jobs""",
                    (status, reason, checked, checked))
     monkeypatch.setattr("jobagent.pipeline.availability.probe", lambda *args: pytest.fail("network access"))
     args = ["--data-dir", str(database.parent), "audit-misses", "--date", DAY.isoformat(),
@@ -293,7 +293,7 @@ def test_recent_review_uses_current_shortfall_not_one_day_and_makes_no_calls(dat
         db.execute("UPDATE jobs SET posted_at=? WHERE id=6", ((now - timedelta(days=60)).isoformat(),))
         db.execute("INSERT INTO feedback(job_id,action) VALUES(5,'applied'),(9,'skip')")
         db.execute("UPDATE jobs SET expires_at=? WHERE id=8", (int(now.timestamp())-1,))
-        db.execute("INSERT INTO job_availability SELECT id,url,'unverified','private',url,?,? FROM jobs WHERE id=10",
+        db.execute("INSERT INTO job_availability SELECT id,url,'unverified','private',url,?,?,NULL FROM jobs WHERE id=10",
                    (now.timestamp(), now.timestamp()+600))
         db.execute("UPDATE job_scores SET assessment=? WHERE job_id=11", (json.dumps({
             "checks": [{"requirement": "untrusted text", "gap": "tool", "type": "required"}],

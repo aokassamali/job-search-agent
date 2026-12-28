@@ -129,7 +129,7 @@ You can still review an earlier card after the next day starts. It counts for th
 
 ## Private contact research
 
-Add either or both keys to the existing private WSL environment file. Keep them out of source control, Discord and shared logs.
+A public LinkedIn job poster can appear without a key. For provider lookups, add either or both keys to the existing private WSL environment file. Keep them out of source control, Discord and shared logs.
 
 ~~~dotenv
 MONID_API_KEY=
@@ -146,9 +146,11 @@ uv run --offline --no-sync --env-file .env jobagent contacts --contracts
 The first command shows configured providers, UTC counts and up to three recent outcomes without provider calls or personal details. The optional second command spends only capped Monid discovery and inspection requests. It validates the current free price and input shape without running a search, looking up a person or calling Exa. The service uses the same environment file. To refresh today's eligible picks, use the one-time post command. It can also deliver picks that became available later.
 
 - The agent saves the local picks first and then looks for a primary contact and, when justified, one alternative with a different reason. It checks every delivered main pick with a confirmed open link, even when the posting is old or undated. It skips stretches. A failed lookup leaves the job in place.
+- The job poster comes first. The agent skips both people searches and can check one email. For recruiter jobs without a poster, it looks only for a recruiter or recruitment consultant at the agency who covers the role. Ask who the employer is and what they need first.
+- People abroad are usually left out. Posters and named hiring managers stay with a warning. Conflicting US and foreign locations also get that warning.
 - Use **Find a contact** on the job’s contact card. Pasted applications need a posting date within seven days. On an existing Discord card, **Contact** opens a private reply. Verify the current employer and function on the linked profile. The card flags senior leaders, unconfirmed teams and differences in state for office jobs. Only a name in the posting confirms a hiring manager. The suggested question draws on posting topics. Send your own outreach separately.
 - Use **Alternative** to see another saved suggestion. The correction menu records person, department, employer and alumni feedback separately. Message drafts have been retired. Write and send your message yourself. Reopen **Contact** after a correction or private-panel expiry.
-- After reaching out, click **Mark contacted** in the private reply or use **I reached out** on Today to record LinkedIn, Email or X. That profile will be suppressed across jobs. This records a receipt locally and does not mark an application, score the job or send a message.
+- After reaching out, click **Mark contacted** in the private reply or use **I reached out** on Today to record LinkedIn, Email or X. This hides the profile across jobs unless the person posted another opening. That card warns you about prior contact. A dismissal still applies to that job. This records a receipt locally and does not mark an application, score the job or send a message.
 - **History** shows the same reminders as **Needs you** on [Applied](outreach.md#daily-use). The 07:00 notice counts reach-outs and person follow-ups for the entire local day, including items stored for 09:00. Use Applied for reach-outs. You can also snooze, dismiss, close or record a reply or a manual follow-up on a person reminder in History. The service checks for automatic rejections before counting. It sends no extra alerts or messages to contacts.
 - Contact eligibility is checked again on click. Closed, unverified and skipped jobs are ineligible. An expired availability check triggers a fresh link check. A lookup can return no supported match.
 
@@ -156,4 +158,4 @@ Search requests contain a public employer name and locally selected role topics.
 
 The agent reserves calls in SQLite before each request, including failed requests. Limits per UTC day in one database are three [Exa Lite people searches](https://exa.ai/docs/pricing), three Monid searches, six profile reads and three optional email checks. Metadata requests and asynchronous status checks have separate caps. Exa usage draws on the account's credits. Use a free Starter account if you want to avoid paid credit usage. The agent cannot see usage by your other applications.
 
-[Monid](https://monid.ai/lp/free-people-api) must list an allowed free endpoint and confirm a zero USD price on inspection. The bot skips unsupported tools and never switches to a paid Monid endpoint. Email availability varies by catalog. Only a provider-verified address matching the employer domain can be shown. No address is guessed.
+[Monid](https://monid.ai/lp/free-people-api) must list an allowed free endpoint and confirm a zero USD price on inspection. The bot skips unsupported tools and never switches to a paid Monid endpoint. Email runs and their status checks get 60 seconds each. A lookup can save after the morning notice. Email availability varies by catalog. Only a provider-verified address matching the employer domain can be shown. No address is guessed.

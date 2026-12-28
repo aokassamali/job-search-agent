@@ -117,3 +117,26 @@ def test_slow_monid_run_and_poll_keep_short_metadata_waits_and_search_cap(databa
         reader.read("exa", "Example", "analytics")
     assert calls == [("/v1/discover", 6), ("/v1/inspect", 6)] + [
         ("/v1/run", 20), ("/v1/runs/abc", 20)] * 3 + [("/search", 6)]
+
+
+def test_profile_run_and_status_keep_twenty_seconds(database, monkeypatch):
+    from jobagent.providers.contacts import PROFILE
+
+    monkeypatch.setenv("MONID_API_KEY", "fixture")
+    monkeypatch.setattr("jobagent.providers.contacts.time.sleep", lambda _: None)
+    tool = dict(TOOL, endpoint=PROFILE)
+    waits = []
+
+    def answer(request):
+        waits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={
+            "/v1/discover": {"results": [tool]},
+            "/v1/inspect": {**tool, "inputSchema": {"properties": {"url": {"type": "string"}}}},
+            "/v1/run": {"status": "RUNNING", "runId": "check"},
+            "/v1/runs/check": {"status": "COMPLETED", "output": {"name": "Mira Example"}},
+        }[request.url.path])
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        reader = Directory(database, client, lambda: datetime.now(UTC))
+        assert reader.read(PROFILE, url="https://www.linkedin.com/in/mira-example") == {"name": "Mira Example"}
+    assert waits == [6, 6, 20, 20]

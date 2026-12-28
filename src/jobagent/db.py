@@ -14,7 +14,7 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job, display_label
 
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 SCORE_REVISION = 6
 # Only today's undelivered reservations made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.delivered_at IS NOT NULL OR picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -210,6 +210,12 @@ def _upgrade_delivery(connection):
                                WHERE discord_message_id IS NOT NULL AND delivered_at IS NULL""")
 
 
+def _upgrade_posters(connection):
+    if not any(r[1] == "poster" for r in connection.execute("PRAGMA table_info(job_availability)")):
+        connection.execute("ALTER TABLE job_availability ADD COLUMN poster TEXT CHECK(poster IS NULL OR json_valid(poster))")
+    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
 def _finish_upgrade(connection):
     version = _schema_version(connection)
     _upgrade_delivery(connection)
@@ -224,7 +230,7 @@ def _finish_upgrade(connection):
     ) STRICT""")
     from jobagent import followups
     followups.upgrade(connection)
-    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    _upgrade_posters(connection)
 
 
 def initialize_db(path: Path) -> None:
@@ -233,6 +239,9 @@ def initialize_db(path: Path) -> None:
         connection.execute("BEGIN IMMEDIATE")
         version = _schema_version(connection)
         if version == SCHEMA_VERSION:
+            return
+        if version == 29:
+            _upgrade_posters(connection)
             return
         if version == 20:
             # v20 limited each day to slots 1–5. Change only that constraint

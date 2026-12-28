@@ -73,7 +73,7 @@ def test_unshown_eligible_examples_only_no_repeat_or_extra_search(database, add,
         db.execute("INSERT INTO stretch_picks VALUES(2,?1,1,'78',?1)", (DAY.isoformat(),))
         db.execute("INSERT INTO feedback(job_id,action) VALUES(3,'skip'),(4,'applied'),(5,'later')")
         db.execute("INSERT INTO card_ratings VALUES(6,9,5,'yesterday',8,6)")
-        db.execute("INSERT INTO job_availability SELECT id,url,'closed','closed',url,1,2 FROM jobs WHERE id=7")
+        db.execute("INSERT INTO job_availability SELECT id,url,'closed','closed',url,1,2,NULL FROM jobs WHERE id=7")
         db.execute("UPDATE jobs SET expires_at=1 WHERE id=8")
     add(9, age=32)
     add(10, location="Toronto, Canada")

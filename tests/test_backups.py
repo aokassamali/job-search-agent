@@ -607,3 +607,23 @@ def test_failed_restore_with_no_data(db, settings, monkeypatch, capsys):
     assert cli(db, "restore", str(DAY), "--yes") == 1
     assert "still no database" in capsys.readouterr().err
     assert not db.exists()
+
+
+@pytest.mark.parametrize("version", [29, 30])
+def test_restore_availability_before_and_after_poster_upgrade(db, settings, postings, version):
+    save_jobs(db, [Job(**postings[0])])
+    with connect_db(db) as conn:
+        conn.execute("""INSERT INTO job_availability
+            SELECT id,url,'active','fixture',url,1,2,'{"name":"Mira Example"}' FROM jobs""")
+        if version == 29:
+            conn.execute("ALTER TABLE job_availability DROP COLUMN poster")
+            conn.execute("PRAGMA user_version=29")
+    original = tables(db)
+    backups.create(settings, db, DAY)
+    db.unlink()
+    assert cli(db, "restore", str(DAY), "--yes") == 0
+    assert tables(db) == original
+    initialize_db(db)
+    if version == 29:
+        original["job_availability"] = [(*row, None) for row in original["job_availability"]]
+    assert tables(db) == original

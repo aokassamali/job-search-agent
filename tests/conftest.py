@@ -67,7 +67,7 @@ def suggestions(database, monkeypatch):
                     job["url"], (now - timedelta(hours=4)).isoformat()))
         db.execute("INSERT INTO picks VALUES(1,?,'ds',1,NULL,?,?)",
                    (str(now.astimezone(outreach.ZONE).date()), SCORE_REVISION, now.isoformat()))
-        db.execute("INSERT INTO job_availability VALUES(1,?,'active','link',?,?,?)",
+        db.execute("INSERT INTO job_availability VALUES(1,?,'active','link',?,?,?,NULL)",
                    (job["url"], job["url"], now.timestamp(), now.timestamp()+3600))
         applications.index_link(db, 1, job["url"])
     monkeypatch.setenv("MONID_API_KEY", "fixture")

@@ -52,7 +52,13 @@ def remember(db, job, result, stamp):
             _store(db, link["id"], lead, slot)
 
 
-def overrides(db, result):
+def _prior_contact(db, job, lead):
+    if lead.category == "job poster" and outreach.contacted_elsewhere(db, job, lead.profile):
+        return replace(lead, note=lead.note + " You already contacted this person about another job.")
+    return lead
+
+
+def overrides(db, job, result):
     """Apply the same overrides on old Discord cards, without polluting the provider cache."""
     choices = []
     for lead in result.choices():
@@ -60,7 +66,7 @@ def overrides(db, result):
         if row:
             lead = replace(lead, email=row[0] if row[0] is not None else lead.email,
                            x=row[1] if row[1] is not None else lead.x)
-        choices.append(lead)
+        choices.append(_prior_contact(db, job, lead))
     return replace(choices[0], alternatives=[asdict(p) for p in choices[1:]]) if choices else result
 
 
@@ -83,14 +89,26 @@ def _retained(row, now):
             or row["suggested"] + 7 * 86400 > now.timestamp())
 
 
+def _dismissed_key(person, url):
+    # Match a later sighting without keeping the dismissed profile or a shared lookup key.
+    return "expired:" + sha256(f"{person}\0{url}".encode()).hexdigest()
+
+
+def dismissed_poster(db, job, url):
+    rows = db.execute("""SELECT o.person,p.profile FROM contact_openings o JOIN contact_people p ON p.id=o.person
+                         WHERE o.job_id=? AND o.state='dismissed'""", (job,))
+    return any(saved == url or saved == _dismissed_key(person, url) for person, saved in rows)
+
+
 def prune(db, now):
     """Scrub identifiers only after the last qualifying job. Preserve aggregate keys and events."""
     cursor = db.execute(_LINKS)
     names = [c[0] for c in cursor.description]
     rows = [dict(zip(names, r)) for r in cursor]
     keep = {r["person"] for r in rows if _retained(r, now)}
+    dismissed = {r["person"] for r in rows if r["state"] == "dismissed"}
     for row in rows:
-        if row["person"] in keep or row["profile"].startswith("expired:"):
+        if _retained(row, now) or row["profile"].startswith("expired:"):
             continue
         db.execute("DELETE FROM contact_cache WHERE job_id=? AND profile=?", (row["job_id"], row["profile"]))
         db.execute("""DELETE FROM contact_openings WHERE id=?1 AND state IN ('suggested','reviewed')
@@ -98,10 +116,14 @@ def prune(db, now):
                       AND NOT EXISTS(SELECT 1 FROM contact_events WHERE link=?1 AND action!='reviewed')""",
                    (row["id"],))
         db.execute("UPDATE contact_openings SET card=NULL,slot=NULL WHERE id=?", (row["id"],))
-        db.execute("""UPDATE contact_people SET profile='expired:'||id,owner_email=NULL,owner_x=NULL
-                      WHERE id=?""", (row["person"],))
+        person = row["person"]
+        if person not in keep:
+            key = _dismissed_key(person, row["profile"]) if person in dismissed else f"expired:{person}"
+            db.execute("UPDATE contact_people SET profile=?,owner_email=NULL,owner_x=NULL WHERE id=?", (key, person))
     db.execute("DELETE FROM contact_people WHERE NOT EXISTS(SELECT 1 FROM contact_openings WHERE person=contact_people.id)")
     cutoff = int(now.timestamp()) - 7 * 86400
+    db.execute("""UPDATE job_availability SET poster=NULL WHERE poster IS NOT NULL
+                  AND coalesce(json_extract(poster,'$.found_at'),checked_at)<=?""", (cutoff,))
     db.execute("DELETE FROM contact_cache WHERE checked_at<=? AND contacted_at IS NULL", (cutoff,))
     db.execute("""UPDATE contact_cache SET result='{"note":"Contact recorded."}'
                   WHERE checked_at<=? AND contacted_at IS NOT NULL""", (cutoff,))
@@ -132,11 +154,13 @@ def entries(db, now, job=None):
             if lead.opening_key != keys[jid] and not durable:
                 yield item
                 continue
-        if jid not in blocked:
-            blocked[jid] = outreach.excluded(db, jid)
-        available = (row["state"] in ("suggested", "reviewed") and row["profile"] not in blocked[jid]
+        poster = row["category"] == "job poster"
+        if (jid, poster) not in blocked:
+            blocked[jid, poster] = outreach.excluded(db, jid, poster=poster)
+        lead = _prior_contact(db, jid, lead)
+        available = (row["state"] in ("suggested", "reviewed") and row["profile"] not in blocked[jid, poster]
                      and row["stage"] not in outreach.TERMINAL)
-        item.update(name=lead.name, role=lead.role, note=lead.note, evidence=lead.evidence, shared=lead.shared,
+        item.update(name=lead.name, role=lead.role, note=lead.note, angle=lead.angle, evidence=lead.evidence, shared=lead.shared,
                     breakdown=lead.breakdown, slot=row["slot"] or 0, available=available, added=owner)
         for key in ("email", "x"):
             value = row["owner_" + key]
