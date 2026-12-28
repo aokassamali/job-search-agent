@@ -4,6 +4,18 @@ At 02:00 Pacific the Ubuntu service screens the local inventory and previously f
 
 If seats remain open or scoring fails, the service checks its rotating eight employer boards, resumes Himalayas pages and runs HiringCafe searches. [Connecting Next Play](setup.md#connect-next-play) adds optional startup searches at this stage. The service reads the local grant at fetch time. A failed Next Play fetch still allows delivery from other sources. At 07:00 Pacific it delivers up to three picks with both scores at least 7/10 plus at most one separately counted stretch with work ≥ 8, fit 6 and at least a 30% chance of clearing fit 7. It saves delivery locally, waits up to 60 seconds for contact preparation and sends [one daily notice](discord.md#morning-delivery), even when a completed search finds nothing. Additional eligible jobs carry over for later nights within the age and score-retention windows.
 
+Company checks use up to 40 employers and 300 requests per local day. The last 60 requests and six employers are for saved picks awaiting delivery. New candidates can use up to 240 requests and 34 employers. Each request is reserved in SQLite before it starts. The allowance survives restarts. Each job has 20 seconds for the company search. The agent sends only the public company name or job title as search terms.
+
+A verification pass has five minutes for link and company checks together. Morning preparation, selection and the stretch share that deadline. If the company budget runs out, the agent still checks links to fill empty seats. After five minutes it uses only current evidence. The usual age and match rules still apply.
+
+The agent retries a company request once after a connection failure, timeout or HTTP 5xx. The retry counts against the same daily budget and 20 seconds. HTTP 403 and 429 get no immediate retry. The agent stops reading pages as soon as it confirms the job.
+
+Company results normally last four hours. This includes **Can't tell** at the cap. A link deadline can shorten that time. **Not listed** lasts seven days. A new posting URL gets a fresh check.
+
+If network trouble or a server error leaves the result uncertain, the agent can check again after 30 minutes. This also applies when the failure interrupted site discovery. Other inconclusive site searches, including access blocks and rate limits, last one day. A found site or a definite search miss lasts seven days.
+
+At 07:00 it checks expired evidence from 02:00 and replaces missing jobs before delivery. It leaves delivered jobs in place. Health reports counts for all three results.
+
 The shipped configuration enables this behavior in `discovery_fallback`. Setting `enabled` to false restores the original scheduled sources and keeps the manual comparison available. `requests_per_source_per_night` accepts 2–60. The monthly Headcount ceiling is fixed. For an existing installation, follow [Upgrade an installed service](#upgrade-an-installed-service).
 
 ## Install once
@@ -75,7 +87,7 @@ Once the rollout is approved, update the checkout to the clean release. Before r
 python3 ops/upgrade-wsl.py
 ```
 
-The script accepts schemas 24 through the checked-out version (currently 30). It stops the service and verifies a private SQLite backup. It checks for lost rows, including link checks and contact cards. The count of distinct applied jobs must stay the same. It starts the scheduler and checks for HTTP 200 on the saved loopback port without sending the access key. Keep the backup directory private. Its `release` file records the **upgrade commit**. New installations accept exit status 143 after SIGTERM. The upgrade also handles older units that report this exit as failed with no remaining main process.
+The script accepts schemas 24 through the checked-out version (currently 31). It stops the service and verifies a private SQLite backup. It checks for lost rows, including link checks, company checks, saved hiring sites, request counts and contact cards. The count of distinct applied jobs must stay the same. It starts the scheduler and checks for HTTP 200 on the saved loopback port without sending the access key. Keep the backup directory private. Its `release` file records the **upgrade commit**. New installations accept exit status 143 after SIGTERM. The upgrade also handles older units that report this exit as failed with no remaining main process.
 
 Once the service is ready, the upgrade runs `jobagent scorer check --quick` in the systemd user environment. A failed check, a 30-second timeout or a missing `systemd-run` prints a warning. The new service stays up and the upgrade exits successfully. After [troubleshooting Nemotron](setup.md#install-the-nemotron-scorer), repeat the check from the checkout.
 

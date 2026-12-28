@@ -124,6 +124,11 @@ esac
             with connect_db(database) as db:
                 db.execute("ALTER TABLE job_availability DROP COLUMN poster")
                 db.execute("PRAGMA user_version=29")
+        elif version == 30:
+            with connect_db(database) as db:
+                for table in ("company_checks", "company_sites", "company_usage"):
+                    db.execute(f"DROP TABLE {table}")
+                db.execute("PRAGMA user_version=30")
         elif version < SCHEMA_VERSION:
             legacy_database(database, postings, version)
             with connect_db(database) as db:
@@ -186,7 +191,7 @@ esac
     ("failed 0 143", "inactive 0 0", ["reset-failed"]),
     ("inactive 0 0", "inactive 0 0", []),
 ])
-def test_upgrade_from_26_to_30(install, tmp_path, initial, stop, expected):
+def test_upgrade_from_26_to_31(install, tmp_path, initial, stop, expected):
     database, run = install
     error, log, calls = run(initial=initial, STOP_STATE=stop, STOP_EXIT="1" if stop.startswith("failed") else "0")
     assert error is None, log
@@ -195,7 +200,7 @@ def test_upgrade_from_26_to_30(install, tmp_path, initial, stop, expected):
                                 f"--user --wait --pipe --collect --quiet --working-directory={Path.cwd()} "
                                 f"{tmp_path / 'bin/uv'} run --offline --no-sync jobagent scorer check --quick"]
     assert "6200 MiB" in log and "Warning" not in log
-    assert "schema 30 verified" in log and "http://127.0.0.1:9832/" in log
+    assert "schema 31 verified" in log and "http://127.0.0.1:9832/" in log
     assert "applied jobs · 1 -> 1" in log
     for name in ("jobs", "feedback", "picks", "stretch_picks", "job_scores", "application_links",
                  "application_events", "job_availability", "contact_openings", "contact_events", "blind_reviews"):
@@ -208,7 +213,7 @@ def test_upgrade_from_26_to_30(install, tmp_path, initial, stop, expected):
     with connect_db(folder / "previous.db", read_only=True) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (26,)
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (30,)
+        assert db.execute("PRAGMA user_version").fetchone() == (31,)
         assert db.execute("SELECT ref FROM older_applications").fetchall() == [("1",)]
 
 
@@ -294,7 +299,7 @@ def test_uses_checked_out_schema_before_sync_and_for_verification(install):
     assert error is None and f"schema {future} verified" in log
 
 
-@pytest.mark.parametrize("version", [24, 25, 27, 28, 29, SCHEMA_VERSION])
+@pytest.mark.parametrize("version", [24, 25, 27, 28, 29, 30, SCHEMA_VERSION])
 def test_other_supported_schemas_and_growth(install, version):
     _, run = install
     error, log, _ = run(version=version, CHANGE="INSERT INTO feedback(job_id,action) SELECT id,'later' FROM jobs")
@@ -316,7 +321,7 @@ def test_loss_or_changed_application_count_blocks_restart(install, tmp_path, sql
     assert name in error and "start" not in calls, log
     assert_recovery(tmp_path, log)
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (30,)  # No automatic restore.
+        assert db.execute("PRAGMA user_version").fetchone() == (31,)  # No automatic restore.
 
 
 def assert_recovery(tmp_path, log):

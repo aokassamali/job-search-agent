@@ -32,7 +32,7 @@ def add_score(database, postings):
     posting = Job(**postings[0])
 
     def add(
-        name, *, track="da", fit=8, alignment=7, ats="greenhouse", company="Example Company",
+        name, *, track="da", fit=8, alignment=7, ats="greenhouse", company="Example Works",
         posted="2026-12-06T00:00:00Z", scored=NOW, location="San Francisco, CA", match=None,
     ):
         job = replace(
@@ -597,8 +597,8 @@ def test_reviewing_near_misses_only_probes_work_passes_until_one_verified(databa
 
     def probe(url, title, now):
         calls.append(title)
-        status = ("unverified", "closed", "active", "active", "active")[len(calls) - 1]
-        return availability.Availability(status, "fixture", url)
+        status = ("unverified", "closed", "active")[len(calls) - 1]
+        return availability.Availability(status, "fixture", "https://exampleworks.com/jobs/42")
 
     monkeypatch.setattr(availability, "probe", probe)
     assert select_daily(database, cfg, set(), now=NOW).picks == ()
@@ -866,8 +866,8 @@ def test_preview_and_ranking_keep_odds_but_prefer_confirmed_copy(database, sampl
     report = capsys.readouterr().out
     assert "3 jobs (2 unconfirmed)" in report and report.count("Opening unconfirmed") == 2
     assert "excluded" not in report and f"#{preferred} ·" not in report
-    assert report.index(f"#{strong} ·") < report.index(f"#{copy} ·") < report.index(f"#{older} ·")
-    assert [p.job_id for p in select_daily(database, cfg, set(), now=now).picks] == [strong, copy, older]
+    assert report.index(f"#{copy} ·") < report.index(f"#{strong} ·") < report.index(f"#{older} ·")
+    assert [p.job_id for p in select_daily(database, cfg, set(), now=now).picks] == [copy, strong, older]
     assert len(calls) == 4
 
 
@@ -904,15 +904,15 @@ def test_unconfirmed_morning_recheck_and_refill(database, sample_data, add_score
     assert read_daily_picks(database, cfg, now=night)[0].picks == initial.picks
     assert select_daily(database, cfg, set(), now=night + timedelta(minutes=59)).picks == initial.picks
     selected, _ = delivery_picks(database, cfg, now=night, live_at=morning)
-    expected = [first if keep else others[-1], *others[:2]]
+    expected = [first, *others[:2]] if keep else others
     assert [p.job_id for p in selected.picks] == expected
     assert [stamp for title, stamp in calls if title == "Data Analyst"] == [night.timestamp(), morning.timestamp()]
-    assert len(calls) == 6 + int(not keep)
+    assert len(calls) == 8
     assert save_delivery(database, selected, morning) == {"picks": 3, "stretches": 0}
     policy = load_filter_policy(cfg)
     cards = today.respond(database, policy, dict(action="list"), now=morning)["picks"]
     assert [c["id"] for c in cards] == expected
-    assert cards[0]["unconfirmed"] == (keep and status == "unverified")
+    assert all(c["unconfirmed"] for c in cards)  # None of the board checks identifies the employer.
     later = morning + timedelta(days=5)
     saved, receipts = read_daily_picks(database, cfg, now=night, live_at=later)
     assert [p.job_id for p in saved.picks] == expected and set(receipts) == set(expected)

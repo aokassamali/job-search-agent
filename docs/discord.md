@@ -55,6 +55,8 @@ uv run --locked --env-file .env jobagent post
 
 `post` publishes today's picks, sends the notice if needed and listens for existing buttons until you press Ctrl+C. If the service is already running, use `uv run --offline --no-sync --env-file .env jobagent post --once` to refresh local picks and exit. Neither command creates or edits job cards. A repeat run leaves a successful notice alone. Without the service, run `uv run --offline --no-sync jobagent site` separately to host the pages.
 
+Run health counts **Confirmed**, **Not listed** and **Can't tell**. On Today, **Apply** opens the confirmed company posting. If the company listing is uncertain, read the single warning under **Check first** and open the original posting. A recruiter job keeps its recruiter reminder.
+
 For health reports, create a second private text channel such as `#board`, grant the four permissions above and put its numeric ID in `DISCORD_BOARD_CHANNEL_ID` in `.env`. Leaving the value blank keeps health reports local. See the [WSL scheduling guide](scheduling.md).
 
 ## Application history and ratings

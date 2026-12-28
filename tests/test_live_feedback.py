@@ -274,7 +274,7 @@ def test_finalists_backfill_cache_and_recheck_at_delivery(database, postings, sa
     monkeypatch.setattr(av, "probe", check)
     first = select_daily(database, config, set(), now=NOW)
     assert [p.job_id for p in first.picks] == [6, 7, 8]
-    assert calls == [4, 5, 6, 7, 8]
+    assert calls == [4, 5, 6, 7, 8, 9, 10]
     calls.clear()
     assert select_daily(database, config, set(), now=NOW).picks == first.picks and not calls
     with connect_db(database) as c:

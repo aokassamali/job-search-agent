@@ -1085,7 +1085,7 @@ def test_schema_28_preserves_history_and_rolls_back_all_changes(database, postin
     initialize_db(database)
     assert applications.history(database) == history and storage.card_job(database, 333) == 3
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (30,)
+        assert db.execute("PRAGMA user_version").fetchone() == (31,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT count(*) FROM today_decisions").fetchone() == (0,)
         assert db.execute("SELECT work,fit FROM card_ratings").fetchone() == (4, 7)

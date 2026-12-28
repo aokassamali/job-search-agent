@@ -19,7 +19,8 @@ DB = ROOT / "data/agent.db"
 UNIT = "jobagent.service"
 SYSTEMCTL = ("systemctl", "--user")
 TABLES = ("jobs", "feedback", "picks", "stretch_picks", "job_scores", "application_links",
-          "application_events", "job_availability", "contact_openings", "contact_events", "blind_reviews")
+          "application_events", "job_availability", "contact_openings", "contact_events", "blind_reviews",
+          "company_checks", "company_sites", "company_usage")
 RECOVERY = "docs/scheduling.md#upgrade-recovery"
 
 

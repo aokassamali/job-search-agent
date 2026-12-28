@@ -265,6 +265,50 @@ Site 4n, approved 2026-12-27. The scorer, saved scores, pick order and request c
 
 **4. Slow email lookups.** The provider can take more than 20 seconds the first time it looks a person up. Allow 60 seconds for the email run and its status checks. Other waits stay as they are. The morning notice still goes out after at most 60 seconds, and a lookup in progress still finishes and saves.
 
+### Openings checked on the company's own site
+
+Site 4o, approved 2026-12-28. The scorer, its prompts, saved scores and the contact request caps do not change.
+
+A job board can list a role after the company has closed it. Before a job takes a seat, look for it on the company's own hiring site.
+
+**1. Three results.** Each finalist whose link check passed gets one of these:
+
+- **Confirmed.** The role is open on the company's site. This includes a link check that already ended there. An active job page on www.usajobs.gov confirms a federal job.
+- **Not listed.** The company's complete list was read and the role is not on it. The job cannot take a seat, and the next best job is checked.
+- **Can't tell.** Everything else: no site found, a blocked, slow, changed or oversized response, a partial list, an unclear title or location, or a cap reached.
+
+An open result on a job board alone is never Confirmed. Decide from known hiring systems and the employer's identity, not from a list of boards, because new boards appear.
+
+**2. Finding the site.** Use these in order:
+
+1. Links and native IDs already saved for the same employer. Ignore legal suffixes.
+2. The employer's careers page on a domain guessed from its name. Allow redirects across .com, .org and .io for that same name. Drop tracking parameters. Require an exact employer phrase in a title or heading segment and a link to a supported hiring system.
+3. A hiring-system address guessed from the name. This can confirm a role, never reject one, because another company can own that address.
+
+Remember a found site or a definite search miss for seven days. Retry an interrupted search after 30 minutes. Other inconclusive searches last one day. Support Workday, Greenhouse, Lever, Ashby, Paylocity and Oracle lists. Avature and other employer pages are confirmed only by the existing link check.
+
+**3. Matching the role.**
+
+- Match the normalized title and a compatible location. When the board names only the US, accept any US location for that exact title. This includes remote US listings. Keep the usual location check for a city or state. When a description is available, it must not describe a clearly different job.
+- Reject only when every known site of that employer was identified with certainty and read completely, and no title is the same or close. A close title or a different location is Can't tell. A missing location matters only for the same or a close title. An identified Workday site may use a different legal employer name.
+- Read one page at a time. Stop at the first confirmed job. Skip malformed rows. Keep valid rows if a later page fails. Either problem makes the list incomplete.
+- When a list is too long to read, search it by title. A search can confirm a role, never reject one.
+- When the company's list has the role, a stale or blocked board link does not matter. The job is Confirmed.
+
+**4. Order.** Confirmed jobs come first, across all ages. Can't tell jobs only fill seats that are still empty. The existing order applies inside each group. The same rule applies to a second look and to the daily stretch. Keep checking down the list until the seats have confirmed jobs, the candidates end or the cap is reached. Existing age and match limits for blocked links still apply.
+
+**5. Recruiter jobs.** The employer is not named, so there is no site to check. They keep the recruiter note and their current place in the order, beside Confirmed jobs. Never look for the role on the agency's own site to reject it.
+
+**6. On the card.**
+
+- **Apply** opens the company's posting for a Confirmed job.
+- A Can't tell job shows "Couldn't confirm this on the company's site." as a Check first note. It replaces the existing unconfirmed-link note, so there is one note, not two.
+- Delivered jobs keep their place and are not rechecked for removal.
+
+**7. Limits.** At most 40 employers and 300 requests a day, reserved before each request, and 20 seconds per job. Protect the last 60 requests and six employers for saved, undelivered picks. At the cap, fill remaining seats under the existing link rules. Give the whole verification pass five minutes. After that use only current evidence. Keep the existing spacing per host, public-address check and User-Agent. Send only the public title or company name. Retry a transport error, timeout or HTTP 5xx once within the same budget. Count the retry. Skip retries for HTTP 403 and 429. A result normally lasts four hours, including a cap. If network trouble or server errors prevent a decision, check again after 30 minutes. Recheck expired picks from 02:00 before the 07:00 message. Not listed lasts seven days, but a new posting link is checked fresh. A failure here never stops the other jobs, the search or the message.
+
+Health shows the counts of confirmed, not listed and can't tell. `jobagent misses` gives the reason for a job that was not listed.
+
 ### Follow-ups and outcomes
 
 An application is in one of three stages. The site works out the first two from dates, so the owner never has to answer "How did it end?".
@@ -486,6 +530,7 @@ Work happens on a branch in a separate worktree, because the live service runs d
 | 4l | Contacts that show up | `pytest tests/test_contacts.py tests/test_contact_contracts.py tests/test_contact_ranking.py` covers a slow run, the unchanged short waits and caps, both date spellings, unfinished jobs and degrees, past employers with aliases, near-miss names, malformed entries and an unchanged scorer input. `tests/contact_scenarios.py` keeps its totals. On the owner's PC, replay one saved search and confirm a suggested person |
 | 4m | Contacts at the right level and deal-focused jobs | `pytest tests/test_contacts.py tests/test_contact_ranking.py tests/test_filters.py tests/test_notes.py` or the matching files cover levels, places, weak matches, older picks, the title rule and its exceptions, unchanged delivered jobs and the notice. `tests/contact_scenarios.py` keeps zero false suggestions. Replay the title rule on the owner's PC |
 | 4n | Job posters, recruiter jobs and people abroad | `pytest tests/test_contacts.py tests/test_contact_ranking.py tests/test_notes.py` and the availability tests cover the poster section, hostile and changed pages, one poster on several jobs, recruiter jobs with and without a poster, places abroad and a slow email run. `tests/contact_scenarios.py` keeps zero false suggestions. Read one real posting on the owner's PC |
+| 4o | Openings checked on the company's own site | `pytest tests/test_company_sites.py` covers each hiring system, the three results, identity, partial lists, close titles, order, recruiter jobs, caps, the 07:00 recheck, one note and the upgrade. On the owner's PC, replay recent picks against the live sites |
 | 5 | Gmail sign-in and matching | The owner signs in once and the read-only grant is confirmed. `pytest tests/test_gmail.py` covers query limits, scope checks, matching, hostile email text and what is stored |
 | 6 | Gmail results on the site, automatic rejections, the check on opening and the 17:00 check | `pytest tests/test_gmail_suggestions.py` covers clear rejections moving directly and being put back, unclear or multiple matches asking first, a person who can't help, confirm and dismiss for everything else, lapsed access, message rules and the check on opening, including the 15-minute wait and several tabs |
 | 7 | Optional: Hunter **Find email** button | `pytest tests/test_hunter.py` covers the monthly cap, no lookup without a click, a missing key and no result |

@@ -12,6 +12,7 @@ import sys
 from jobagent import applications, backups
 from jobagent.db import SCHEMA_VERSION, DatabaseSchemaError, connect_db, database_counts, initialize_db, upgrade_db_if_needed
 from jobagent.discord_bot import run_discord
+from jobagent.pipeline import company_sites
 from jobagent.pipeline.coverage import show_coverage
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_database, load_filter_policy
@@ -164,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--job-id", type=_positive_int, help="Limit the audit to one internal job ID")
     replay.add_argument("--compare-reasoning", action="store_true",
                         help="Compare historical Qwen reasoning off/on sequentially without checking links or saving")
+    exclusions_report = commands.add_parser("misses", help="Show saved company-site exclusions offline")
+    exclusions_report.add_argument("--date", type=date.fromisoformat, help="Limit to a local check date")
     misses = commands.add_parser("audit-misses", help="Inspect work-aligned jobs just below the fit cutoff offline")
     window = misses.add_mutually_exclusive_group(required=True)
     window.add_argument("--date", type=date.fromisoformat)
@@ -351,6 +354,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if args.command == "show-job":
             return _show_jobs(db_path, args.ids, load_filter_policy(args.config))
+        if args.command == "misses":
+            from jobagent.pipeline.misses import company_misses
+            print("\n".join(company_misses(db_path, args.date)) or "No company-site exclusions recorded.")
+            return 0
         if args.command == "audit-misses":
             from jobagent.pipeline.misses import audit_misses, miss_summary, recent_misses, recheck_summary
             if args.recent:
@@ -500,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+@company_sites.verification_pass()
 def _preview_matches(db_path, config, day=None, *, near_misses=False):
     from jobagent.pipeline.gaps import gap_description
     from jobagent.pipeline.misses import link_summary, recheck_summary
@@ -513,9 +521,11 @@ def _preview_matches(db_path, config, day=None, *, near_misses=False):
     blocked = []
     rows = preview_verified(db_path, config, blocked_links=blocked)
     for row in blocked:
-        print(f"#{row['id']} · excluded · {link_summary(row['availability_status'], row['link_reason'])}")
+        print(f"#{row['id']} · excluded · {link_summary(row['availability_status'], row['link_reason'], row['site_status'])}")
     label = "job" if len(rows) == 1 else "jobs"
-    unconfirmed = sum(row["availability_status"] == "unverified" for row in rows)
+    def uncertain(row):
+        return row["site_status"] == "unknown" or row["site_status"] is None and row["availability_status"] == "unverified"
+    unconfirmed = sum(uncertain(row) for row in rows)
     summary = f"{len(rows)} {label} ({unconfirmed} unconfirmed)" if unconfirmed else f"{len(rows)} verified {label}"
     print(f"{summary} available for open slots. Preview only. No reservations or Discord messages.")
     stretches = []
@@ -524,14 +534,15 @@ def _preview_matches(db_path, config, day=None, *, near_misses=False):
         stretches = verified_near_misses(db_path, config, blocked_links=skipped)
         for job_id, status in skipped:
             print(f"#{job_id} · excluded · link {status}")
-        print(f"Separate review · {len(stretches)} verified stretch")
+        label = "unconfirmed" if any(uncertain(row) for row in stretches) else "verified"
+        print(f"Separate review · {len(stretches)} {label} stretch")
     for row in rows + stretches:
         place = policy.display_location(row["location"], row["raw_text"], row["work_mode"])
         text = (f"#{row['id']} · {display_label(row['company'])} · {display_label(row['title'])} · {place or 'Location unspecified'} · "
                 f"work {row['work_alignment']}/10 · fit {row['fit']}/10")
         if "match" in (assessment := json.loads(row["assessment"])):
             text += f" · match {assessment['match']:.1%}"
-        if row["availability_status"] == "unverified":
+        if uncertain(row):
             text += " · Opening unconfirmed"
         if row in stretches:
             gap = gap_description(row) if policy.notes == "model" else None
@@ -541,7 +552,7 @@ def _preview_matches(db_path, config, day=None, *, near_misses=False):
             stamp = row["posted_at"] or "unknown"
             text += (f" · opened {stamp}" if len(stamp) == 10 else
                      f" · feed update at discovery {stamp[:10]} · original date unknown")
-        for line in (text, credit + row["url"]):
+        for line in (text, credit + (row["company_url"] or row["url"])):
             print("".join(c for c in line if c.isprintable()))
 
 

@@ -473,7 +473,7 @@ def test_stretches_separate_verified_limited_and_actionable(database, sample_dat
     first, linked = delivery_picks(database, cfg, now=NOW, live_at=NOW)
     assert not linked and not first.picks
     assert [p.job_id for p in first.stretches] == ids[2:3]
-    assert checked == [f"Data Analyst {i}" for i in range(3)]
+    assert checked == [f"Data Analyst {i}" for i in range(6)]
     assert first.stretches[0].reason == "Fit is one point below the cutoff."
     settings = json.loads(cfg.read_text())
     settings["selection"]["notes"] = "model"
@@ -503,7 +503,7 @@ def test_stretches_separate_verified_limited_and_actionable(database, sample_dat
         assert not retry.stretches and not retry.picks and not saved
         assert (await _deliver(database, sample_data, channel)).status == "succeeded"
         assert len(channel.posts) == 1
-        assert len(checked) == 3
+        assert len(checked) == 6
         assert [j.id for j in read_stored_jobs(database, include_scored=True) if j.already_seen] == ids[2:3]
         with connect_db(database) as db:
             assert db.execute("SELECT * FROM picks").fetchall() == []

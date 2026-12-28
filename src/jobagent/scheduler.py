@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from jobagent import backups, outreach
 from jobagent.backups import Settings as BackupSettings
 from jobagent.db import SCORE_REVISION, connect_db, stage_lock
-from jobagent.pipeline import contacts
+from jobagent.pipeline import company_sites, contacts
 from jobagent.pipeline.discovery import excluded_count, fallback_settings, fetch_one_page, import_cached
 from jobagent.pipeline.fetch import boards_for_night, fetch_sources
 from jobagent.pipeline.filters import filter_session, load_filter_policy, schedule_timezone
@@ -521,8 +521,11 @@ class Pipeline:
             self._archive_check = local.date()
 
     async def tick(self, notify, report=None, *, clock=lambda: datetime.now(UTC)) -> bool:
-        with filter_session():
-            return await self._tick(notify, report, clock)
+        now = clock()
+        # Morning preparation, selection and delivery share the same wait.
+        morning = datetime.combine(self.schedule.cycle(now), self.schedule.post, self.schedule.zone)
+        with filter_session(), (company_sites.verification_pass() if now >= morning else nullcontext()):
+            return await self._tick(notify, report, clock, now)
 
     async def _backup(self, night):
         prior = night.stages.get("backup")
@@ -539,9 +542,8 @@ class Pipeline:
         except Exception as error:
             print(f"Could not record backup ({type(error).__name__}).", flush=True)
 
-    async def _tick(self, notify, report, clock):
+    async def _tick(self, notify, report, clock, now):
         self.policy = self.policy.for_database(self.db)
-        now = clock()
         schedule = self.schedule
         day = schedule.cycle(now)
         night = Night(self.db, day, clock)
@@ -769,6 +771,7 @@ def health_line(night: Night, schedule: Schedule) -> str:
     if start - scheduled >= RETRY:
         summary.append(f"missed nightly start · caught up at {start.astimezone(schedule.zone):%H:%M %Z}")
     with connect_db(night.db, read_only=True) as conn:
+        summary.append(company_sites.summary(conn, night.day.isoformat()))
         previous_day = conn.execute("SELECT MAX(run_date) FROM runs WHERE kind IN ('local','fetch') AND run_date < ?",
                                     (night.day.isoformat(),)).fetchone()[0]
     if previous_day:

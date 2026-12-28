@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from jobagent.db import SCORE_REVISION, connect_db
+from jobagent.pipeline.company_sites import summary
 from jobagent.pipeline.discovery import excluded_count
 from jobagent.pipeline.filters import filter_database, filter_session, load_filter_policy
 from jobagent.pipeline.triage import scoring_queue
@@ -25,6 +26,7 @@ def show_coverage(db_path: Path, config: Path, phrase: str | None = None) -> Non
     waiting = {d.job.id for jobs in tiers.values() for d in jobs}
     with connect_db(db_path, read_only=True) as conn:
         conn.execute("BEGIN")
+        print(summary(conn))
         jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
         scored = {i for (i,) in conn.execute("SELECT DISTINCT job_id FROM job_scores WHERE score_revision=?", (SCORE_REVISION,))}
         delivered = {i for (i,) in conn.execute("""

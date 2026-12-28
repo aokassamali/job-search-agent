@@ -8,7 +8,7 @@ from jobagent.db import (
     PICK_BLOCKS_RESELECTION, SCORE_REVISION, StoredJob, check_schema, connect_db, no_decision, reservation_time,
     serialized_stage,
 )
-from jobagent.pipeline import availability, exclusions
+from jobagent.pipeline import availability, company_sites, exclusions
 from jobagent.pipeline.discovery import import_cached
 from jobagent.pipeline.duplicates import Openings
 from jobagent.pipeline.filters import (
@@ -20,6 +20,7 @@ from jobagent.pipeline.gaps import gap_description
 from jobagent.pipeline.us_locations import resolve_us
 from jobagent.pipeline.normalize import Job, display_label
 from jobagent.pipeline.qualifications import selection_block
+from jobagent.pipeline.recruiters import recruiter_evidence
 from jobagent.pipeline.ranking import ranking_note, reserve_review, review_input, run_review, trace_review
 from jobagent.pipeline.titles import words
 from jobagent.release import RELEASED, SECOND_LOOK, untracked_application
@@ -39,8 +40,10 @@ _SCORED_JOBS = f"""
     SELECT jobs.*, released.first_shown, NULL AS reserved_at, score.track, score.fit, score.work_alignment,
            score.work_mode, score.reason, score.evidence, score.assessment, score.years_required, score.scored_at,
            av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
+           cs.status AS site_status, cs.expires AS site_expires, cs.posting AS company_url,
            EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
     FROM jobs
+    LEFT JOIN company_checks cs ON cs.job_id=jobs.id AND cs.url=jobs.url
     LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
     JOIN latest_scores AS score ON score.job_id = jobs.id AND score.score_order = 1
     LEFT JOIN {RELEASED} released ON released.job_id=jobs.id
@@ -56,10 +59,12 @@ _SAVED_PICKS = f"""
            ))) AS review_flag,
            score.fit, score.work_alignment, score.work_mode, score.reason, score.evidence, score.assessment, score.years_required, score.scored_at,
            av.status AS availability_status, av.retry_after, av.reason AS link_reason, av.destination,
+           cs.status AS site_status, cs.expires AS site_expires, cs.posting AS company_url,
            EXISTS(SELECT 1 FROM latest_decisions WHERE job_id=jobs.id AND (action IN ('skip','applied') OR reopened)) AS acted
     FROM picks
     JOIN jobs ON jobs.id = picks.job_id
     LEFT JOIN {RELEASED} released ON released.job_id=jobs.id
+    LEFT JOIN company_checks cs ON cs.job_id=jobs.id AND cs.url=jobs.url
     LEFT JOIN job_availability av ON av.job_id=jobs.id AND av.url=jobs.url
     JOIN job_scores AS score ON score.rowid = (
         SELECT candidate.rowid
@@ -112,6 +117,7 @@ class ScoreShortfall:
     one_below_fit: int = 0
     closed: int = 0
     unverified: int = 0
+    not_listed: int = 0
 
     def explain(self) -> str:
         """Summarize the unshown pool, which can include scores from earlier nights."""
@@ -125,6 +131,8 @@ class ScoreShortfall:
             parts.append(f"{self.below_both} missed both")
         if self.closed or self.unverified:
             parts.append(f"Passed both · {self.closed} closed · {self.unverified} unverified")
+        if self.not_listed:
+            parts.append(f"{self.not_listed} not listed on the company's site")
         return "Recent unshown jobs · " + " · ".join(parts) if parts else ""
 
 
@@ -178,12 +186,18 @@ def selection_pool(
     used = any(job in released for job, in connection.execute(
         "SELECT job_id FROM picks WHERE pick_date=? AND delivered_at IS NOT NULL", (pick_date,)))
     valid_pending = set()
+    reconsider = []
     for row in connection.execute(_SAVED_PICKS, (pick_date, SCORE_REVISION, True)):
         if row["delivered_at"] is not None or not _reserved_eligible(row, policy, rules, now):
             continue
         if row["id"] in released:
             if used or not connection.execute(f"SELECT 1 WHERE {untracked_application('?1')}", (row["id"],)).fetchone():
                 continue
+        # A fallback reservation must still compete with newly confirmed jobs.
+        # Later reservations can move up if an earlier one lost confirmation.
+        if reconsider or _fallback(row, now):
+            reconsider.append(row)
+            continue
         if openings.add(row):
             if row["id"] in released:
                 used = True
@@ -219,8 +233,9 @@ def selection_pool(
             {"revision": SCORE_REVISION, "cutoff": cutoff, "pick_date": pick_date, "now": now.timestamp(), "historical_end": historical_end},
         )
         below_alignment = below_fit = below_both = 0
-        one_below_fit = closed = unverified = 0
-        returning = []
+        one_below_fit = closed = unverified = not_listed = 0
+        returning = [r for r in reconsider if r["first_shown"] and not used]
+        qualified.extend(r for r in reconsider if not r["first_shown"])
         for row in candidates:
             if row["first_shown"] and used:
                 continue
@@ -231,10 +246,19 @@ def selection_pool(
             if policy.posting_check(_blocked, row["raw_text"], row["assessment"]):
                 continue
             low_work, low_fit = row["work_alignment"] < _work_floor(row, policy, rules), row["fit"] < rules.fit
-            if availability.current_check(row, now) and not _link_ok(row, policy, now, stretch=low_fit):
+            # Read-only shortfall diagnostics exclude blocked links. A real
+            # stretch candidate can still be rescued by a company listing.
+            checked = _ready(row, now) or (low_fit and stretches is None and availability.current_check(row, now))
+            if (not checked and not low_work and (not low_fit or stretches is not None)
+                    and company_sites.expired() and not availability.current_check(row, now)):
+                continue
+            if checked and not _link_ok(row, policy, now, stretch=low_fit):
                 if not low_work and not low_fit:
-                    closed += row["availability_status"] == "closed"
-                    unverified += row["availability_status"] == "unverified"
+                    if row["site_status"] == "not_listed":
+                        not_listed += 1
+                    else:
+                        closed += row["availability_status"] == "closed"
+                        unverified += row["availability_status"] == "unverified"
                     if blocked_links is not None:
                         blocked_links.append(row)
                 continue
@@ -265,7 +289,7 @@ def selection_pool(
             stretches[:] = openings.unique(stretches, now, policy.timezone)
         if len(qualified) < len(available):
             shortfall = ScoreShortfall(rules.alignment, rules.fit, below_alignment, below_fit, below_both,
-                                       policy.secondary_alignment, one_below_fit, closed, unverified)
+                                       policy.secondary_alignment, one_below_fit, closed, unverified, not_listed)
     return available, qualified, shortfall, release
 
 
@@ -273,20 +297,35 @@ def _work_floor(row, policy, rules):
     return policy.alignment_floor(row["location"], row["raw_text"], row["salary_bands"], rules.alignment)
 
 
+def _ready(row, now):
+    if company_sites.current(row, now):
+        return row["site_status"] != "unknown" or availability.current_check(row, now)
+    return availability.current_check(row, now) and recruiter_evidence(row["company"], row["raw_text"]) is not None
+
+
+def _fallback(row, now):
+    if company_sites.current(row, now):
+        return row["site_status"] == "unknown"
+    # At the cap an unchecked board link can compete for a fallback seat.
+    return company_sites.limited() and recruiter_evidence(row["company"], row["raw_text"]) is None
+
+
 def _link_ok(row, policy, now, *, stretch=False):
+    if company_sites.current(row, now) and row["site_status"] != "unknown":
+        return row["site_status"] == "confirmed"
     return row["availability_status"] == "active" or availability.unconfirmed_pick(row, policy, now, stretch=stretch)
 
 
 def _reserved_eligible(row, policy, rules, now, *, pending=True):
     # Only an undelivered reservation needs a current check. Leave it in
     # the pool while verify_finalists refreshes missing or expired evidence.
-    if (row["delivered_at"] and policy.unconfirmed) or availability.current_check(row, now):
-        if not _link_ok(row, policy, now):
-            return False
-    elif not pending:
-        return False
     if row["delivered_at"]:
         policy = replace(policy, excluded=exclusions.EMPTY, title_exclusions=TitleExclusions())
+    elif _ready(row, now):
+        if not _link_ok(row, policy, now):
+            return False
+    elif not pending or company_sites.expired() and not availability.current_check(row, now):
+        return False
     scored_at = datetime.fromisoformat(row["scored_at"])
     if scored_at.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC.
         scored_at = scored_at.replace(tzinfo=UTC)
@@ -299,6 +338,7 @@ def _reserved_eligible(row, policy, rules, now, *, pending=True):
 
 
 @serialized_stage
+@company_sites.verification_pass()
 def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, pick_date=None, fresh_only=False):
     policy = policy.for_database(db_path)
     day = pick_date or policy.pick_date(now)
@@ -306,20 +346,24 @@ def verify_finalists(db_path, policy, rules, now, target_names=frozenset(), *, p
         conn.row_factory = sqlite3.Row
         for row in conn.execute(_SAVED_PICKS, (day, SCORE_REVISION, False)).fetchall():
             if row["delivered_at"] is None and _reserved_eligible(row, policy, rules, now):
-                availability.cached_check(conn, row, now)
+                if not _ready(row, now):
+                    company_sites.check(conn, row, now, policy.pick_date(now))
         checked = set()
         while True:
             ranks, candidates, _, _ = selection_pool(conn, policy, rules, now, pick_date=day)
             finalists = sorted(candidates, key=lambda item: _rank_key(item, target_names, now, policy.timezone))
-            pending = [row for row in finalists[:len(ranks)] if row["id"] not in checked
-                       and (not fresh_only or seat_tier(row, now, policy.timezone) <= 0)]
+            if fresh_only:
+                finalists = [r for r in finalists if seat_tier(r, now, policy.timezone) <= 0]
+            # Unchecked rows compete at their best possible rank. A fallback
+            # drops behind every unchecked candidate on the next pass.
+            pending = [row for row in finalists[:len(ranks)] if (row["id"], row["url"]) not in checked
+                       and not _ready(row, now)]
             if not pending:
                 break
             for row in pending:
-                checked.add(row["id"])
-                availability.cached_check(conn, row, now)
-            # A failed preferred link can expose another copy of the same role.
-            # A redirected URL can also match an application logged by link.
+                checked.add((row["id"], row["url"]))
+                company_sites.check(conn, row, now, policy.pick_date(now))
+            # Re-read after probes. A redirect can identify a past application.
 
 
 def _passes_filters(row: sqlite3.Row, policy: FilterPolicy, cutoff: datetime) -> bool:
@@ -329,6 +373,7 @@ def _passes_filters(row: sqlite3.Row, policy: FilterPolicy, cutoff: datetime) ->
 
 
 @serialized_stage
+@company_sites.verification_pass()
 def select_daily(
     db_path: Path,
     config_path: Path,
@@ -352,7 +397,7 @@ def select_daily(
         connection.row_factory = sqlite3.Row
         def finalists():
             available, qualified, shortfall, release = selection_pool(connection, policy, rules, current, pick_date=pick_date)
-            qualified = [row for row in qualified if availability.current_check(row, current)]
+            qualified = [row for row in qualified if _ready(row, current)]
             qualified.sort(key=lambda item: _rank_key(item, target_names, current, policy.timezone))
             return available, qualified[:len(available)], shortfall, release
 
@@ -360,7 +405,7 @@ def select_daily(
         check_schema(connection)
         available, rows, shortfall, release = finalists()
         for backend in reviewer.providers:
-            if len(rows) < 2:
+            if sum("rank" not in row.keys() for row in rows) < 2:
                 break
             request = review_input(rows, policy, target_names, backend)
             call_day = policy.pick_date(datetime.now(UTC))
@@ -380,7 +425,7 @@ def select_daily(
                 trace_review(db_path, backend, request, outcome, order, latency, flagged)
             if outcome == "ranked":
                 # Only break ties in tier and match probability.
-                rows.sort(key=lambda row: (_rank_key(row, target_names, current, policy.timezone)[:2], order.index(row["id"])))
+                rows.sort(key=lambda row: (_rank_key(row, target_names, current, policy.timezone)[:3], order.index(row["id"])))
                 break
             if outcome in ("daily call limit reached", "finalists changed during review"):
                 break
@@ -399,7 +444,7 @@ def select_daily(
         if rows and policy.unconfirmed:
             # A confirmed pick can become blocked too. Keep each new seat's time
             # with the nightly tier checkpoint, without moving it on retries.
-            stamps = {row["id"]: current.isoformat() for row in rows}
+            stamps = {row["id"]: row["reserved_at"] or current.isoformat() for row in rows}
             connection.execute("""INSERT INTO runs(kind,run_date,status,counts)
                 VALUES('inference',?,'succeeded',?) ON CONFLICT(kind,run_date)
                 DO UPDATE SET counts=json_patch(counts,excluded.counts)""",
@@ -416,7 +461,7 @@ def preview_verified(db_path: Path, config_path: Path, *, blocked_links=None):
     policy, rules = load_filter_policy(config_path, db_path), selection_rules(config_path)
     with connect_db(db_path, read_only=True) as conn:
         ranks, rows, _, _ = selection_pool(conn, policy, rules, now, blocked_links=blocked_links)
-        checked = [row for row in rows if availability.current_check(row, now)]
+        checked = [row for row in rows if _ready(row, now)]
         return sorted(checked, key=lambda r: _rank_key(r, set(), now, policy.timezone))[:len(ranks)]
 
 
@@ -428,6 +473,7 @@ def verified_near_misses(db_path, config_path, *, now=None, blocked_links=None):
 
 
 @serialized_stage
+@company_sites.verification_pass()
 def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
     """Verify one additional stretch independently of the number of open seats."""
     day = policy.pick_date(current)
@@ -444,15 +490,19 @@ def _verified_stretches(db_path, policy, rules, current, blocked_links=None):
                 return [], shown, shortfall
             for row in sorted(near, key=lambda row: _rank_key(row, set(), current, policy.timezone)):
                 key = row["id"], row["url"]
-                if row["availability_status"] == "active" and row["retry_after"] > current.timestamp():
+                if _ready(row, current):
                     active.append(row)
                     if len(active) + shown == rules.stretch.limit:
                         return active, shown, shortfall
                 elif key not in checked:
                     checked.add(key)
-                    status = availability.cached_check(conn, row, current)
-                    if blocked_links is not None and status != "active":
-                        blocked_links.append((row["id"], status))
+                    company_sites.check(conn, row, current, day)
+                    if blocked_links is not None:
+                        status = conn.execute("""SELECT coalesce(nullif(c.status,'unknown'),a.status)
+                            FROM job_availability a LEFT JOIN company_checks c USING(job_id,url)
+                            WHERE a.job_id=?""", (row["id"],)).fetchone()
+                        if status and status[0] not in ("active", "confirmed"):
+                            blocked_links.append((row["id"], status[0]))
                     break
             else:
                 return active, shown, shortfall
@@ -480,6 +530,7 @@ def read_daily_picks(
         return DailySelection(pick_date, picks, ranking=ranking_note(connection, pick_date)), delivered
 
 
+@company_sites.verification_pass()
 def delivery_picks(db_path, config_path, *, now=None, live_at=None, target_companies=frozenset()):
     live_at = live_at or datetime.now(UTC)
     selected = select_daily(db_path, config_path, target_companies, now=now or live_at, live_at=live_at)
@@ -547,7 +598,10 @@ def seat_tier(row, now, zone):
 def _rank_key(row, target_names, now, zone):
     age = row_age(row, now, zone)
     _, effort = application_effort(row["url"], row["ats"] or row["source"])
+    # Keep existing reservations stable within each confirmation group.
+    prior = row["rank"] if "rank" in row.keys() else 4
     return (
+        (_fallback(row, now), prior),
         SECOND_LOOK if row["first_shown"] else age.tier, -json.loads(row["assessment"]).get("match", 0), -age.stamp,
         -(row["work_alignment"] + row["fit"]), -row["fit"], _EFFORT_ORDER[effort],
         words(row["company"]) not in target_names, row["id"],
@@ -585,7 +639,7 @@ def _as_pick(row, policy, rules, now, *, stretch=False) -> Pick:
             "Only one criterion was checked. Verify the full requirements in the posting."
         )
     return Pick(
-        row["id"], row["rank"], display_label(row["company"]), display_label(row["title"]), row["url"], location, mode,
+        row["id"], row["rank"], display_label(row["company"]), display_label(row["title"]), row["company_url"] or row["url"], location, mode,
         row["track"], row["fit"], row["work_alignment"], ats, effort, reason, tuple(json.loads(row["evidence"])), row["source"], pay_label, market,
-        bool(row["review_flag"]), age.label, not stretch and row["availability_status"] == "active",
+        bool(row["review_flag"]), age.label, not stretch and (row["site_status"] == "confirmed" or row["availability_status"] == "active"),
     )

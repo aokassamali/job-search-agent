@@ -40,7 +40,7 @@ _JOBS = f"""
     )
     SELECT j.id,display_label(j.company) company,display_label(j.title) title,j.location,j.posted_at,j.source,j.first_seen_at,j.url,
            j.expires_at,j.salary_bands,d.pick_date,d.close,d.rank,{reservation_time("d")},
-           a.status AS availability_status,a.reason AS link_reason,a.destination,
+           a.status AS availability_status,a.reason AS link_reason,a.destination,c.status AS site_status,c.posting AS company_url,
            j.raw_text, s.work_mode, (:job OR d.pick_date=:day OR d.close) AS summary,
            s.fit,s.work_alignment,s.assessment,s.evidence,s.track,s.score_revision AS scored_revision,
            julianday(s.scored_at) <= julianday(d.delivered_at) AS original_score,
@@ -48,6 +48,7 @@ _JOBS = f"""
     FROM deliveries d JOIN jobs j ON j.id=d.job_id
     LEFT JOIN {RELEASED} r ON r.job_id=j.id
     LEFT JOIN latest_decisions ld ON ld.job_id=j.id
+    LEFT JOIN company_checks c ON c.job_id=j.id AND c.url=j.url
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
     LEFT JOIN job_scores s ON NOT EXISTS (
         SELECT 1 FROM blind_reviews b WHERE b.job_id=j.id AND b.rated_at IS NULL
@@ -65,13 +66,14 @@ def _jobs(db, now, day, job=None, *, policy=None, recover=None, tracked=False):
     args = dict(revision=SCORE_REVISION, since=today_since(day), day=str(day), job=job, recover=job if tracked else recover, tracked=tracked)
     for record in db.execute(_JOBS, args):
         row = dict(record)
-        row["closed"] = row["availability_status"] == "closed" or (
+        row["closed"] = (row["availability_status"] == "closed" and row["site_status"] != "confirmed") or (
             row["expires_at"] is not None and row["expires_at"] <= now.timestamp())
-        row["unconfirmed"] = not row["closed"] and row["availability_status"] == "unverified"
+        blocked = row["availability_status"] == "unverified" and row["site_status"] != "confirmed"
+        row["unconfirmed"] = not row["closed"] and (blocked or row["site_status"] == "unknown")
         if not tracked and row["id"] != recover and (row["pick_date"] != str(day) or row["reopened"]):
             if row["closed"] or row["decision"] in ("applied", "skip"):
                 continue
-            if row["unconfirmed"] and not row["reopened"] and not availability.unconfirmed_pick(
+            if blocked and not row["reopened"] and not availability.unconfirmed_pick(
                     row, policy, now, stretch=row["close"]):
                 continue
         yield row
@@ -184,8 +186,10 @@ def _reasons(row, resume_path, quiet_tools=frozenset()):
 def _apply(row):
     if row["closed"]:
         return None
+    if row["site_status"] == "confirmed" and (posting := applications.public_link(row["company_url"])):
+        return dict(url=posting, label="Apply on company site")
     dest = applications.public_link(row["destination"]) if row["availability_status"] == "active" else None
-    if (dest and not availability.review_board(dest) and not availability._general_destination(dest)
+    if (row["site_status"] is None and dest and not availability.review_board(dest) and not availability._general_destination(dest)
             and not (urlsplit(dest).hostname or "").endswith("himalayas.app")):
         return dict(url=dest, label="Apply on company site")
     if url := applications.public_link(row["url"]):
@@ -223,7 +227,7 @@ def _detail(db, row, policy, now, resume_path):
         reminders.append(dict(line=f"This posting mentions {employer.mention}. Check whether the work is in an industry you exclude."))
     # Keep the clearance and unreadable-profile notices even when both reminders apply.
     gaps = (gaps + reminders)[:3] if missing_profile else gaps[:3 - len(reminders)] + reminders
-    gaps = notes.posting_notes(row["company"], row["raw_text"], row["unconfirmed"]) + gaps
+    gaps = notes.posting_notes(row["company"], row["raw_text"], row["unconfirmed"], site=row["site_status"]) + gaps
     fields = ("id", "evidence", "version", "profile", "name", "role", "note", "shared", "email", "x",
               "emailAdded", "xAdded", "state", "available", "category", "angle")
     events = outreach.histories(db, row["id"])

@@ -26,7 +26,7 @@ _JOBS = f"""
     SELECT j.id,display_label(j.company) company,display_label(j.title) title,j.url,j.source,j.expires_at,j.posted_at,j.first_seen_at,
            p.score_revision,p.pick_date,sp.pick_date stretch,
            coalesce(p.track,s.track,'unknown') family,s.work_alignment work,s.fit,
-           sub.stamp submitted,a.status,a.retry_after,
+           sub.stamp submitted,a.status,a.retry_after,c.status AS site_status,c.posting AS company_url,
            EXISTS(SELECT 1 FROM application_links WHERE job_id=j.id) pasted,
            d.action decision,d.created_at decided,d.reason,d.note
     FROM tracked t JOIN jobs j ON j.id=t.job_id
@@ -34,6 +34,7 @@ _JOBS = f"""
     LEFT JOIN picks p ON p.job_id=j.id AND p.delivered_at IS NOT NULL
     LEFT JOIN stretch_picks sp ON sp.job_id=j.id AND sp.delivered_at IS NOT NULL
     LEFT JOIN submitted sub ON sub.job_id=j.id
+    LEFT JOIN company_checks c ON c.job_id=j.id AND c.url=j.url
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
     -- A job logged after its practice draw must stay blind, including in aggregate rates.
     LEFT JOIN job_scores s ON NOT EXISTS (
@@ -49,13 +50,14 @@ def research_method(row, now, zone, submitted, final, pasted):
     if row.get("closed") or row.get("decision") == "skip" or final:
         return ""
     if row.get("pick_date") and not row.get("close") and row["score_revision"] == SCORE_REVISION:
-        return "pick" if row.get("availability_status", row.get("status")) == "active" else ""
+        active = row.get("availability_status", row.get("status")) == "active"
+        return "pick" if active or row.get("site_status") == "confirmed" else ""
     return "manual" if pasted and submitted and row_age(row, now, zone).outreach else ""
 
 
 def _job(row, history, now, zone):
     ref = str(row["id"]) if "id" in row else row["link_key"]
-    url = applications.public_link(row["url"]) or ""
+    url = applications.public_link(row.get("company_url") or row["url"]) or ""
     stamp = datetime.fromisoformat(row["submitted"]).astimezone(zone) if row.get("submitted") else None
     shown = row.get("pick_date") or row.get("stretch")
     tier = "main" if row.get("pick_date") else "stretch" if shown else "external"
@@ -66,7 +68,7 @@ def _job(row, history, now, zone):
             history.insert(0, dict(state="applied", stamp=int(stamp.timestamp())))
         if state in ("recommended", "interested"):
             state = "applied"
-    closed = row.get("status") == "closed" or bool(row.get("expires_at") and row["expires_at"] <= now.timestamp())
+    closed = (row.get("status") == "closed" and row.get("site_status") != "confirmed") or bool(row.get("expires_at") and row["expires_at"] <= now.timestamp())
     timing, age, eligible, method = "unknown", "unknown", False, ""
     if "id" in row:
         if stamp:

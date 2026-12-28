@@ -514,7 +514,7 @@ def test_older_inventory_does_not_cancel_fresh_search_and_fills_remaining_slots(
     assert "score today" in events and "primary" in events
     with connect_db(pipe.db) as db:
         picks = db.execute("SELECT company FROM jobs JOIN picks ON jobs.id=picks.job_id ORDER BY rank").fetchall()
-    assert len(picks) == 3 and picks[0] == ("today",)
+    assert picks == [("old1",), ("old2",), ("old3",)]  # Confirmed Greenhouse jobs outrank a board.
 
 
 def test_unconfirmed_seats_stop_discovery_and_respect_retry_after(agent, monkeypatch):

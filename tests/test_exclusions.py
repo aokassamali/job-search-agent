@@ -254,6 +254,7 @@ def test_weak_mention_and_later_exclusion_keep_applied_history(database, config,
     save_delivery(database, select_daily(database, config, set(), now=NOW), NOW)
     detail = today.respond(database, policy, dict(action="detail", id=1), now=NOW)
     assert detail["gaps"] == [
+        {"line": "Couldn't confirm this on the company's site."},
         {"line": "Your resume file couldn't be read, so years, tools and degrees weren't compared."},
         {"line": "This posting mentions WDG. Check whether the work is in an industry you exclude."},
     ]
@@ -279,10 +280,12 @@ def test_clearance_and_unreadable_resume_fit_within_three_notes(database, config
         db.execute("""UPDATE jobs SET location='Remote, Atlanta, GA',
                       raw_text='Analyze WDG requests. This job may require a security clearance.' WHERE id=1""")
     detail = today.respond(database, load_filter_policy(config), dict(action="detail", id=1), now=NOW)
-    assert len(detail["gaps"]) == 3
-    assert detail["gaps"][0]["note"] == "Check whether a clearance is required."
-    assert detail["gaps"][1]["line"] == "Your resume file couldn't be read, so years, tools and degrees weren't compared."
-    assert "Listed as remote in Atlanta" in detail["gaps"][2]["line"]
+    notice, *requirements = detail["gaps"]
+    assert notice == {"line": "Couldn't confirm this on the company's site."}
+    assert len(requirements) == 3
+    assert requirements[0]["note"] == "Check whether a clearance is required."
+    assert requirements[1]["line"] == "Your resume file couldn't be read, so years, tools and degrees weren't compared."
+    assert "Listed as remote in Atlanta" in requirements[2]["line"]
 
 
 def test_board_rotation_and_direct_fetch_skip_excluded(database, rules, monkeypatch):

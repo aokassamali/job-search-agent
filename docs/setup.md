@@ -38,7 +38,7 @@ The service uses your existing profile and Discord settings. It checks the inven
 
 ## Posting age and personal outreach
 
-The default daily limit stays at three. Each pick must meet the work, fit, eligibility and [link rules](#save-the-daily-shortlist). The agent fills the earliest window first. The agent looks for contacts on every delivered main pick with a confirmed open link. This includes older and undated picks. Stretches get no automatic lookup. **Find a contact** uses the same rule for main picks. For a pasted application, the posting must be at most seven days old.
+The default daily limit stays at three. Each pick must meet the work, fit, eligibility and [link rules](#save-the-daily-shortlist). Confirmed openings come first. The agent uses these windows within each group. The agent looks for contacts on every delivered main pick with a confirmed open link. This includes older and undated picks. Stretches get no automatic lookup. **Find a contact** uses the same rule for main picks. For a pasted application, the posting must be at most seven days old.
 
 | Age at review | Use |
 | --- | --- |
@@ -48,9 +48,9 @@ The default daily limit stays at three. Each pick must meet the work, fit, eligi
 | Over 168 hours through 30 days | Fallback |
 | Unconfirmed publication date | Last resort within the existing age screen |
 
-Date-only postings use midnight in the configured time zone and are labeled. First discovery and Himalayas updates do not prove when a job was posted. Outreach statistics still use the seven-day window at application. The optional final reviewer can break ties at equal match odds within one window. Existing delivered ranks stay stable. A night with just older matches can use more of the existing discovery budget. None of the source caps change.
+Date-only postings use midnight in the configured time zone and are labeled. First discovery and Himalayas updates do not prove when a job was posted. Outreach statistics still use the seven-day window at application. The optional reviewer breaks ties within the same confirmation group, age window and match odds. Existing delivered ranks stay stable. A night with just older matches can use more of the existing discovery budget. None of the source caps change.
 
-The job poster can appear without a key. Schema 30 saves the poster with the link check for up to seven days. The agent reads the public LinkedIn job page it already opened. It skips people searches for a poster. A capped Monid email lookup can take 60 seconds per run or status check. The morning notice still waits at most 60 seconds.
+The job poster can appear without a key. The agent saves the poster with the link check for up to seven days. The agent reads the public LinkedIn job page it already opened. It skips people searches for a poster. A capped Monid email lookup can take 60 seconds per run or status check. The morning notice still waits at most 60 seconds.
 
 For optional provider searches, add Monid or Exa keys to the WSL environment file and restart the service. The [contact guide](discord.md#private-contact-research) covers usage limits, which job information leaves WSL, and how to record outreach.
 
@@ -265,7 +265,7 @@ To opt in to model notes, configure the Qwen GGUF with the service installer’s
 uv run --offline --no-sync jobagent verify-matches
 ```
 
-This checks public availability for current, eligible finalists in order until the open slots are covered. It reuses valid checks, prints link exclusions and labels any unconfirmed openings in the preview. It can update the link cache and restore the source application URL. It makes no discovery requests, runs no inference, reserves no picks and sends no Discord messages. The `--offline` flag applies to uv. The agent still needs network access for uncached status checks.
+This checks public availability for current, eligible finalists in order until confirmed jobs fill the slots or it runs out of candidates or requests. It reuses valid checks, prints link exclusions and labels any unconfirmed openings in the preview. It can look up hiring sites, update the link cache and restore the source application URL. It skips new job feeds and inference. It reserves no picks and sends no Discord messages. The `--offline` flag applies to uv. The agent still needs network access for uncached status checks.
 
 The preview includes saved match odds. Add `--near-misses` to check the separate stretch even when all three seats are filled.
 
@@ -277,15 +277,23 @@ uv run --locked jobagent select
 
 `select` saves up to three regular picks. Every accepted location uses work and fit thresholds of 7/10. Installations using metro lists can opt into `location.secondary_minimum_work_alignment` with configured core markets. The minimum annual base pay and worksite rules still apply.
 
-A public availability check runs on candidates that qualify for a slot. Greenhouse, Lever and Oracle can confirm a specific published requisition. The agent also reads public employer pages, follows FreeHire redirects, and recognizes UKG's job-specific application status. An employer closure message or a missing requisition can rule out a job even if an aggregator still lists it. SQLite caches verified openings for up to two hours, confirmed closures for seven days, and uncertain results for at least one hour. A posting deadline shortens the active cache and a longer Retry-After extends a deferral. The agent respects these waits at delivery. If a waiting job’s title or text changes, the agent drops its saved link check along with its score.
+The agent checks the posting link and looks for the job on the company's hiring site. Schema 31 saves both results. A job board can keep an old listing online.
 
-The supplied `selection.unconfirmed` settings in `config.yaml` let a regular pick fill a seat after a blocked or inconclusive check. Set `max_age_hours` (default 72) and `minimum_match` (default 0.75) to adjust the limits. Omit the whole object to require confirmation for every pick. **Stretch** and **Second look** always require confirmation.
+- **Confirmed** means the employer lists the job. **Apply** opens that posting even if the board link failed.
+- **Not listed** means every known company list was complete and no title was the same or close. The next job gets a chance. Run `jobagent misses --date YYYY-MM-DD` to see the reason.
+- **Can't tell** includes an unknown site, an incomplete list and a location conflict. These jobs only fill empty seats. Both notes modes show **Couldn't confirm this on the company's site.** once under **Check first**.
 
-- At reservation, the posting must have a known date within the age limit and match odds at or above the minimum. A date alone counts from local midnight. First discovery and a Himalayas feed update cannot establish the posting date.
-- HTTP 401, 403, 429, 999 or 5xx, an access challenge, a timeout or a page without a job-specific signal can qualify. The agent rules out closed or changed postings, passed deadlines, 404 or 410 responses, general careers pages and pages with multiple postings.
-- The usual freshness and odds order applies. At delivery the agent refreshes expired checks. Another block keeps the seat even if the posting has crossed the age limit. A closure or general careers redirect frees the seat for the next candidate.
+The agent checks saved links and hiring IDs for that employer first. It ignores legal endings such as Inc. and LLC. Other words still matter. A careers page can redirect between the same name on .com, .org and .io. A title or heading must name the employer. A mention in the page body is insufficient. The page must link to a supported hiring site.
 
-In both notes modes, **We couldn't confirm this is still open** comes first under **Check first**. Use **Open posting** to check the original link. An undecided pick stays in **Still to decide** during the usual 14-day window unless it closes. A successful check clears the warning.
+The agent reads Workday, Greenhouse, Lever, Ashby, Paylocity and Oracle lists. An active job page on www.usajobs.gov confirms a federal opening. It can confirm other employer pages through the original link check. The agent checks each page as it arrives and stops after a match. It skips malformed rows and keeps the jobs read before a page failed. A partial list, a guessed hiring address or a title search can confirm a job. None can rule one out.
+
+If the board gives only US, USA or United States, any US listing with the exact title can qualify. This includes remote US jobs. A foreign listing cannot confirm a US job. A named city or state still needs a compatible location. The agent checks available descriptions for conflicts.
+
+Workday may show a subsidiary as the legal employer. An identified Workday site still counts. A missing location leaves a matching or similar title uncertain. It has no effect on unrelated roles. An older confirmed job ranks ahead of a fresh board listing. The same rule applies to **Stretch** and **Second look**. Recruiter jobs keep their place beside confirmed jobs. The agent skips the agency search.
+
+Without a company match, a blocked link can qualify only for a regular seat. The supplied `selection.unconfirmed` settings require a posting within `max_age_hours` (72) and match odds of at least `minimum_match` (0.75) at reservation. A date alone counts from local midnight. First discovery and a Himalayas feed update cannot establish the posting date. Omit the object to require an active link or a company match.
+
+HTTP 401, 403, 429, 999 or 5xx, a challenge, a timeout or a page without a job-specific signal can qualify. A closure, changed posting, expired deadline, missing posting, general careers page or page with multiple postings cannot qualify on its own. Link checks keep their existing retry times. The agent refreshes expired evidence before delivery. Link results last up to two hours for active postings, seven days for closed postings and at least an hour for inconclusive checks. A deadline can shorten the active window. The agent respects longer retry waits.
 
 If the posting describes hiring for a client, Today shows **Posted by a recruiter. Ask who the employer is before you apply.** It quotes the relevant sentence. This includes an agency working with a business to hire someone. Ordinary partnerships do not count. Without a poster, the agent only suggests a recruiter or recruitment consultant at the agency who covers the role. A staffing or recruitment company name alone triggers the same reminder without a quote. The agent cannot check an unnamed employer against your exclusion list. The reminder leaves scores and ranking unchanged.
 
@@ -394,7 +402,7 @@ uv run --locked --env-file .env jobagent post
 
 `selection.stretch` sets `minimum_work_alignment` to 8, `resume_fit` to 6 and `minimum_fit_probability` to 0.30 for reaching fit 7. Set `max_daily` to 0 to disable or 1 to show one verified **Stretch** alongside zero to three picks. A credential block prevents delivery. Missing notes leave the job visible.
 
-SQLite records each delivery. The agent compares normalized titles, duties, locations and posting text across boards, preferring a confirmed copy, then the direct employer page, then the earlier posting. Copies of prior deliveries, applications and skips stay out of later picks.
+SQLite records each delivery. The agent compares normalized titles, duties, locations and posting text across boards, preferring direct employer links over board copies. Copies of prior deliveries, applications and skips stay out of later picks.
 
 Use `--once` to refresh today's local picks and exit without starting another listener. It can retry a failed notice. A saved receipt prevents a second message.
 

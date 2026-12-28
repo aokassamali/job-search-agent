@@ -1,5 +1,7 @@
 """Read public destinations for qualified finalists and owner-requested practice links."""
 
+from concurrent.futures import Future
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
@@ -7,7 +9,7 @@ import ipaddress
 import json
 import re
 import socket
-from threading import Lock
+from threading import Lock, Thread
 import time
 from urllib.request import getproxies, proxy_bypass
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
@@ -15,6 +17,7 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 import httpx
 
 from jobagent.applications import index_link, public_link
+from jobagent.pipeline import hiring_systems
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.identity import generic_link, safe_url
 from jobagent.pipeline.normalize import Job
@@ -33,6 +36,7 @@ class Availability:
     valid_until: float | None = None
     listing: Job | None = None
     poster: dict | None = None
+    detail: tuple[str, hiring_systems.Listing] | None = None
 
 
 _CLOSED = re.compile(
@@ -44,6 +48,7 @@ _CLOSED = re.compile(
     re.I,
 )
 _MAX_BYTES = 1_500_000
+_LIST_BYTES = 8_000_000
 _HOST_TIMES = {}
 _HOST_RETRIES = {}
 _HOST_LOCK = Lock()
@@ -61,17 +66,42 @@ def deadline(value):
         return None
 
 
-def _get(client, url):
+_REQUEST_STOP = ContextVar("request_stop", default=None)
+
+
+def run_until(stop, function, *args):
+    """Bound the caller's wait even during DNS resolution. Keep SQLite on the caller thread."""
+    if stop is None:
+        return function(*args)
+    if time.monotonic() >= stop:
+        raise TimeoutError
+    result = Future()
+
+    def run():
+        _REQUEST_STOP.set(stop)
+        try:
+            result.set_result(function(*args))
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    Thread(target=run, daemon=True).start()
+    return result.result(timeout=max(0, stop - time.monotonic()))
+
+
+def _get(client, url, *, payload=None, large=False, stop=None):
     """Pin the connection to a public address, including after each HTTP redirect."""
     parts = urlsplit(url)
     if not safe_url(url) or parts.port not in (None, 80, 443) or "%" in parts.hostname:
         raise ValueError("unsupported destination")
     port = parts.port or (443 if parts.scheme == "https" else 80)
+    end = stop if stop is not None else _REQUEST_STOP.get()
     with _HOST_LOCK:
         retry = _HOST_RETRIES.get(parts.hostname, 0) - time.time()
         if retry > 0:
             return 429, {"retry-after": str(int(retry) + 1)}, ""
         start = max(_HOST_TIMES.get(parts.hostname, 0), time.monotonic())
+        if end is not None and start >= end:
+            raise TimeoutError
         _HOST_TIMES[parts.hostname] = start + (1.05 if parts.hostname == "himalayas.app" else 0.5)
     time.sleep(max(0, start - time.monotonic()))
     request = httpx.URL(url)
@@ -102,7 +132,7 @@ def _get(client, url):
         and re.fullmatch(r"/[\w.-]+/[\da-fA-F-]{36}(?:/application)?/?", parts.path)
     )
     if (
-        trusted
+        trusted and stop is None
         and parts.scheme == "https"
         and port == 443
         and getproxies().get("https")
@@ -110,7 +140,7 @@ def _get(client, url):
     ):
         timeout = 12 if parts.hostname in {"himalayas.app", "jobs.ashbyhq.com", "nextplay.so", "www.nextplay.so"} else 6
         with httpx.Client(timeout=timeout, follow_redirects=False) as proxied:
-            return _download(proxied, request, headers, {}, parts.hostname)
+            return _download(proxied, request, headers, {}, parts.hostname, stop=end)
     addrs = [
         ipaddress.ip_address(item[4][0])
         for item in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
@@ -127,14 +157,21 @@ def _get(client, url):
         request.copy_with(host=str(addrs[0])),
         headers,
         {"sni_hostname": request.raw_host.decode()},
-        parts.hostname,
+        parts.hostname, payload=payload, large=large, stop=end,
     )
 
 
-def _download(client, request, headers, extensions, hostname):
+def _download(client, request, headers, extensions, hostname, *, payload=None, large=False, stop=None):
     client.cookies.clear()
     end = time.monotonic() + 12
-    with client.stream("GET", request, headers=headers, extensions=extensions) as response:
+    if stop is not None:
+        end = min(end, stop)
+    if end <= time.monotonic():
+        raise TimeoutError
+    limit = _LIST_BYTES if large else _MAX_BYTES
+    method = "GET" if payload is None else "POST"
+    with client.stream(method, request, headers=headers, extensions=extensions, json=payload,
+                       timeout=min(client.timeout.read or 12, end - time.monotonic())) as response:
         if response.status_code == 429:
             with _HOST_LOCK:
                 _HOST_RETRIES[hostname] = retry_after_timestamp(response.headers.get("retry-after", ""))
@@ -142,7 +179,7 @@ def _download(client, request, headers, extensions, hostname):
         if response.status_code == 200:
             for chunk in response.iter_bytes(chunk_size=32768):
                 body.extend(chunk)
-                if len(body) > _MAX_BYTES:
+                if len(body) > limit:
                     raise ValueError("response exceeded the verification budget")
                 if time.monotonic() > end:
                     raise TimeoutError
@@ -226,7 +263,8 @@ class _PosterSection:
 
 
 class _Page(HTMLParser):
-    def __init__(self, *, review=False):
+    def __init__(self, *, review=False, headings=("title", "h1")):
+        self.heading_tags = headings
         super().__init__()
         self.review = review
         self.poster = _PosterSection()
@@ -248,7 +286,7 @@ class _Page(HTMLParser):
             self.hidden = True
             if (data.get("type") or "").lower() == "application/ld+json":
                 self.script = []
-        if tag in ("title", "h1"):
+        if tag in self.heading_tags:
             self.heading = []
         if tag in ("a", "button"):
             href = data.get("href") or ""
@@ -288,7 +326,7 @@ class _Page(HTMLParser):
                 except (ValueError, RecursionError):
                     pass
             self.hidden, self.script = False, None
-        if tag in ("title", "h1") and self.heading is not None:
+        if tag in self.heading_tags and self.heading is not None:
             self.headings.append(" ".join(self.heading))
             self.heading = None
         if tag in ("a", "button") and self.control is not None:
@@ -362,23 +400,27 @@ def unconfirmed_pick(row, policy, now, *, stretch=False):
     return age.tier != 4 and at.timestamp() - age.stamp <= rule.max_age_hours * 3600
 
 
+def _same_key(value, key):
+    return isinstance(value, str) and value.lower() == key.lower()
+
+
 def _ashby_posting(body, url, title_key, node, now):
     """Ashby renders the application controls in JS. Check the public posting without executing it."""
     unknown = Availability("unverified", "Ashby posting unconfirmed", url)
     path = re.fullmatch(r"/([\w.-]+)/([\da-fA-F-]{36})(?:/application)?/?", urlsplit(url).path)
     identifier = node.get("identifier")
     marker = re.search(r"<script\b[^>]*>\s*window\.__appData\s*=\s*", body, re.I)
-    if (not path or not isinstance(identifier, dict) or identifier.get("value") != path[2]
+    if (not path or not isinstance(identifier, dict) or not _same_key(identifier.get("value"), path[2])
             or not marker):
         return unknown
     data, _ = json.JSONDecoder().raw_decode(body, marker.end())
     if not isinstance(data, dict) or data.get("maintenanceMode"):
         return unknown
     organization = data.get("organization")
-    if not isinstance(organization, dict) or organization.get("hostedJobsPageSlug") != path[1]:
+    if not isinstance(organization, dict) or not _same_key(organization.get("hostedJobsPageSlug"), path[1]):
         return unknown
     job = data.get("posting")
-    if (not isinstance(job, dict) or job.get("id") != path[2]
+    if (not isinstance(job, dict) or not _same_key(job.get("id"), path[2])
             or words(str(job.get("title", ""))) != title_key):
         return unknown
     end = deadline(job.get("applicationDeadline"))
@@ -479,6 +521,9 @@ def _ats_endpoint(url):
     parsed = urlsplit(url)
     path = parsed.path.strip("/")
     host = parsed.hostname
+    site = hiring_systems.parse(url)
+    if site and site.kind == "workday" and site.detail:
+        return "workday", site.cxs + site.detail, site.detail
     if host in {"boards.greenhouse.io", "job-boards.greenhouse.io"} and (
         m := re.fullmatch(r"([\w-]+)/jobs/(\d+)(?:/apply)?", path)
     ):
@@ -502,10 +547,18 @@ def _ats_endpoint(url):
     return None
 
 
-def _ats_status(ats, body, url, key, now):
+def _ats_status(ats, body, url, key, now, title):
     data = json.loads(body)
     if not isinstance(data, dict):
         return Availability("unverified", "unexpected ATS response", url)
+    if ats == "workday":
+        job = data.get("jobPostingInfo")
+        if isinstance(job, dict) and (job.get("canApply") is False or job.get("posted") is False):
+            return Availability("closed", "Workday closed the posting", url)
+        detail = hiring_systems.workday_detail(data, url)
+        if words(detail[1].title) != words(title):
+            return Availability("unverified", "posting title changed", url)
+        return Availability("active", "published ATS requisition", detail[1].url, detail=detail)
     if ats == "oracle":
         items = data.get("items")
         row = (
@@ -517,13 +570,16 @@ def _ats_status(ats, body, url, key, now):
         if end is not None and end <= now:
             return Availability("closed", "ATS deadline passed", url)
         start = deadline(str(row.get("ExternalPostedStartDate", "")).split("T")[0] + "T00:00:00Z")
-        published = bool(row.get("Title") and start and start <= now)
+        published = bool(words(row.get("Title", "")) == words(title) and start and start <= now)
     else:
         end = None
+        destination = safe_url(data.get("absolute_url") or data.get("applyUrl"))
+        route = hiring_systems.parse(destination)
         published = (
-            str(data.get("id")) == key
-            and bool(data.get("title") or data.get("text"))
-            and bool(safe_url(data.get("absolute_url") or data.get("applyUrl")))
+            _same_key(str(data.get("id")), key)
+            and words(data.get("title") or data.get("text") or "") == words(title)
+            and bool(destination)
+            and (not route or route.same_board(hiring_systems.parse(url)))
         )
     return Availability(
         "active" if published else "unverified",
@@ -651,6 +707,9 @@ def probe(url: str, title: str, now: float, *, fetch=None, review_company=None) 
                 if code in (301, 302, 303, 307, 308) and not ats:
                     current = urljoin(current, headers.get("location", ""))
                     continue
+                if (urlsplit(current).hostname == "recruiting.paylocity.com"
+                        and urlsplit(current).path.rstrip("/").lower() == "/recruiting/jobs/jobnotfound"):
+                    return Availability("closed", "Paylocity job not found", current)
                 if code in (404, 410) and (
                     ats or not _general_destination(current) and urlsplit(current).hostname != "freehire.me"
                 ):
@@ -659,7 +718,7 @@ def probe(url: str, title: str, now: float, *, fetch=None, review_company=None) 
                     retry = retry_after_timestamp(headers.get("retry-after", "")) if code == 429 else 0
                     return Availability("unverified", f"HTTP {code}", current, retry)
                 if ats:
-                    return _ats_status(ats[0], body, current, ats[2], now)
+                    return _ats_status(ats[0], body, current, ats[2], now, title)
                 page = _Page(review=review)
                 page.feed(body)
                 result = _page_status(body, current, title, now, page)
@@ -684,7 +743,7 @@ def probe(url: str, title: str, now: float, *, fetch=None, review_company=None) 
                 return result
     except (httpx.TimeoutException, TimeoutError):
         return Availability("unverified", "timeout", current)
-    except (ValueError, TypeError, OSError, httpx.HTTPError, RecursionError, AssertionError):
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, httpx.HTTPError, RecursionError, AssertionError):
         pass
     return Availability("unverified", "destination could not be verified", current)
 
@@ -701,7 +760,7 @@ def current_check(row, now):
             and not obsolete_page_check(row["url"], row["availability_status"], row["link_reason"], row["destination"]))
 
 
-def cached_check(connection, row, now):
+def cached_check(connection, row, now, *, stop=None):
     """No write transaction spans a network request. An exact URL owns its evidence."""
     stamp = now.timestamp()
     previous = connection.execute(
@@ -711,7 +770,18 @@ def cached_check(connection, row, now):
     if (previous and previous[1] > stamp
             and not obsolete_page_check(row["url"], previous[0], previous[2], previous[3])):
         return previous[0]
-    result = probe(row["url"], row["title"], stamp)
+    if stop is not None and time.monotonic() >= stop:
+        return None
+    try:
+        result = run_until(stop, probe, row["url"], row["title"], stamp)
+    except TimeoutError:
+        result = Availability("unverified", "timeout", row["url"])
+    if result.detail:
+        from jobagent.pipeline.company_sites import compatible
+        # The Workday tenant may post under a subsidiary's legal name.
+        _, job = result.detail
+        if words(row["title"]) != words(job.title) or not compatible(row, job):
+            result = Availability("unverified", "Workday details changed", result.destination)
     if result.listing and row["source"] == "himalayas":
         # A status check cannot carry over a score to a different job or new terms.
         listing = result.listing
@@ -725,7 +795,7 @@ def cached_check(connection, row, now):
     if result.listing:
         ttl = 15 * 60
     until = max(result.retry_after, stamp + ttl)
-    if result.valid_until is not None:
+    if result.valid_until is not None and result.status == "active":
         until = min(until, result.valid_until)
     with connection:
         url = row["url"]

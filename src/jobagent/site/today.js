@@ -198,7 +198,7 @@ function pickCard(job) {
 function earlierRow(job) {
   const yesterday = Date.parse(listing.day) - Date.parse(job.day) === 86400000;
   const note = (job.stretch ? "Stretch " : job.close ? "Close match " : "Picked ") + (yesterday ? "yesterday" : localDate(job.day))
-    + (job.decision === "later" ? ". You chose Later." : job.unconfirmed ? ". Opening unconfirmed." : ". Posting still open.");
+    + (job.decision === "later" ? ". You chose Later." : job.unconfirmed ? ". Opening unconfirmed." : ". Open when checked.");
   const row = button(el("span", "", el("strong", "", job.title), el("span", "company small muted", job.company)),
     () => selectPick(job.id), "line earlier-job");
   if (job.location) row.children[0].append(el("span", "small muted", job.location));

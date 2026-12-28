@@ -14,7 +14,7 @@ from jobagent.pipeline.locations import location_identity
 from jobagent.pipeline.normalize import Job, display_label
 
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 SCORE_REVISION = 6
 # Only today's undelivered reservations made with an older scorer can re-enter the shortlist.
 PICK_BLOCKS_RESELECTION = "(picks.delivered_at IS NOT NULL OR picks.pick_date IS NOT :pick_date OR picks.score_revision >= :revision)"
@@ -213,6 +213,24 @@ def _upgrade_delivery(connection):
 def _upgrade_posters(connection):
     if not any(r[1] == "poster" for r in connection.execute("PRAGMA table_info(job_availability)")):
         connection.execute("ALTER TABLE job_availability ADD COLUMN poster TEXT CHECK(poster IS NULL OR json_valid(poster))")
+    _upgrade_company_sites(connection)
+
+
+def _upgrade_company_sites(connection):
+    connection.execute("CREATE INDEX IF NOT EXISTS jobs_employer ON jobs(company COLLATE NOCASE)")
+    connection.execute("CREATE INDEX IF NOT EXISTS aliases_by_job ON job_aliases(job_id)")
+    connection.execute("""CREATE TABLE IF NOT EXISTS company_checks (
+        job_id INTEGER PRIMARY KEY REFERENCES jobs(id), url TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('confirmed','not_listed','unknown')),
+        posting TEXT, checked_at REAL NOT NULL, expires REAL NOT NULL, day TEXT NOT NULL
+    ) STRICT""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS company_sites (
+        employer TEXT PRIMARY KEY, sites TEXT NOT NULL CHECK(json_valid(sites)), expires REAL NOT NULL
+    ) STRICT""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS company_usage (
+        day TEXT NOT NULL, employer TEXT NOT NULL, requests INTEGER NOT NULL,
+        PRIMARY KEY(day, employer)
+    ) STRICT""")
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -239,6 +257,9 @@ def initialize_db(path: Path) -> None:
         connection.execute("BEGIN IMMEDIATE")
         version = _schema_version(connection)
         if version == SCHEMA_VERSION:
+            return
+        if version == 30:
+            _upgrade_company_sites(connection)
             return
         if version == 29:
             _upgrade_posters(connection)
@@ -525,6 +546,7 @@ def store_job(connection: sqlite3.Connection, job: Job, *, external_id: str | No
             if not delivered:
                 connection.execute("DELETE FROM picks WHERE job_id=?", (row[0],))
                 connection.execute("DELETE FROM job_scores WHERE job_id=? AND score_revision=?", (row[0], SCORE_REVISION))
+                connection.execute("DELETE FROM company_checks WHERE job_id=?", (row[0],))
                 connection.execute("DELETE FROM job_availability WHERE job_id=? AND url=?", (row[0], job.url))
             connection.execute("UPDATE jobs SET raw_text=?, title=? WHERE id=?", (job.raw_text, job.title, row[0]))
         if old and (job.expires_at is not None or external_id and job.source in ("freehire", "headcount")):
@@ -627,18 +649,19 @@ def visible_jobs(connection, pick_date: str, now: datetime, job_id: int | None =
             SELECT job_id,pick_date,rank,NULL,1,delivered_at FROM stretch_picks WHERE delivered_at IS NOT NULL
         )
         SELECT j.*,coalesce(sp.track,s.track) track,sp.pick_date,sp.close,s.assessment,r.first_shown,
-               a.status AS availability_status,a.reason AS link_reason,a.destination,{reservation_time("sp")}
+               CASE WHEN c.status='confirmed' THEN 'active' ELSE a.status END AS availability_status,a.reason AS link_reason,a.destination,{reservation_time("sp")}
         FROM shown sp JOIN jobs j ON j.id=sp.job_id
         LEFT JOIN {RELEASED} r ON r.job_id=j.id
         LEFT JOIN job_scores s ON s.rowid=(
             SELECT rowid FROM job_scores WHERE job_id=j.id
             ORDER BY score_revision DESC,julianday(scored_at) DESC,rowid DESC LIMIT 1
         )
+        LEFT JOIN company_checks c ON c.job_id=j.id AND c.url=j.url
         LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
         WHERE (:job IS NULL OR j.id=:job)
           AND sp.pick_date BETWEEN :since AND :day
           AND (NOT :unscored OR NOT EXISTS (SELECT 1 FROM job_scores WHERE job_id=j.id AND score_revision=:revision))
-          AND (j.expires_at IS NULL OR j.expires_at>:now) AND a.status IS NOT 'closed'
+          AND (j.expires_at IS NULL OR j.expires_at>:now) AND (c.status='confirmed' OR a.status IS NOT 'closed')
           AND NOT EXISTS (SELECT 1 FROM feedback WHERE job_id=j.id AND action IN ('applied','skip'))
           AND {untracked_job("j.id")}
         ORDER BY sp.pick_date DESC,sp.close,sp.rank

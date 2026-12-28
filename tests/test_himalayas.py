@@ -118,7 +118,7 @@ def test_legacy_403_recovers_in_preview_without_rescoring_or_consuming_a_pick(da
     args = ["--data-dir", str(database.parent), "verify-matches", "--config", str(config)]
     assert main(args) == main(args) == 0
     report = capsys.readouterr().out
-    assert "1 verified job available" in report and "Source: Himalayas · " + item["applicationLink"] in report
+    assert "1 job (1 unconfirmed) available" in report and "Source: Himalayas · " + item["applicationLink"] in report
     with connect_db(database) as db:
         assert db.execute("SELECT * FROM job_scores").fetchall() == original
         assert db.execute("SELECT posted_at FROM jobs").fetchone() == (job.posted_at,)
@@ -156,7 +156,7 @@ def test_api_denial_is_cached_and_changed_conditions_cannot_take_a_rank(database
     report = capsys.readouterr().out
     assert "#1 · excluded · last link check unverified (HTTP 403)" in report
     assert "Himalayas posting changed" in report
-    assert "1 verified job available" in report and records[4]["applicationLink"] in report
+    assert "1 job (1 unconfirmed) available" in report and records[4]["applicationLink"] in report
     assert calls == [1, 2, 3, 4, 5]
 
 
@@ -337,7 +337,7 @@ def test_known_older_opening_overrules_recent_update_and_active_cache(database, 
     args = ["--data-dir", str(database.parent)]
     preview = args + ["verify-matches", "--config", str(sample_data.parent / "config.yaml")]
     assert main(preview) == 0
-    assert "2 verified jobs" in capsys.readouterr().out
+    assert "2 jobs (2 unconfirmed)" in capsys.readouterr().out
     correct = args + ["record-opening"]
     assert main(correct + [items[0]["guid"], old]) == 0
     assert main(correct + [items[0]["applicationLink"], old]) == 0
@@ -349,7 +349,7 @@ def test_known_older_opening_overrules_recent_update_and_active_cache(database, 
     capsys.readouterr()
     assert main(preview) == 0
     report = capsys.readouterr().out
-    assert "1 verified job available" in report and items[1]["applicationLink"] in report
+    assert "1 job (1 unconfirmed) available" in report and items[1]["applicationLink"] in report
     assert items[0]["applicationLink"] not in report
     with connect_db(database) as db:
         assert db.execute("SELECT posted_at FROM jobs WHERE id=1").fetchone() == (old,)

@@ -31,13 +31,15 @@ def _eligible(db, job_id, now, zone, *, refresh=False, manual=False, excluded=ex
         """, (job_id, now.timestamp())).fetchone()
     else:
         row = db.execute("""
-            SELECT j.*,p.track,a.status,a.retry_after,a.poster,a.checked_at AS link_checked
+            SELECT j.*,p.track,CASE WHEN c.job_id IS NULL THEN a.status ELSE 'active' END AS status,
+                   coalesce(c.expires,a.retry_after) AS retry_after,a.poster,a.checked_at AS link_checked
             FROM picks p JOIN jobs j ON j.id=p.job_id
+            LEFT JOIN company_checks c ON c.job_id=j.id AND c.url=j.url AND c.status='confirmed' AND c.expires>?
             JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
             WHERE p.job_id=? AND p.delivered_at IS NOT NULL AND p.score_revision=?
               AND (j.expires_at IS NULL OR j.expires_at>?)
               AND NOT EXISTS (SELECT 1 FROM latest_decisions WHERE job_id=j.id AND action='skip')
-        """, (job_id, SCORE_REVISION, now.timestamp())).fetchone()
+        """, (now.timestamp(), job_id, SCORE_REVISION, now.timestamp())).fetchone()
     if not row or row["status"] == "closed" or (manual and not row_age(row, now, zone).outreach):
         return None
     if excluded.check(row["company"], row["title"], row["raw_text"]).excluded or outreach.terminal(db, row["id"]):

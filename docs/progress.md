@@ -1120,3 +1120,102 @@ Monid email runs and status checks get 60 seconds each. Other waits are unchange
 **Review.** The new reader found the poster on two real LinkedIn postings on the owner's PC. A rehearsal upgrade on a database copy changed no existing value. Recruiter detection over 2,454 recent postings gained one correct match and lost none. All 2,642 tests passed again.
 
 **Live.** Running on the owner's PC since 2026-12-27 with schema 30. Record counts stayed the same and every page opened without errors. The first nightly run with these rules is 2026-12-28.
+
+## Site 4o
+
+**Openings checked on the company's own site, 2026-12-28.** Schema 31 adds company checks, saved sites and daily request counts. The upgrade test from 30 compared every old row and value. The scorer, prompts, score revision and contact limits stayed the same.
+
+Confirmed jobs and recruiter jobs come first. The agent keeps checking candidates across ages. It skips an opening only when every identified list is complete and no title is close, or when the existing eligibility rules exclude it. A company match can rescue a blocked or stale board link. Today opens the company posting. An uncertain listing gets one warning. The morning check leaves delivered jobs alone.
+
+The six list readers use the existing public address check and host spacing. The agent reserves each request before sending it. Workday and Oracle switch to title search above 200 openings. Search results and guessed sites can confirm a job. They cannot rule one out. Run health shows all three counts. `jobagent misses` shows saved exclusions by job ID. Add `--date YYYY-MM-DD` to limit the report to one check date.
+
+**Existing tests changed**
+
+| Test or fixture | Reason |
+| --- | --- |
+| `offline_shortlist` | Block the new company transport in offline tests. |
+| `test_restore_availability_before_and_after_poster_upgrade` | Restore schemas 29, 30 and 31. Check the new request counters. |
+| `test_schema_29_gains_only_nullable_poster` | Expect schema 31 after the poster migration. |
+| `test_upgrade_keeps_delivery_and_owner_history` | Expect schema 31 after the delivery upgrade. |
+| `test_upgrade_keeps_old_applications_and_rolls_back` | Expect schema 31 after the application upgrade. |
+| `test_schema_28_preserves_history_and_rolls_back_all_changes` | Expect schema 31 after the card upgrade. |
+| WSL `install` fixture and `test_other_supported_schemas_and_growth` | Build a schema 30 database without the new tables. Include it in the supported versions. |
+| `test_upgrade_from_26_to_30`, renamed `test_upgrade_from_26_to_31` | Verify the new target and success message. |
+| `test_loss_or_changed_application_count_blocks_restart` | Verify a failed count check leaves schema 31 in place. |
+| `test_stretches_separate_verified_limited_and_actionable` | Check all six candidates when none has company confirmation. Keep one stretch. |
+| `test_weak_mention_and_later_exclusion_keep_applied_history` | Expect the company warning before the profile and industry reminders. |
+| `test_clearance_and_unreadable_resume_fit_within_three_notes` | Check the company warning separately from all three requirement notes. |
+| `test_degree_does_not_override_native_pass` | Check both degree messages after the company warning. Keep the score checks. |
+| `test_older_inventory_does_not_cancel_fresh_search_and_fills_remaining_slots` | Keep the fresh search. Prefer the three older Greenhouse openings. |
+| `test_legacy_403_recovers_in_preview_without_rescoring_or_consuming_a_pick` | A recovered Himalayas record still needs company confirmation. |
+| `test_api_denial_is_cached_and_changed_conditions_cannot_take_a_rank` | Label the one unchanged Himalayas result as unconfirmed. |
+| `test_known_older_opening_overrules_recent_update_and_active_cache` | Count board-only checks as uncertain before and after correcting the date. |
+| `test_finalists_backfill_cache_and_recheck_at_delivery` | Check two more candidates beyond the three active board links. |
+| `test_reviewing_near_misses_only_probes_work_passes_until_one_verified` | Make the third destination an employer page so verification stops there. |
+| `test_preview_and_ranking_keep_odds_but_prefer_confirmed_copy` | Keep the recruiter copy ahead of both uncertain openings. |
+| `test_unconfirmed_morning_recheck_and_refill` | Recheck all four board links. Preserve the order of remaining picks and show the warning on each. |
+
+**Hand checks and deferred work.** The offline contact replay returned 25 useful suggestions for 40 fictional jobs. It made zero false suggestions and returned no duplicates. All 16 cases without a useful contact stayed empty. Live hiring sites, the private inventory, GPU scoring, browser rendering and Discord delivery remain unchecked. No deployment or service restart ran.
+
+**Verification.** The full suite ran once. It passed 2,721 tests and found four old assertions about warning order. Only those tests changed after the run. All 388 tests in the two affected files then passed. The existing Discord `audioop` warning remains. Every test command ran separately under `nice -n 19 ionice -c3`. The sandbox blocked sockets. Temporary pipes carried event loop wakeups and local HTTP fixtures. `git diff --check` passed.
+
+### Site 4o replay review
+
+Careers redirects can cross .com, .org and .io for the same name. The agent drops tracking parameters. It checks exact phrases in title and heading segments. It ignores legal endings in saved employer names and native IDs. A Workday subsidiary name can differ. The role and location must still match. An active USAJobs posting confirms a federal opening.
+
+All six readers normalize spaces in titles and locations. A missing location leaves only a matching or similar title uncertain. The agent retries a failed site search after one day. A definite miss lasts seven days.
+
+The last 60 requests and six employers are for saved picks awaiting delivery. Other jobs can still fill seats under the link rules. The morning checks share five minutes. Once time runs out, only current evidence can qualify a job.
+
+**Existing tests changed in review**
+
+| Test or fixture | Reason |
+| --- | --- |
+| `add_score` in `test_selection.py` | Give the board and employer distinct names after stripping Company. |
+| `test_reviewing_near_misses_only_probes_work_passes_until_one_verified` | Match the third redirect to the renamed employer. |
+| `test_reserved_before_calls_and_restart` | Exercise the full 300 requests and 40 employers with the saved seat allowance. Separate tests cover the lower limits. |
+
+**Review verification.** All 2,789 tests passed in one full run. The Discord `audioop` deprecation warning remains. The contact replay returned zero false suggestions. Test runs used one process at a time under `nice -n 19 ionice -c3`. Temporary pipes served local socket fixtures. The replay cases used fictional companies. The 18 live picks were not retried offline. No GPU or private inventory was used. `git diff --check` passed.
+
+### Site 4o second replay review
+
+A board location of US, USA or United States can match any US listing with the exact title. Remote US jobs qualify. The description check still applies. City and state rules stay the same.
+
+All six readers skip malformed rows. A bad row or a failed later page makes the list incomplete. Valid listings can still confirm a job. Workday and Oracle stop at the first confirmation, including during a title search.
+
+A transport error, timeout or HTTP 5xx gets one retry within the same 20 seconds. The retry uses another request. HTTP 403 and 429 get no immediate retry. An unresolved network failure leaves **Can't tell** for 30 minutes. A failed site search from the same outage expires then too. Caps and definite answers keep their usual times.
+
+**Existing tests changed in the second review**
+
+| Test | Reason |
+| --- | --- |
+| `test_only_related_missing_locations_matter` | A title with a control character now leaves an incomplete list. Expect **Can't tell**. |
+| `test_search_cache_requires_definite_answers` | Allow a new search after 30 minutes for timeouts and server errors. Keep one day for blocks and seven days for definite misses. |
+
+**Second review verification.** The full offline suite passed all 2,841 tests, including 52 new cases. The contact replay had zero false suggestions. The existing Discord `audioop` warning remains. Each test run used `nice -n 19 ionice -c3` and ran alone. Temporary pipes carried local socket fixtures. No private inventory, live sites or GPU were used. The live replay remains unchecked here. `git diff --check` passed.
+
+### Site 4o final replay review
+
+A Workday site counts once across saved links, native IDs and cached spellings. Compare site names without regard to case. Accept a fully lowercased saved job path only when it matches the returned path after lowercasing. The tenant, site and job must still agree. Apply uses Workday's validated external URL when available.
+
+Greenhouse, Lever and Ashby also compare board names without regard to case. Lever and Ashby accept either case in UUIDs. Oracle and Paylocity return numeric job IDs. Their lists have no returned site key to compare. Their readers stayed unchanged.
+
+**Existing tests changed in the final review**
+
+The following tests now expect the validated Workday link, including its language prefix. They previously expected a link built from the list path.
+
+- `test_list_results`
+- `test_workday_paging`
+- `test_company_rescues_stale_board_and_apply`
+- `test_workday_subsidiary_on_identified_site`
+- `test_morning_recheck_can_use_protected_requests_and_employers`
+- `test_malformed_row_does_not_hide_good_rows_or_prove_absence`
+- `test_first_compatible_page_stops_more_calls`
+- `test_workday_search_skips_broken_fourth_page_row_and_bad_details`
+- `test_retry_midway_uses_same_budget_and_result_ttl`
+- `test_failed_workday_detail_does_not_hide_another_location`
+- `test_incomplete_first_page_allows_only_confirmation_on_last_page`
+
+**Final review verification.** All 2,856 tests passed in one offline suite run. The 15 new cases cover all six systems. The contact replay returned zero false suggestions. The existing Discord `audioop` warning remains. Each run used `nice -n 19 ionice -c3` and ran alone. Local fixtures used temporary pipes. The live employer was not queried. No GPU or private inventory was used. `git diff --check` passed.
+
+**Review.** Live replays of 18 recent picks found problems the offline tests missed: careers pages that redirect to another domain, a listing without a location, a malformed search row, country-only locations and site names that differ only in capital letters. After three fix rounds, 11 picks were confirmed on the company's site. One closed job was caught, and four stayed unclear, two of them with closed links. Two recruiter jobs kept their note. A rehearsal upgrade on a database copy changed no existing value. A practice run of the next day's selection took 73 seconds and 85 requests. All 2,856 tests passed.

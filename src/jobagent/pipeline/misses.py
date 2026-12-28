@@ -27,12 +27,13 @@ _SCORES = """
         WHERE score_revision = ? AND work_alignment IS NOT NULL AND julianday(scored_at) BETWEEN ? AND ?
     )
     SELECT j.*, s.fit, s.work_alignment, s.assessment, s.track, s.years_required,
-           a.status AS link_status, a.reason AS link_reason, a.checked_at, a.retry_after,
+           c.status AS site_status, c.checked_at AS site_checked, a.status AS link_status, a.reason AS link_reason, a.checked_at, a.retry_after,
            coalesce(p.pick_date,sp.pick_date) AS pick_date,
            coalesce(p.delivered_at,sp.delivered_at) IS NOT NULL AS delivered,
            EXISTS(SELECT 1 FROM feedback f WHERE f.job_id=j.id) AS feedback,
            (? - 2440587.5) * 86400 AS window_end
     FROM scored s JOIN jobs j ON j.id = s.job_id
+    LEFT JOIN company_checks c ON c.job_id=j.id AND c.url=j.url
     LEFT JOIN job_availability a ON a.job_id=j.id AND a.url=j.url
     LEFT JOIN picks p ON p.job_id=j.id
     LEFT JOIN stretch_picks sp ON sp.job_id=j.id
@@ -69,8 +70,10 @@ def _window(db_path, day, fit_scores=None):
         yield from db.execute(query, (SCORE_REVISION, start, end, end, *(fit_scores or ())))
 
 
-def link_summary(status, reason):
+def link_summary(status, reason, site=None):
     """Keep provider text, redirected URLs and query parameters out of diagnostics."""
+    if site == "not_listed":
+        return "Not listed on the company's site"
     safe = reason in {
         "access challenge", "no job-specific acceptance signal", "ATS record unconfirmed",
         "application destination explicitly closed", "destination could not be verified",
@@ -79,6 +82,16 @@ def link_summary(status, reason):
         "Himalayas listing unconfirmed", "Himalayas posting changed", "Himalayas reports open",
     } or re.fullmatch(r"(?:job destination )?HTTP \d{3}", reason or "")
     return f"last link check {status}" + (f" ({reason})" if safe else "")
+
+
+def company_misses(db_path, day=None, reported=()):
+    with connect_db(db_path, read_only=True) as db:
+        date = day.isoformat() if day else None
+        for job_id, in db.execute("""SELECT c.job_id FROM company_checks c JOIN jobs j
+            ON j.id=c.job_id AND j.url=c.url WHERE (? IS NULL OR c.day=?) AND c.status='not_listed'
+            ORDER BY c.checked_at DESC,c.job_id""", (date, date)):
+            if job_id not in reported:
+                yield f"#{job_id} · {link_summary(None, None, 'not_listed')}"
 
 
 def _outcome(row, policy, day):
@@ -98,6 +111,11 @@ def _outcome(row, policy, day):
                             scored_years=row["years_required"])
     if not decision.eligible:
         return f"stored posting fails {decision.reason}"
+    if row["site_checked"] and row["site_checked"] <= end + .001:
+        if row["site_status"] == "not_listed":
+            return link_summary(row["link_status"], row["link_reason"], row["site_status"])
+        if row["site_status"] == "confirmed":
+            return "confirmed on the company's site, no pick recorded for this run"
     if row["link_status"] in {"unverified", "closed"}:
         return link_summary(row["link_status"], row["link_reason"])
     if row["link_status"] == "active":
@@ -180,6 +198,7 @@ def miss_summary(db_path, config, day):
     searches = 0
     native = blocked = pending = 0
     other = low_work = both = single = partial_duty = 0
+    reported = set()
     for row in _window(db_path, day):
         assessment = json.loads(row["assessment"])
         version = assessment.get("criteria_version", 1)
@@ -212,6 +231,7 @@ def miss_summary(db_path, config, day):
             if row["fit"] >= rules.fit:
                 both += 1
                 passes.append(f"#{row['id']} · {_outcome(row, policy, day)}")
+                reported.add(row["id"])
             else:
                 # Multiple checks on one posting can cite the same gap.
                 limits.update(fit_limits(assessment))
@@ -220,6 +240,8 @@ def miss_summary(db_path, config, day):
                     single += 1
                     partial_duty += flags[0].get("type") == "duty" and flags[0].get("support") == "partial"
                 gaps.update({c["gap"] for c in flags if c["gap"] in GAPS})
+    # A previously scored job can reach verification for the first time today.
+    passes.extend(company_misses(db_path, day, reported))
     return "\n".join([
         f"{day} · {versions.total()+native} saved scores in run window"
         + (f" · criteria versions {dict(sorted(versions.items()))}" if versions else ""),

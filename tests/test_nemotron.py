@@ -1087,7 +1087,8 @@ def test_degree_does_not_override_native_pass(database, live, education, tmp_pat
     resume.write_text(json.dumps({"bullets": [{"id": "edu", "text": "Bachelor of Science in Botany."}]}))
     job = today.respond(database, replace(live.pipe.policy, notes="rules"), dict(action="detail", id=1),
                         now=live.at(4), resume_path=resume)
-    assert job["gaps"][0]["note"].startswith("Prefers" if education.startswith("Preferred") else "Asks for")
+    assert job["gaps"][0] == {"line": "Couldn't confirm this on the company's site."}
+    assert job["gaps"][1]["note"].startswith("Prefers" if education.startswith("Preferred") else "Asks for")
     assert job["fit"] == 9 and not job["credential"]
 
 

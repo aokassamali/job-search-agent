@@ -247,7 +247,7 @@ def test_schema_29_gains_only_nullable_poster(database, suggestions):
     initialize_db(database)
     initialize_db(database)
     with connect_db(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (30,)
+        assert db.execute("PRAGMA user_version").fetchone() == (31,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         before["job_availability"] = [(*row, None) for row in before["job_availability"]]
         assert contents(db) == before

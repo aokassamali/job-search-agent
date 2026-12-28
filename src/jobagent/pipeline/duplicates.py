@@ -4,7 +4,7 @@ from collections import defaultdict
 from difflib import SequenceMatcher
 from functools import cached_property
 
-from jobagent.pipeline import availability
+from jobagent.pipeline import availability, company_sites
 from jobagent.pipeline.descriptions import normalized_duties, role_description
 from jobagent.pipeline.freshness import row_age
 from jobagent.pipeline.locations import location_identity
@@ -108,6 +108,8 @@ class Openings:
             board = board_listing(row["source"], row["url"])
             # Try other copies before settling for a blocked destination.
             unconfirmed = row["availability_status"] == "unverified" and availability.current_check(row, now)
-            return unconfirmed, board, age.tier == 4, age.stamp, row["id"]
+            confirmed = company_sites.current(row, now) and row["site_status"] == "confirmed"
+            direct = company_sites.direct(row["url"], row["company"])
+            return unconfirmed and not confirmed, not direct, not confirmed, board, age.tier == 4, age.stamp, row["id"]
 
         return [row for row in sorted(rows, key=preference) if self.add(row)]

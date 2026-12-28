@@ -609,12 +609,18 @@ def test_failed_restore_with_no_data(db, settings, monkeypatch, capsys):
     assert not db.exists()
 
 
-@pytest.mark.parametrize("version", [29, 30])
+@pytest.mark.parametrize("version", [29, 30, 31])
 def test_restore_availability_before_and_after_poster_upgrade(db, settings, postings, version):
     save_jobs(db, [Job(**postings[0])])
     with connect_db(db) as conn:
         conn.execute("""INSERT INTO job_availability
             SELECT id,url,'active','fixture',url,1,2,'{"name":"Mira Example"}' FROM jobs""")
+        if version < 31:
+            for table in ("company_checks", "company_sites", "company_usage"):
+                conn.execute(f"DROP TABLE {table}")
+            conn.execute(f"PRAGMA user_version={version}")
+        else:
+            conn.execute("INSERT INTO company_usage VALUES('2026-12-28','juniper',3)")
         if version == 29:
             conn.execute("ALTER TABLE job_availability DROP COLUMN poster")
             conn.execute("PRAGMA user_version=29")
@@ -624,6 +630,8 @@ def test_restore_availability_before_and_after_poster_upgrade(db, settings, post
     assert cli(db, "restore", str(DAY), "--yes") == 0
     assert tables(db) == original
     initialize_db(db)
+    if version < 31:
+        original.update(company_checks=[], company_sites=[], company_usage=[])
     if version == 29:
         original["job_availability"] = [(*row, None) for row in original["job_availability"]]
     assert tables(db) == original

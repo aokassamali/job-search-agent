@@ -27,7 +27,8 @@ def offline_shortlist(monkeypatch):
         return original(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", local_only)
-    from jobagent.pipeline import availability
+    from jobagent.pipeline import availability, company_sites
+    monkeypatch.setattr(company_sites, "_request", lambda *a, **kw: (403, {}, ""))
     monkeypatch.setattr(availability, "probe", lambda url, title, now: availability.Availability("active", "fixture", url))
     # Tests must never use the developer's subscription, including from a signed-in CLI.
     monkeypatch.setenv("JOBAGENT_SHORTLIST_PROVIDER", "local")

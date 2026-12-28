@@ -294,10 +294,12 @@ def _deal_notice(text):
                     return topic, next(iter(seen.values()))
 
 
-def posting_notes(company, text, unconfirmed):
+def posting_notes(company, text, unconfirmed, *, site=None):
     """Posting notices precede the three requirement checks in either notes mode."""
     notices = []
-    if unconfirmed:
+    if unconfirmed and site == "unknown":
+        notices.append(dict(line="Couldn't confirm this on the company's site."))
+    elif unconfirmed:
         notices.append(dict(line="We couldn't confirm this is still open"))
     message = "Posted by a recruiter. Ask who the employer is before you apply."
     quote = recruiter_evidence(company, text)
